@@ -41,6 +41,8 @@ export async function startStaffMfaEnrollment(
   validateKeyConfig(input.encryptionKeyHex, input.encryptionKeyVersion);
   const now = input.now ?? new Date();
   if (!Number.isFinite(now.getTime())) throw new Error("Invalid MFA enrolment timestamp");
+  const issuer = (input.issuer ?? "JATA FOODS").trim();
+  if (!issuer || issuer.length > 64) throw new Error("Invalid MFA issuer");
 
   const staff = await db.staffUser.findUnique({
     where: { id: input.staffUserId },
@@ -100,8 +102,6 @@ export async function startStaffMfaEnrollment(
     throw error;
   }
 
-  const issuer = (input.issuer ?? "JATA FOODS").trim();
-  if (!issuer || issuer.length > 64) throw new Error("Invalid MFA issuer");
   const label = encodeURIComponent(`${issuer}:${staff.email}`);
   const params = new URLSearchParams({
     secret,
