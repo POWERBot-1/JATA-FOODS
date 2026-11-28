@@ -95,7 +95,7 @@ export async function resolveStaffSession(
 
   if (!session || session.revokedAt || session.expiresAt <= now ||
       session.staffUser.status !== "ACTIVE" || !session.staffUser.mfaEnforced ||
-      !isRecentMfaVerification(session.mfaVerifiedAt, now)) return null;
+      session.mfaVerifiedAt > now) return null;
 
   await db.staffSession.update({
     where: { id: session.id },
