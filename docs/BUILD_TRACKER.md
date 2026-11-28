@@ -217,6 +217,7 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [x] Transition the quote to CONVERTED atomically with order, audit and idempotency response.
 - [x] Reject duplicate/raced quote conversion and conflicting idempotency-key reuse.
 - [x] Add disposable PostgreSQL integration coverage for conversion and replay.
+- [x] Add staff-authorized quote publication: only active OWNER/OPERATIONS/PROCUREMENT staff with enrolled MFA can transition a non-empty unexpired DRAFT quote to SENT; audit the action.
 - [ ] Run CI and resolve any type, lint, test or build failures.
 - [ ] Add authenticated buyer route, rate limits, CSRF/origin validation and tenant-isolation tests.
 - [ ] Stock reservation, supplier purchase orders, payment, dispatch and notifications remain separate approval-gated phases.
