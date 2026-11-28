@@ -330,5 +330,5 @@ export async function processWhatsAppInboundMessage(
       throw error;
     }
   }
-  throw new Error("WhatsApp inbound transaction retry limit exceeded");;
+  throw new Error("WhatsApp inbound transaction retry limit exceeded");
 }
