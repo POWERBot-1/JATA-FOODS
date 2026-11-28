@@ -12,15 +12,16 @@ const event: ClaimedOutboxEvent = {
   attempts: 1,
   leaseToken: "lease-1",
 };
+const payload = { object: "whatsapp_business_account", entry: [] };
 
 describe("outbox event dispatch", () => {
-  it("acknowledges only a webhook receipt already durably persisted", async () => {
-    const findUnique = vi.fn().mockResolvedValue({ id: "receipt-1" });
+  it("acknowledges a durable verified webhook receipt", async () => {
+    const findUnique = vi.fn().mockResolvedValue({ id: "receipt-1", payload });
     const db = { whatsAppWebhookReceipt: { findUnique } } as unknown as PrismaClient;
     await expect(dispatchOutboxEvent(db, event)).resolves.toBe("acknowledged");
     expect(findUnique).toHaveBeenCalledWith({
       where: { payloadHash: "a".repeat(64) },
-      select: { id: true },
+      select: { id: true, payload: true },
     });
   });
 
