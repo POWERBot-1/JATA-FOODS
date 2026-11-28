@@ -53,7 +53,7 @@ describe("leased outbox processing", () => {
       data: expect.objectContaining({
         deadLetteredAt: now,
         availableAt: now,
-        lastError: "provider failure",
+        lastError: "OUTBOX_PROCESSING_FAILED",
         leaseToken: null,
         leaseExpiresAt: null,
       }),
