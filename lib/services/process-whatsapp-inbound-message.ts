@@ -41,7 +41,7 @@ function makeReference(prefix: string): string {
   return `${prefix}-${Date.now().toString(36).toUpperCase()}-${randomBytes(3).toString("hex").toUpperCase()}`;
 }
 
-async function markProcessed(db: PrismaClient, id: string, now: Date) {
+async function markProcessed(db: Prisma.TransactionClient, id: string, now: Date) {
   await db.whatsAppInboundMessage.updateMany({
     where: { id, processedAt: null },
     data: { processedAt: now, processError: null },
@@ -49,7 +49,7 @@ async function markProcessed(db: PrismaClient, id: string, now: Date) {
 }
 
 async function setHandoff(
-  db: PrismaClient,
+  db: Prisma.TransactionClient,
   input: { senderE164: string; reason: string; inboundAt: Date; now: Date },
 ) {
   await db.whatsAppConversation.upsert({
@@ -81,7 +81,7 @@ export type WhatsAppConversationProcessResult =
  * Quote publication and order fulfilment remain staff-controlled.
  */
 async function processWhatsAppInboundMessageUnlocked(
-  db: PrismaClient,
+  db: Prisma.TransactionClient,
   input: { providerMessageId: string; now?: Date },
 ): Promise<WhatsAppConversationProcessResult> {
   const now = input.now ?? new Date();
@@ -301,14 +301,10 @@ async function processWhatsAppInboundMessageUnlocked(
 
 /**
  * Serialize the complete inbound decision/mutation sequence for one E.164
- * sender. The transaction-scoped advisory lock stays held on its own pooled
- * PostgreSQL connection while the existing service operations execute. Those
- * operations re-read the durable message and consent after the lock is held.
- *
- * This prevents same-sender command races (including ADD/STOP) across worker
- * processes. It is intentionally transaction-scoped: no session lock can leak
- * when a pooled connection is returned. Cross-table atomicity is still a
- * separate acceptance gate and is covered in the Phase 22 plan.
+ * sender. The transaction-scoped advisory lock and all processor reads/writes
+ * share one PostgreSQL transaction. STOP ingestion acquires the same sender
+ * lock, serializing consent revocation against normal commands. Serializable
+ * conflicts retry the entire unit of work.
  */
 export async function processWhatsAppInboundMessage(
   db: PrismaClient,
@@ -320,8 +316,19 @@ export async function processWhatsAppInboundMessage(
   });
   if (!message) throw new Error("WhatsApp inbound message was not durably ingested");
 
-  return db.$transaction(async (tx) => {
-    await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${message.fromE164}, 0)) IS NULL`);
-    return processWhatsAppInboundMessageUnlocked(db, input);
-  });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await db.$transaction(async (tx) => {
+        await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${message.fromE164}, 0)) IS NULL`);
+        return processWhatsAppInboundMessageUnlocked(tx, input);
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new Error("WhatsApp inbound transaction retry limit exceeded");;
 }
