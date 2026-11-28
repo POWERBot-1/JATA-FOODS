@@ -59,6 +59,10 @@ function getCloudApiConfig(): CloudApiConfig {
 export async function sendWhatsAppTemplate(
   input: SendWhatsAppTemplateInput,
 ): Promise<{ providerMessageId: string }> {
+  if (process.env.WHATSAPP_PROVIDER !== "meta_cloud_api" ||
+      process.env.ENABLE_LIVE_WHATSAPP !== "true") {
+    throw new Error("Live WhatsApp sending is disabled until explicitly activated");
+  }
   const config = getCloudApiConfig();
   const to = normalizeWhatsAppE164(input.to);
   if (!/^[a-z0-9_]{1,512}$/.test(input.templateName)) throw new Error("Invalid WhatsApp template name");
