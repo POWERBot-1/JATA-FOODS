@@ -263,8 +263,11 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [x] Bound inbound text/profile lengths and reject malformed event identifiers/timestamps safely.
 - [x] Detect exact opt-out commands without matching ordinary sentences that merely contain words such as “stop”.
 - [x] Add unit tests for event normalization, malformed payloads, bounds and opt-out intent.
-- [ ] Persist normalized inbox messages with provider-message idempotency and strict buyer identity resolution.
-- [ ] Apply opt-out before queuing any subsequent outbound notification.
+- [x] Persist normalized inbound messages and append-only delivery-status events in the same transaction as the verified webhook receipt/outbox event.
+- [x] Enforce provider-message idempotency and status-event deduplication at PostgreSQL unique constraints.
+- [x] Persist opt-out intent as an explicit inbox attribute; do not infer buyer identity or silently grant/revoke consent.
+- [ ] Resolve buyer identity only when exactly one active buyer contact matches; ambiguous/unmatched senders remain unlinked.
+- [ ] Apply opt-out transactionally to a uniquely resolved buyer contact before any subsequent outbound notification can be queued.
 - [ ] Add leased outbox worker, bounded retries and dead-letter handling.
 - [ ] Add authenticated buyer ordering conversation and explicit quote-acceptance interaction.
 - [ ] Add human handoff and idempotent message delivery-status reconciliation.
