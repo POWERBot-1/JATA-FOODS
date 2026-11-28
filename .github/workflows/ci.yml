@@ -42,10 +42,13 @@ jobs:
           for (const [name, item] of entries) {
             console.log(`${item.severity.toUpperCase()} ${name} | direct=${item.isDirect} | range=${item.range} | fix=${JSON.stringify(item.fixAvailable)}`);
             for (const advisory of item.via ?? []) {
-              if (typeof advisory === "object") console.log(`  - ${advisory.title} | ${advisory.url}`);
+              if (typeof advisory === "string") console.log("  - dependency: " + advisory);
+              else console.log("  - " + advisory.title + " | " + advisory.url);
             }
           }
           NODE
+      - name: Enforce high and critical dependency audit gate
+        run: npm audit --audit-level=high
       - run: npm run db:validate
       - run: npm run db:generate
       - run: npx prisma db push
