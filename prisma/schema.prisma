@@ -151,6 +151,7 @@ model StaffUser {
   ownerBootstrapState OwnerBootstrapState?
   supplierReviews Supplier[] @relation("SupplierReviewer")
   approvedSuppliers Supplier[] @relation("SupplierApprover")
+  supplierReferralCodes SupplierReferralCode[]
 }
 
 model StaffSession {
@@ -242,6 +243,8 @@ model Supplier {
   status                 SupplierStatus            @default(LEAD)
   acquisitionSource      SupplierAcquisitionSource @default(MANUAL)
   acquisitionRef         String?
+  referralCodeId         String?
+  referralCode           SupplierReferralCode?       @relation(fields: [referralCodeId], references: [id])
   appliedAt              DateTime?
   reviewedAt             DateTime?
   reviewedByStaffUserId  String?
@@ -317,6 +320,21 @@ model ProductPrice {
   updatedAt    DateTime @updatedAt
   @@index([productId, buyerId, isActive])
   @@index([validFrom, validUntil])
+}
+
+
+model SupplierReferralCode {
+  id                   String   @id @default(cuid())
+  tokenHash            String   @unique
+  label                String
+  createdByStaffUserId String
+  expiresAt            DateTime
+  maxUses              Int?
+  useCount             Int      @default(0)
+  createdAt            DateTime @default(now())
+  createdBy            StaffUser @relation(fields: [createdByStaffUserId], references: [id])
+  suppliers            Supplier[]
+  @@index([expiresAt, useCount])
 }
 
 model SupplierProduct {
