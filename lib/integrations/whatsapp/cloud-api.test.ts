@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   JATA_FOODS_WHATSAPP_NUMBER,
-  normalizeWhatsAppE164,
+  normalizeWhatsAppE164,\n  isExpectedWhatsAppWebhookPhone,
   verifyWhatsAppWebhookSignature,
   verifyWhatsAppWebhookToken,
 } from "./cloud-api";
@@ -35,5 +35,28 @@ describe("Meta WhatsApp Cloud API security helpers", () => {
     expect(verifyWhatsAppWebhookToken(token, token)).toBe(true);
     expect(verifyWhatsAppWebhookToken("wrong", token)).toBe(false);
     expect(verifyWhatsAppWebhookToken(null, token)).toBe(false);
+  });
+});
+
+describe("WhatsApp webhook phone routing", () => {
+  const phoneNumberId = "123456789012345";
+
+  it("accepts message events only for the configured Meta Phone Number ID", () => {
+    const payload = {
+      object: "whatsapp_business_account",
+      entry: [{
+        changes: [{
+          field: "messages",
+          value: { metadata: { phone_number_id: phoneNumberId } },
+        }],
+      }],
+    };
+    expect(isExpectedWhatsAppWebhookPhone(payload, phoneNumberId)).toBe(true);
+    expect(isExpectedWhatsAppWebhookPhone(payload, "987654321098765")).toBe(false);
+  });
+
+  it("rejects malformed or unrelated webhook payloads", () => {
+    expect(isExpectedWhatsAppWebhookPhone({}, phoneNumberId)).toBe(false);
+    expect(isExpectedWhatsAppWebhookPhone({ entry: [] }, phoneNumberId)).toBe(false);
   });
 });
