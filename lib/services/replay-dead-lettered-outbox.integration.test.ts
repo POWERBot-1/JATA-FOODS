@@ -16,6 +16,7 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
   let operatorSessionId = "";
   let unverifiedOperatorId = "";
   let unverifiedSessionId = "";
+  const extraSessionIds: string[] = [];
 
   async function createDeadLetterEvent(eventType = "whatsapp.webhook.received") {
     const aggregateHash = eventIds.length.toString(16).padStart(64, "0");
@@ -99,7 +100,7 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
       });
       await db.outboxEvent.deleteMany({ where: { id: { in: eventIds } } });
     }
-    await db.staffSession.deleteMany({ where: { id: { in: [operatorSessionId, unverifiedSessionId].filter(Boolean) } } });
+    await db.staffSession.deleteMany({ where: { id: { in: [operatorSessionId, unverifiedSessionId, ...extraSessionIds].filter(Boolean) } } });
     if (operatorId || unverifiedOperatorId) {
       await db.staffUser.deleteMany({ where: { id: { in: [operatorId, unverifiedOperatorId].filter(Boolean) } } });
     }
@@ -140,6 +141,33 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
     const eventId = await createDeadLetterEvent("orders.created");
     await expect(replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, staffSessionId: operatorSessionId, mfaVerifiedAt: now, now }))
       .rejects.toBeInstanceOf(DeadLetterReplayRejectedError);
+    expect(await db.outboxEvent.findUnique({
+      where: { id: eventId }, select: { deadLetteredAt: true, attempts: true },
+    })).toMatchObject({ deadLetteredAt: new Date(now.getTime() - 30_000), attempts: 8 });
+  });
+
+  it("rejects a revoked staff session even when the MFA proof is recent", async () => {
+    const eventId = await createDeadLetterEvent();
+    const revokedSession = await db.staffSession.create({
+      data: {
+        staffUserId: operatorId,
+        tokenHash: (stamp + 2).toString(16).padStart(64, "0"),
+        mfaVerifiedAt: now,
+        expiresAt: new Date(now.getTime() + 60 * 60 * 1000),
+        revokedAt: now,
+        lastSeenAt: now,
+      },
+      select: { id: true },
+    });
+    extraSessionIds.push(revokedSession.id);
+
+    await expect(replayDeadLetteredOutboxEvent(db, {
+      eventId,
+      actorStaffUserId: operatorId,
+      staffSessionId: revokedSession.id,
+      mfaVerifiedAt: now,
+      now,
+    })).rejects.toBeInstanceOf(DeadLetterReplayRejectedError);
     expect(await db.outboxEvent.findUnique({
       where: { id: eventId }, select: { deadLetteredAt: true, attempts: true },
     })).toMatchObject({ deadLetteredAt: new Date(now.getTime() - 30_000), attempts: 8 });
