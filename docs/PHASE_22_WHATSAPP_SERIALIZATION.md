@@ -101,6 +101,6 @@ The transaction-boundary code change is not a release approval. Keep PR #25 draf
 ## ORM and dependency lifecycle remediation
 - Migrated from unsupported Prisma ORM 6.16.2 to Prisma ORM 7.10.1, including the PostgreSQL driver adapter, ESM client generation, Prisma config, and shared adapter-backed client.
 - Prisma ORM 6 support ended on 19 November 2026. Prisma ORM 7.10.1 is the supported patched line selected for this PostgreSQL application.
-- Updated Vitest to 3.2.7 and pinned PostCSS to 8.5.34 to address the critical Vitest/Tinypool and PostCSS advisory ranges reported by npm audit.
-- CI now reports advisory details and fails if any high or critical npm audit findings remain. Moderate advisories are still reported for explicit review.
+- Updated Vitest to 5.1.2, pinned Effect to 3.22.1 and PostCSS to 8.5.34 to address the critical Vitest/Tinypool and high Effect/PostCSS advisory ranges reported by npm audit.
+- CI now reports advisory details and fails if any high or critical npm audit findings remain. Moderate advisories are still reported for explicit review; Next.js 15.5.29 has one remaining moderate advisory in the latest recorded audit pending a supported-line remediation decision.
 - The project does not yet have a committed npm lockfile; reproducible dependency resolution remains a release gate.
