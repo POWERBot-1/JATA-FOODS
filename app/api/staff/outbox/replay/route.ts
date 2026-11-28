@@ -74,6 +74,7 @@ export async function POST(request: NextRequest) {
     const result = await replayDeadLetteredOutboxEvent(db, {
       eventId,
       actorStaffUserId: verified.session.staffUserId,
+      staffSessionId: verified.session.id,
       mfaVerifiedAt: verified.session.mfaVerifiedAt,
     });
     return json({ replayed: true, eventId: result.eventId }, 200);
