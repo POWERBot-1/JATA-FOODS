@@ -1,12 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { PrismaClient } from "@prisma/client";
+import { db } from "../db";
 import {
   IdempotencyConflictError,
   persistBuyerQuote,
 } from "./persist-buyer-quote";
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
-const db = new PrismaClient();
 
 describe.skipIf(!enabled)("PostgreSQL buyer quote persistence", () => {
   let categoryId = "";
