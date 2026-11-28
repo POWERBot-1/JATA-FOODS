@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient } from "../db";
-const db = createDbClient();
 import { recordFailedAuthAttempt, clearAuthAttemptBucket, consumeTotpCounter } from "./auth-protection";
+
+const db = createDbClient();
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
 const pepper = "integration-only-pepper-with-at-least-32-bytes";
