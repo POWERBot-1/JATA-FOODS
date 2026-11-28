@@ -625,6 +625,7 @@ model DeliveryDriver {
   partner               DeliveryPartner?        @relation(fields: [partnerId], references: [id])
   serviceAreas          DeliveryServiceArea[]
   assignments           DeliveryAssignment[]
+  trackingEvents        DeliveryTrackingEvent[]
   reviewedBy            StaffUser?              @relation("DeliveryDriverReviewer", fields: [reviewedByStaffUserId], references: [id])
   approvedBy            StaffUser?              @relation("DeliveryDriverApprover", fields: [approvedByStaffUserId], references: [id])
   @@index([status, county, locality])
@@ -657,6 +658,7 @@ model DeliveryAssignment {
   updatedAt   DateTime                @updatedAt
   delivery    Delivery                @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
   driver      DeliveryDriver          @relation(fields: [driverId], references: [id])
+  trackingEvents DeliveryTrackingEvent[]
   @@index([deliveryId, status])
   @@index([driverId, status, expiresAt])
 }
