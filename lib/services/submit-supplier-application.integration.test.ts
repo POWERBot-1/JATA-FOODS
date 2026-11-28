@@ -36,8 +36,8 @@ describe.skipIf(!enabled)("PostgreSQL supplier application intake", () => {
       email: "intake@example.invalid",
       county: "Kajiado",
       locality: "Kitengela",
-      acquisitionSource: "REFERRAL" as const,
-      acquisitionRef: "REF-KAJIADO-2026",
+      acquisitionSource: "WEBSITE" as const,
+      acquisitionRef: "website-campaign-kajiado",
       idempotencyKey,
       now,
     };
@@ -65,7 +65,7 @@ describe.skipIf(!enabled)("PostgreSQL supplier application intake", () => {
       status: "APPLIED",
       productCategories: ["DAIRY", "FRESH_PRODUCE"],
       acquisitionSource: "REFERRAL",
-      acquisitionRef: "REF-KAJIADO-2026",
+      acquisitionRef: "website-campaign-kajiado",
       appliedAt: now,
       foodSafetyVerified: false,
       approvedAt: null,
@@ -75,7 +75,7 @@ describe.skipIf(!enabled)("PostgreSQL supplier application intake", () => {
       where: { action: "SUPPLIER_APPLICATION_SUBMITTED", entityId: supplierId },
       select: { metadata: true },
     });
-    expect(audit?.metadata).toMatchObject({ acquisitionSource: "REFERRAL", county: "Kajiado", locality: "Kitengela" });
+    expect(audit?.metadata).toMatchObject({ acquisitionSource: "WEBSITE", county: "Kajiado", locality: "Kitengela" });
     expect(JSON.stringify(audit?.metadata)).not.toContain(phoneE164);
   });
 
