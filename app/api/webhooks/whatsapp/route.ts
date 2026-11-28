@@ -5,7 +5,7 @@ import { ingestVerifiedWhatsAppWebhook, WhatsAppWebhookIngestError } from "@/lib
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-const MAX_WEBHOOK_BYTES = 3 * 1024 * 1024;
+const MAX_WEBHOOK_BYTES = 3_000_000;
 
 function response(body: string, status: number, contentType = "application/json") {
   return new NextResponse(body, {
