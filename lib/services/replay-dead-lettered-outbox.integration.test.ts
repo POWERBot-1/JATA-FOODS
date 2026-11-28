@@ -83,7 +83,7 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
 
   it("replays a supported dead letter once and writes an audit event", async () => {
     const eventId = await createDeadLetterEvent();
-    const result = await replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, now });
+    const result = await replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, mfaVerifiedAt: now, now });
 
     expect(result).toEqual({ eventId, replayedAt: now });
     expect(await db.outboxEvent.findUnique({
@@ -107,13 +107,13 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
         aggregateType: "WHATSAPP_WEBHOOK",
       },
     });
-    await expect(replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, now }))
+    await expect(replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, mfaVerifiedAt: now, now }))
       .rejects.toBeInstanceOf(DeadLetterReplayRejectedError);
   });
 
   it("rejects unsupported event types without clearing the dead letter", async () => {
     const eventId = await createDeadLetterEvent("orders.created");
-    await expect(replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, now }))
+    await expect(replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, mfaVerifiedAt: now, now }))
       .rejects.toBeInstanceOf(DeadLetterReplayRejectedError);
     expect(await db.outboxEvent.findUnique({
       where: { id: eventId }, select: { deadLetteredAt: true, attempts: true },
@@ -123,7 +123,7 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
   it("rejects an operator without an enabled verified MFA credential", async () => {
     const eventId = await createDeadLetterEvent();
     await expect(replayDeadLetteredOutboxEvent(db, {
-      eventId, actorStaffUserId: unverifiedOperatorId, now,
+      eventId, actorStaffUserId: unverifiedOperatorId, mfaVerifiedAt: now, now,
     })).rejects.toBeInstanceOf(DeadLetterReplayRejectedError);
     expect(await db.outboxEvent.findUnique({
       where: { id: eventId }, select: { deadLetteredAt: true, attempts: true },
