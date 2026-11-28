@@ -16,9 +16,10 @@ describe.skipIf(!enabled)("PostgreSQL supplier intake rate limit", () => {
   });
 
   it("allows five submissions, blocks the sixth, and resets after the window", async () => {
-    const firstFive = await Promise.all(
-      Array.from({ length: 5 }, () => consumeSupplierIntakeRateLimit(db, { keyHash, now })),
-    );
+    const firstFive = [];
+    for (let index = 0; index < 5; index += 1) {
+      firstFive.push(await consumeSupplierIntakeRateLimit(db, { keyHash, now }));
+    }
     expect(firstFive.every((result) => result.allowed)).toBe(true);
 
     const sixth = await consumeSupplierIntakeRateLimit(db, { keyHash, now });
