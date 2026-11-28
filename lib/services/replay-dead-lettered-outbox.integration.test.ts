@@ -13,7 +13,9 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
   const now = new Date("2026-11-28T12:00:00.000Z");
   const eventIds: string[] = [];
   let operatorId = "";
+  let operatorSessionId = "";
   let unverifiedOperatorId = "";
+  let unverifiedSessionId = "";
 
   async function createDeadLetterEvent(eventType = "whatsapp.webhook.received") {
     const aggregateHash = eventIds.length.toString(16).padStart(64, "0");
@@ -54,6 +56,17 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
       select: { id: true },
     });
     operatorId = operator.id;
+    const operatorSession = await db.staffSession.create({
+      data: {
+        staffUserId: operatorId,
+        tokenHash: stamp.toString(16).padStart(64, "0"),
+        mfaVerifiedAt: now,
+        expiresAt: new Date(now.getTime() + 60 * 60 * 1000),
+        lastSeenAt: now,
+      },
+      select: { id: true },
+    });
+    operatorSessionId = operatorSession.id;
 
     const unverified = await db.staffUser.create({
       data: {
@@ -66,6 +79,17 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
       select: { id: true },
     });
     unverifiedOperatorId = unverified.id;
+    const unverifiedSession = await db.staffSession.create({
+      data: {
+        staffUserId: unverifiedOperatorId,
+        tokenHash: (stamp + 1).toString(16).padStart(64, "0"),
+        mfaVerifiedAt: now,
+        expiresAt: new Date(now.getTime() + 60 * 60 * 1000),
+        lastSeenAt: now,
+      },
+      select: { id: true },
+    });
+    unverifiedSessionId = unverifiedSession.id;
   });
 
   afterAll(async () => {
@@ -75,6 +99,7 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
       });
       await db.outboxEvent.deleteMany({ where: { id: { in: eventIds } } });
     }
+    await db.staffSession.deleteMany({ where: { id: { in: [operatorSessionId, unverifiedSessionId].filter(Boolean) } } });
     if (operatorId || unverifiedOperatorId) {
       await db.staffUser.deleteMany({ where: { id: { in: [operatorId, unverifiedOperatorId].filter(Boolean) } } });
     }
@@ -83,7 +108,7 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
 
   it("replays a supported dead letter once and writes an audit event", async () => {
     const eventId = await createDeadLetterEvent();
-    const result = await replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, mfaVerifiedAt: now, now });
+    const result = await replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, staffSessionId: operatorSessionId, mfaVerifiedAt: now, now });
 
     expect(result).toEqual({ eventId, replayedAt: now });
     expect(await db.outboxEvent.findUnique({
@@ -123,7 +148,7 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
   it("rejects an operator without an enabled verified MFA credential", async () => {
     const eventId = await createDeadLetterEvent();
     await expect(replayDeadLetteredOutboxEvent(db, {
-      eventId, actorStaffUserId: unverifiedOperatorId, mfaVerifiedAt: now, now,
+      eventId, actorStaffUserId: unverifiedOperatorId, staffSessionId: unverifiedSessionId, mfaVerifiedAt: now, now,
     })).rejects.toBeInstanceOf(DeadLetterReplayRejectedError);
     expect(await db.outboxEvent.findUnique({
       where: { id: eventId }, select: { deadLetteredAt: true, attempts: true },
