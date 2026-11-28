@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { verifyWhatsAppWebhookSignature, verifyWhatsAppWebhookToken } from "@/lib/integrations/whatsapp/cloud-api";
+import { JATA_FOODS_WHATSAPP_NUMBER, isExpectedWhatsAppWebhookPhone, normalizeWhatsAppE164, verifyWhatsAppWebhookSignature, verifyWhatsAppWebhookToken } from "@/lib/integrations/whatsapp/cloud-api";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -88,6 +88,17 @@ export async function POST(request: NextRequest) {
       !("object" in payload) || payload.object !== "whatsapp_business_account" ||
       !("entry" in payload) || !Array.isArray(payload.entry)) {
     return response("Invalid WhatsApp webhook payload", 400, "text/plain; charset=utf-8");
+  }
+
+  const configuredPhone = process.env.WHATSAPP_BUSINESS_PHONE_E164 ?? "";
+  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID ?? "";
+  try {
+    if (normalizeWhatsAppE164(configuredPhone) !== JATA_FOODS_WHATSAPP_NUMBER ||
+        !isExpectedWhatsAppWebhookPhone(payload, phoneNumberId)) {
+      return response("WhatsApp phone number configuration mismatch", 403, "text/plain; charset=utf-8");
+    }
+  } catch {
+    return response("WhatsApp phone number is not configured", 503, "text/plain; charset=utf-8");
   }
 
   const payloadHash = createHash("sha256").update(rawBody).digest("hex");
