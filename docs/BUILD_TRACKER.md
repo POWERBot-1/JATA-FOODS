@@ -267,7 +267,8 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [x] Enforce provider-message idempotency and status-event deduplication at PostgreSQL unique constraints.
 - [x] Persist opt-out intent as an explicit inbox attribute; do not infer buyer identity or silently grant/revoke consent.
 - [ ] Resolve buyer identity only when exactly one active buyer contact matches; ambiguous/unmatched senders remain unlinked.
-- [ ] Apply opt-out transactionally to a uniquely resolved buyer contact before any subsequent outbound notification can be queued.
+- [x] Apply exact opt-out transactionally across all matching WhatsApp consent records for the sender address, including shared/ambiguous buyer-contact cases, before webhook processing commits.
+- [ ] Add a global outbound send guard that rejects any address with a revoked consent record before queueing or dispatch.
 - [ ] Add leased outbox worker, bounded retries and dead-letter handling.
 - [ ] Add authenticated buyer ordering conversation and explicit quote-acceptance interaction.
 - [ ] Add human handoff and idempotent message delivery-status reconciliation.
