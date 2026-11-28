@@ -69,17 +69,30 @@ export async function respondToDeliveryAssignment(
             },
           },
         });
-        if (!assignment || assignment.status !== "OFFERED" || !assignment.responseTokenHash ||
-            !assignment.responseTokenExpiresAt) throw new DeliveryAssignmentResponseRejectedError();
+        if (!assignment || !assignment.responseTokenHash || !assignment.responseTokenExpiresAt) {
+          throw new DeliveryAssignmentResponseRejectedError();
+        }
         const storedHash = Buffer.from(assignment.responseTokenHash, "hex");
         if (storedHash.length !== suppliedHash.length || !timingSafeEqual(storedHash, suppliedHash)) {
+          throw new DeliveryAssignmentResponseRejectedError();
+        }
+        if (assignment.status !== "OFFERED") {
+          if (assignment.status === "ACCEPTED") {
+            return { assignmentId: assignment.id, deliveryId: assignment.deliveryId, status: "ACCEPTED" as const };
+          }
+          if (assignment.status === "DECLINED") {
+            return { assignmentId: assignment.id, deliveryId: assignment.deliveryId, status: "DECLINED" as const };
+          }
+          if (assignment.status === "EXPIRED") {
+            return { assignmentId: assignment.id, deliveryId: assignment.deliveryId, status: "EXPIRED" as const };
+          }
           throw new DeliveryAssignmentResponseRejectedError();
         }
 
         if (assignment.expiresAt <= now || assignment.responseTokenExpiresAt <= now) {
           await tx.deliveryAssignment.update({
             where: { id: assignment.id },
-            data: { status: "EXPIRED", respondedAt: now, responseTokenHash: null, responseTokenExpiresAt: null },
+            data: { status: "EXPIRED", respondedAt: now },
           });
           await tx.delivery.update({
             where: { id: assignment.deliveryId },
