@@ -30,27 +30,29 @@ export async function recordFailedAuthAttempt(
   const now = input.now ?? new Date();
   if (!Number.isFinite(now.getTime())) throw new Error("Invalid rate-limit timestamp");
   const keyHash = authBucketHash(input.scope, input.identifier, input.pepper);
+  const windowStart = new Date(now.getTime() - 15 * 60 * 1000);
+  const lockUntil = new Date(now.getTime() + 15 * 60 * 1000);
   const rows = await db.$queryRaw<Array<{ attempts: number; lockedUntil: Date | null }>>(Prisma.sql`
     INSERT INTO "AuthRateLimitBucket"
       ("id", "keyHash", "windowStartedAt", "attempts", "lockedUntil", "createdAt", "updatedAt")
     VALUES (${randomUUID()}, ${keyHash}, ${now}, 1, NULL, ${now}, ${now})
     ON CONFLICT ("keyHash") DO UPDATE SET
       "windowStartedAt" = CASE
-        WHEN "AuthRateLimitBucket"."windowStartedAt" <= ${now} - INTERVAL '15 minutes'
+        WHEN "AuthRateLimitBucket"."windowStartedAt" <= ${windowStart}
           AND ("AuthRateLimitBucket"."lockedUntil" IS NULL OR "AuthRateLimitBucket"."lockedUntil" <= ${now})
         THEN ${now} ELSE "AuthRateLimitBucket"."windowStartedAt" END,
       "attempts" = CASE
-        WHEN "AuthRateLimitBucket"."windowStartedAt" <= ${now} - INTERVAL '15 minutes'
+        WHEN "AuthRateLimitBucket"."windowStartedAt" <= ${windowStart}
           AND ("AuthRateLimitBucket"."lockedUntil" IS NULL OR "AuthRateLimitBucket"."lockedUntil" <= ${now})
         THEN 1 ELSE "AuthRateLimitBucket"."attempts" + 1 END,
       "lockedUntil" = CASE
         WHEN "AuthRateLimitBucket"."lockedUntil" > ${now}
         THEN "AuthRateLimitBucket"."lockedUntil"
-        WHEN "AuthRateLimitBucket"."windowStartedAt" <= ${now} - INTERVAL '15 minutes'
+        WHEN "AuthRateLimitBucket"."windowStartedAt" <= ${windowStart}
           AND ("AuthRateLimitBucket"."lockedUntil" IS NULL OR "AuthRateLimitBucket"."lockedUntil" <= ${now})
         THEN NULL
         WHEN "AuthRateLimitBucket"."attempts" + 1 >= 5
-        THEN ${now} + INTERVAL '15 minutes'
+        THEN ${lockUntil}
         ELSE NULL END,
       "updatedAt" = ${now}
     RETURNING "attempts", "lockedUntil"
