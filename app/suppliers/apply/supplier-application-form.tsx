@@ -107,7 +107,7 @@ export default function SupplierApplicationForm({ referralCode }: { referralCode
           <div className={styles.grid}>
             <div className={styles.field}>
               <label htmlFor="phoneE164" className={styles.label}>Business phone (E.164)</label>
-              <input id="phoneE164" required inputMode="tel" pattern="\\+[1-9][0-9]{7,14}" placeholder="+2547XXXXXXXX" value={form.phoneE164} onChange={(e) => update("phoneE164", e.target.value)} className={styles.input} />
+              <input id="phoneE164" required inputMode="tel" pattern="\+[1-9][0-9]{7,14}" placeholder="+2547XXXXXXXX" value={form.phoneE164} onChange={(e) => update("phoneE164", e.target.value)} className={styles.input} />
             </div>
             <div className={styles.field}>
               <label htmlFor="email" className={styles.label}>Business email (optional)</label>
