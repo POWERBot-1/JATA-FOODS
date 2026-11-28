@@ -43,6 +43,7 @@ describe.skipIf(!enabled)("PostgreSQL outbox lease concurrency", () => {
         aggregateId: marker,
         eventType: "test.reclaimed-lease",
         payload: { test: true },
+        availableAt: new Date(now.getTime() - 1000),
         attempts: 1,
         leaseToken: "old-worker-token",
         leaseExpiresAt: new Date(now.getTime() - 1000),
