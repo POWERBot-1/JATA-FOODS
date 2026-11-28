@@ -8,6 +8,7 @@ interface SupplierFormState {
   legalName: string;
   tradingName: string;
   supplierType: string;
+  productCategories: string;
   phoneE164: string;
   email: string;
   county: string;
@@ -18,6 +19,7 @@ const emptyForm: SupplierFormState = {
   legalName: "",
   tradingName: "",
   supplierType: "",
+  productCategories: "",
   phoneE164: "",
   email: "",
   county: "",
@@ -104,6 +106,10 @@ export default function SupplierApplicationForm({ referralCode }: { referralCode
           <div className={styles.field}>
             <label htmlFor="supplierType" className={styles.label}>Supplier type / products</label>
             <input id="supplierType" required maxLength={64} placeholder="e.g. Farm cooperative, dairy, fresh produce" value={form.supplierType} onChange={(e) => update("supplierType", e.target.value)} className={styles.input} />
+          </div>
+          <div className={styles.field}>
+            <label htmlFor="productCategories" className={styles.label}>Products / categories (comma-separated)</label>
+            <input id="productCategories" required maxLength={500} placeholder="Fresh produce, dairy, eggs, grains" value={form.productCategories} onChange={(e) => update("productCategories", e.target.value)} className={styles.input} />
           </div>
           <div className={styles.grid}>
             <div className={styles.field}>
