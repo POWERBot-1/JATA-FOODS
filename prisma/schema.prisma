@@ -319,6 +319,7 @@ model Product {
   name            String
   description     String?
   baseUnit        String
+  unitWeightKg    Decimal?      @db.Decimal(10, 3)
   packDescription String?
   storageType     String
   requiresColdChain Boolean     @default(false)
