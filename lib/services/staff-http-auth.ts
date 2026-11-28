@@ -1,9 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import type { NextRequest } from "next/server";
-import { db } from "@/lib/db";
-import { resolveStaffSession, type ResolvedStaffSession } from "@/lib/services/staff-sessions";
-import type { VerifiedStaffPrincipal } from "@/lib/domain/authorization";
+import { db } from "../db";
+import { resolveStaffSession, type ResolvedStaffSession } from "./staff-sessions";
+import type { VerifiedStaffPrincipal } from "../domain/authorization";
 
 export const STAFF_SESSION_COOKIE = "jata_staff_session";
 const MAX_PROXY_ASSERTION_AGE_SECONDS = 30;
