@@ -25,13 +25,14 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [x] Architecture decisions and integration safety boundaries documented.
 - [x] CI PASS: install, typecheck, lint and production build.
 - [ ] PR review/merge; do not merge until the stacked base is reviewed.
+- [x] Phase 4 catalogue and buyer quote drafting CI PASS (run 46151529523).
 
 ## Phase 2 — commerce data foundation
 - [x] Initial Prisma/PostgreSQL domain schema drafted for staff, buyers, suppliers, catalogue, quotes, orders, procurement, stock lots/movements, deliveries, payments, consent, audit, idempotency and outbox.
 - [x] Example environment file contains placeholders only.
 - [x] Prisma CLI/client pinned in package manifest.
 - [x] CI includes Prisma schema validation with a disposable dummy DATABASE_URL.
-- [x] Prisma enum formatting corrected after first CI failure; corrected validation result pending.
+- [x] Prisma enum formatting corrected after first CI failure; corrected schema validation CI PASS (run 46151213182).
 - [ ] Generate and review first migration against an isolated disposable database.
 - [x] Add pure order state-transition, integer minor-unit money and supplier-ranking domain services with unit tests.\n- [ ] Wire domain services to authenticated API routes and enforce staff/buyer authorization.
 - [x] Add transactional buyer quote persistence with audit and idempotency records (database integration testing pending).
