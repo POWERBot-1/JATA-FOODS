@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import type { SupplierAcquisitionSource } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
@@ -97,8 +97,22 @@ export async function POST(request: NextRequest) {
   }
 
   const data = body as Record<string, unknown>;
-  const referral = new URL(request.url).searchParams.get("ref");
-  const acquisitionSource: SupplierAcquisitionSource = referral ? "REFERRAL" : "WEBSITE";
+  const referralToken = new URL(request.url).searchParams.get("ref");
+  let referralCodeId: string | undefined;
+  if (referralToken) {
+    if (!/^[A-Za-z0-9_-]{32,64}$/.test(referralToken)) return json({ submitted: false }, 400);
+    const tokenHash = createHash("sha256").update(referralToken).digest("hex");
+    const referralCode = await db.supplierReferralCode.findUnique({
+      where: { tokenHash },
+      select: { id: true, expiresAt: true, maxUses: true, useCount: true },
+    });
+    if (!referralCode || referralCode.expiresAt <= new Date() ||
+        (referralCode.maxUses !== null && referralCode.useCount >= referralCode.maxUses)) {
+      return json({ submitted: false }, 400);
+    }
+    referralCodeId = referralCode.id;
+  }
+  const acquisitionSource: SupplierAcquisitionSource = referralCodeId ? "REFERRAL" : "WEBSITE";
 
   try {
     const result = await submitSupplierApplication(db, {
@@ -111,7 +125,8 @@ export async function POST(request: NextRequest) {
       county: readString(data, "county") ?? "",
       locality: readString(data, "locality") ?? "",
       acquisitionSource,
-      acquisitionRef: referral ?? undefined,
+      acquisitionRef: referralCodeId,
+      referralCodeId,
       idempotencyKey,
     });
     return json({
