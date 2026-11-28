@@ -12,7 +12,7 @@ export default function Home() {
     <main className="shell">
       <header className="topbar">
         <div className="wordmark"><span className="mark">J</span> JATA FOODS</div>
-        <span className="status">ENGINEERING PREVIEW · SANDBOX ONLY</span>
+        <div className="top-actions"><a className="supplier-link" href="/suppliers/apply">Become a supplier</a><span className="status">ENGINEERING PREVIEW · SANDBOX ONLY</span></div>
       </header>
       <section className="hero">
         <p className="eyebrow">YOUR KITCHEN. OUR SUPPLY.</p>
