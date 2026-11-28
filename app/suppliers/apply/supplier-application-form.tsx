@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import styles from "./supplier-application.module.css";
 
 interface SupplierFormState {
   legalName: string;
@@ -70,60 +71,62 @@ export default function SupplierApplicationForm({ referralCode }: { referralCode
 
   if (success) {
     return (
-      <main className="min-h-screen bg-[#11151b] px-5 py-16 text-white">
-        <div className="mx-auto max-w-xl rounded-2xl border border-white/10 bg-[#1a2028] p-8">
-          <p className="text-sm font-semibold uppercase tracking-[0.2em] text-lime-300">JATA FOODS</p>
-          <h1 className="mt-4 text-3xl font-bold">Application received</h1>
-          <p className="mt-3 text-white/70">Thank you. Your supplier application has been recorded for procurement review. Submission does not mean approval, and no purchase commitment has been made.</p>
-          <button className="mt-8 rounded-lg bg-lime-300 px-5 py-3 font-semibold text-black" onClick={() => setSuccess(false)}>Submit another application</button>
+      <main className={styles.page}>
+        <div className={styles.container}>
+          <section className={styles.successCard}>
+            <p className={styles.brand}>JATA FOODS</p>
+            <h1 className={styles.successTitle}>Application received</h1>
+            <p className={styles.successCopy}>Thank you. Your supplier application has been recorded for procurement review. Submission does not mean approval, and no purchase commitment has been made.</p>
+            <button className={styles.successButton} onClick={() => setSuccess(false)}>Submit another application</button>
+          </section>
         </div>
       </main>
     );
   }
 
   return (
-    <main className="min-h-screen bg-[#11151b] px-5 py-12 text-white">
-      <div className="mx-auto max-w-2xl">
-        <a href="/" className="text-sm font-semibold tracking-[0.18em] text-lime-300">JATA FOODS</a>
-        <h1 className="mt-5 text-3xl font-bold sm:text-4xl">Become a supplier</h1>
-        <p className="mt-3 max-w-xl text-white/70">Apply to supply food products to JATA FOODS. Our procurement team reviews every application and verifies food-safety documentation before approval.</p>
+    <main className={styles.page}>
+      <div className={styles.container}>
+        <a href="/" className={styles.brand}>JATA FOODS</a>
+        <h1 className={styles.title}>Become a supplier</h1>
+        <p className={styles.copy}>Apply to supply food products to JATA FOODS. Our procurement team reviews every application and verifies food-safety documentation before approval.</p>
 
-        <form onSubmit={submit} className="mt-8 space-y-5 rounded-2xl border border-white/10 bg-[#1a2028] p-6 sm:p-8">
-          <div>
-            <label htmlFor="legalName" className="mb-2 block text-sm font-medium">Registered / legal business name</label>
-            <input id="legalName" required maxLength={160} value={form.legalName} onChange={(e) => update("legalName", e.target.value)} className="w-full rounded-lg border border-white/15 bg-[#10151b] px-4 py-3 text-white outline-none focus:border-lime-300" />
+        <form onSubmit={submit} className={styles.form}>
+          <div className={styles.field}>
+            <label htmlFor="legalName" className={styles.label}>Registered / legal business name</label>
+            <input id="legalName" required maxLength={160} value={form.legalName} onChange={(e) => update("legalName", e.target.value)} className={styles.input} />
           </div>
-          <div>
-            <label htmlFor="tradingName" className="mb-2 block text-sm font-medium">Trading name (optional)</label>
-            <input id="tradingName" maxLength={160} value={form.tradingName} onChange={(e) => update("tradingName", e.target.value)} className="w-full rounded-lg border border-white/15 bg-[#10151b] px-4 py-3 text-white outline-none focus:border-lime-300" />
+          <div className={styles.field}>
+            <label htmlFor="tradingName" className={styles.label}>Trading name (optional)</label>
+            <input id="tradingName" maxLength={160} value={form.tradingName} onChange={(e) => update("tradingName", e.target.value)} className={styles.input} />
           </div>
-          <div>
-            <label htmlFor="supplierType" className="mb-2 block text-sm font-medium">Supplier type / products</label>
-            <input id="supplierType" required maxLength={64} placeholder="e.g. Farm cooperative, dairy, fresh produce" value={form.supplierType} onChange={(e) => update("supplierType", e.target.value)} className="w-full rounded-lg border border-white/15 bg-[#10151b] px-4 py-3 text-white outline-none focus:border-lime-300" />
+          <div className={styles.field}>
+            <label htmlFor="supplierType" className={styles.label}>Supplier type / products</label>
+            <input id="supplierType" required maxLength={64} placeholder="e.g. Farm cooperative, dairy, fresh produce" value={form.supplierType} onChange={(e) => update("supplierType", e.target.value)} className={styles.input} />
           </div>
-          <div className="grid gap-5 sm:grid-cols-2">
-            <div>
-              <label htmlFor="phoneE164" className="mb-2 block text-sm font-medium">Business phone (E.164)</label>
-              <input id="phoneE164" required inputMode="tel" pattern="\+[1-9][0-9]{7,14}" placeholder="+2547XXXXXXXX" value={form.phoneE164} onChange={(e) => update("phoneE164", e.target.value)} className="w-full rounded-lg border border-white/15 bg-[#10151b] px-4 py-3 text-white outline-none focus:border-lime-300" />
+          <div className={styles.grid}>
+            <div className={styles.field}>
+              <label htmlFor="phoneE164" className={styles.label}>Business phone (E.164)</label>
+              <input id="phoneE164" required inputMode="tel" pattern="\\+[1-9][0-9]{7,14}" placeholder="+2547XXXXXXXX" value={form.phoneE164} onChange={(e) => update("phoneE164", e.target.value)} className={styles.input} />
             </div>
-            <div>
-              <label htmlFor="email" className="mb-2 block text-sm font-medium">Business email (optional)</label>
-              <input id="email" type="email" maxLength={254} value={form.email} onChange={(e) => update("email", e.target.value)} className="w-full rounded-lg border border-white/15 bg-[#10151b] px-4 py-3 text-white outline-none focus:border-lime-300" />
-            </div>
-          </div>
-          <div className="grid gap-5 sm:grid-cols-2">
-            <div>
-              <label htmlFor="county" className="mb-2 block text-sm font-medium">County</label>
-              <input id="county" required maxLength={100} value={form.county} onChange={(e) => update("county", e.target.value)} className="w-full rounded-lg border border-white/15 bg-[#10151b] px-4 py-3 text-white outline-none focus:border-lime-300" />
-            </div>
-            <div>
-              <label htmlFor="locality" className="mb-2 block text-sm font-medium">Town / locality</label>
-              <input id="locality" required maxLength={100} value={form.locality} onChange={(e) => update("locality", e.target.value)} className="w-full rounded-lg border border-white/15 bg-[#10151b] px-4 py-3 text-white outline-none focus:border-lime-300" />
+            <div className={styles.field}>
+              <label htmlFor="email" className={styles.label}>Business email (optional)</label>
+              <input id="email" type="email" maxLength={254} value={form.email} onChange={(e) => update("email", e.target.value)} className={styles.input} />
             </div>
           </div>
-          {error ? <p role="alert" className="rounded-lg border border-red-400/30 bg-red-400/10 px-4 py-3 text-sm text-red-200">{error}</p> : null}
-          <button type="submit" disabled={submitting} className="w-full rounded-lg bg-lime-300 px-5 py-3 font-semibold text-black transition hover:bg-lime-200 disabled:cursor-not-allowed disabled:opacity-60">{submitting ? "Submitting..." : "Submit supplier application"}</button>
-          <p className="text-xs leading-5 text-white/50">Your details are used to assess this supplier application. Submission is not approval and does not create a purchase order or supply commitment.</p>
+          <div className={styles.grid}>
+            <div className={styles.field}>
+              <label htmlFor="county" className={styles.label}>County</label>
+              <input id="county" required maxLength={100} value={form.county} onChange={(e) => update("county", e.target.value)} className={styles.input} />
+            </div>
+            <div className={styles.field}>
+              <label htmlFor="locality" className={styles.label}>Town / locality</label>
+              <input id="locality" required maxLength={100} value={form.locality} onChange={(e) => update("locality", e.target.value)} className={styles.input} />
+            </div>
+          </div>
+          {error ? <p role="alert" className={styles.error}>{error}</p> : null}
+          <button type="submit" disabled={submitting} className={styles.submit}>{submitting ? "Submitting..." : "Submit supplier application"}</button>
+          <p className={styles.disclaimer}>Your details are used to assess this supplier application. Submission is not approval and does not create a purchase order or supply commitment.</p>
         </form>
       </div>
     </main>
