@@ -82,10 +82,10 @@ Implemented on the Phase 22 branch:
 
 Still not accepted for release:
 - Real PostgreSQL test for two distinct concurrent ADD messages from one sender has been added; exact-head CI execution is pending.
-- STOP-vs-ADD, duplicate ACCEPT, and pool-size-one/no-deadlock concurrency tests remain outstanding.
-- End-to-end CATALOG → ADD → CART → QUOTE → staff publication → ACCEPT test.
-- Worker lease/retry/dead-letter concurrency tests.
-- Explicit assertion that duplicate ACCEPT creates exactly one order and leaves it `PENDING_APPROVAL`, with no payment, stock reservation, supplier PO, or dispatch.
+- STOP-vs-ADD and concurrent duplicate quote-acceptance integration tests are implemented; exact-head CI remains the acceptance gate.
+- End-to-end CATALOG → ADD → CART → QUOTE → staff publication → ACCEPT test is implemented, including duplicate provider-message replay assertion; exact-head CI remains pending.
+- Worker lease/retry/dead-letter PostgreSQL integration tests cover concurrent claims and expired final leases; stale-token completion/retry and explicit replay authorization remain to be verified.
+- Quote-to-order service concurrency test asserts one order, one idempotency record, and `PENDING_APPROVAL`; WhatsApp command lifecycle asserts no payment, supplier PO, delivery or stock movement.
 - Security review and owner approval.
 
 The transaction-boundary code change is not a release approval. Keep PR #25 draft/unmerged until the full acceptance gates above pass.
