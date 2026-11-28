@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
-import { db } from "../db";
+import { createDbClient } from "../db";
+const db = createDbClient();
 import { encryptMfaSecret, generateMfaSecret, hashPassword, totpCodeAt } from "./auth-crypto";
 import { clearAuthAttemptBucket } from "./auth-protection";
 import { resolveStaffSession } from "./staff-sessions";
