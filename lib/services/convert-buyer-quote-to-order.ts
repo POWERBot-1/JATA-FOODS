@@ -112,8 +112,7 @@ export async function convertAcceptedQuoteToOrder(
     return parseStoredResult(existing.response);
   }
 
-  try {
-    return await db.$transaction(async (tx) => {
+  const runTransaction = () => db.$transaction(async (tx) => {
       await tx.idempotencyRecord.create({
         data: { scope, key: input.idempotencyKey, requestHash },
       });
@@ -270,14 +269,25 @@ export async function convertAcceptedQuoteToOrder(
       });
       return result;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-  } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await runTransaction();
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === "P2034" && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+        continue;
+      }
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       const raced = await db.idempotencyRecord.findUnique({
         where: { scope_key: { scope, key: input.idempotencyKey } },
       });
       if (raced?.requestHash === requestHash && raced.response) return parseStoredResult(raced.response);
       if (raced && raced.requestHash !== requestHash) throw new BuyerOrderIdempotencyConflictError();
     }
-    throw error;
+      throw error;
+    }
   }
+  throw new Error("Order conversion could not complete after serializable transaction retries");
 }
