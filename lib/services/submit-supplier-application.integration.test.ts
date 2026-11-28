@@ -64,7 +64,7 @@ describe.skipIf(!enabled)("PostgreSQL supplier application intake", () => {
     expect(supplier).toMatchObject({
       status: "APPLIED",
       productCategories: ["DAIRY", "FRESH_PRODUCE"],
-      acquisitionSource: "REFERRAL",
+      acquisitionSource: "WEBSITE",
       acquisitionRef: "website-campaign-kajiado",
       appliedAt: now,
       foodSafetyVerified: false,
