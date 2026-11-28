@@ -5,6 +5,7 @@ export interface SubmitSupplierApplicationInput {
   legalName: string;
   tradingName?: string;
   supplierType: string;
+  productCategories: string[];
   phoneE164: string;
   email?: string;
   county: string;
@@ -64,6 +65,14 @@ export async function submitSupplierApplication(
   const legalName = cleanRequired(input.legalName, "legalName", 160);
   const tradingName = input.tradingName ? cleanRequired(input.tradingName, "tradingName", 160) : null;
   const supplierType = cleanRequired(input.supplierType, "supplierType", 64);
+  if (!Array.isArray(input.productCategories) || input.productCategories.length === 0 || input.productCategories.length > 20) {
+    throw new SupplierApplicationValidationError("At least one product category is required, up to 20");
+  }
+  const productCategories = [...new Map(input.productCategories.map((value) => {
+    if (typeof value !== "string") throw new SupplierApplicationValidationError("Product categories must be text");
+    const category = cleanRequired(value, "productCategory", 64);
+    return [category.toLocaleLowerCase(), category] as const;
+  })).values()];
   const phoneE164 = input.phoneE164.trim();
   if (!/^\+[1-9]\d{7,14}$/.test(phoneE164)) throw new SupplierApplicationValidationError("phoneE164 must be E.164 formatted");
   const email = input.email?.trim().toLowerCase() || null;
@@ -82,7 +91,7 @@ export async function submitSupplierApplication(
   }
 
   const canonical = {
-    legalName, tradingName, supplierType, phoneE164, email, county, locality,
+    legalName, tradingName, supplierType, productCategories, phoneE164, email, county, locality,
     acquisitionSource: input.acquisitionSource, acquisitionRef,
   };
   const requestHash = createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
@@ -112,6 +121,7 @@ export async function submitSupplierApplication(
             legalName,
             tradingName,
             supplierType,
+            productCategories,
             phoneE164,
             email,
             county,
@@ -147,6 +157,7 @@ export async function submitSupplierApplication(
               acquisitionSource: input.acquisitionSource,
               county,
               locality,
+              productCategoryCount: productCategories.length,
             },
             createdAt: now,
           },
