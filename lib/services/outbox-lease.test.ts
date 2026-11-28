@@ -36,7 +36,7 @@ describe("leased outbox processing", () => {
     }));
   });
 
-  it("dead-letters after the bounded attempt limit and truncates provider errors", async () => {
+  it("dead-letters after the bounded attempt limit and stores only a safe error code", async () => {
     const findFirst = vi.fn().mockResolvedValue({ attempts: 8 });
     const updateMany = vi.fn().mockResolvedValue({ count: 1 });
     const db = { outboxEvent: { findFirst, updateMany } } as unknown as PrismaClient;
