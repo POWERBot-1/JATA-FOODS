@@ -1,9 +1,8 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { PrismaClient } from "@prisma/client";
+import { db } from "../db";
 import { claimOutboxEvents, completeOutboxEvent, failOutboxEvent } from "./outbox-lease";
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
-const db = new PrismaClient();
 
 describe.skipIf(!enabled)("PostgreSQL outbox lease concurrency", () => {
   afterAll(async () => {
