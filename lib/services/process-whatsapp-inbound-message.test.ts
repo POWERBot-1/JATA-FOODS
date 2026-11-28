@@ -14,8 +14,7 @@ function setup(overrides: Record<string, unknown> = {}) {
     providerTimestamp: new Date("2026-11-28T10:00:00.000Z"),
   };
   const transactionQueryRaw = vi.fn().mockResolvedValue([]);
-  let db: PrismaClient;
-  db = {
+  const db = {
     whatsAppInboundMessage: {
       findUnique: vi.fn().mockResolvedValue(message),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
