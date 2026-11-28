@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@/generated/prisma/client";
 import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
 
 function setup(overrides: Record<string, unknown> = {}) {
