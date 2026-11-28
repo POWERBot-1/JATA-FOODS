@@ -62,12 +62,19 @@ describe("WhatsApp webhook phone routing", () => {
       entry: [{
         changes: [{
           field: "messages",
-          value: { metadata: { phone_number_id: phoneNumberId } },
+          value: { metadata: { phone_number_id: phoneNumberId, display_phone_number: "254724317010" } },
         }],
       }],
     };
     expect(isExpectedWhatsAppWebhookPhone(payload, phoneNumberId)).toBe(true);
     expect(isExpectedWhatsAppWebhookPhone(payload, "987654321098765")).toBe(false);
+    const wrongDisplay = {
+      object: "whatsapp_business_account",
+      entry: [{ changes: [{ field: "messages", value: {
+        metadata: { phone_number_id: phoneNumberId, display_phone_number: "254700000000" },
+      } }] }],
+    };
+    expect(isExpectedWhatsAppWebhookPhone(wrongDisplay, phoneNumberId)).toBe(false);
   });
 
   it("rejects malformed or unrelated webhook payloads", () => {
