@@ -24,6 +24,12 @@ Refactor quote and order services to accept a Prisma transaction client when inv
 
 Opt-out handling must revoke consent durably before or atomically with marking the inbound message processed. A concurrent normal message must re-check consent after it acquires the sender lock.
 
+## STOP/opt-out lock participation
+
+The webhook ingestion transaction must acquire the same transaction-scoped advisory lock used by inbound processing before revoking consent for each STOP sender. When a webhook payload contains multiple opt-out senders, acquire locks in sorted E.164 order to avoid lock-order deadlocks. The lock and consent revocation remain in the same ingestion transaction as receipt, inbound row and outbox persistence.
+
+The implementation now applies this lock in `lib/services/whatsapp-webhook-ingest.ts`. This closes the identified lock-participation gap for the current two-connection design: if normal processing owns the sender lock first, STOP waits for it to finish; if STOP owns it first, normal processing waits and then reads the committed revoked consent. This does **not** make the existing processor's business mutations atomic with its lock transaction. The shared-transaction refactor and real PostgreSQL race test remain mandatory.
+
 ## Required PostgreSQL integration coverage
 
 The CI PostgreSQL service is already configured and `JATA_FOODS_INTEGRATION=1` is set. Add integration tests that use a dedicated test schema/database and real Prisma connections:
