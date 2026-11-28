@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getVerifiedStaffPrincipal, hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
+import { getVerifiedStaffPrincipal } from "@/lib/services/staff-http-auth";
 import { rankCurrentSupplierOffers, SupplierMatchingRequestError } from "@/lib/services/rank-current-supplier-offers";
 
 export const runtime = "nodejs";
@@ -11,7 +11,6 @@ function json(body: unknown, status: number) {
 }
 
 export async function GET(request: NextRequest) {
-  if (!hasTrustedRequestOrigin(request)) return json({ offers: [] }, 403);
   const verified = await getVerifiedStaffPrincipal(request);
   if (!verified) return json({ offers: [] }, 401);
   if (verified.principal.role !== "OWNER" && verified.principal.role !== "PROCUREMENT") {
