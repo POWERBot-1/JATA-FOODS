@@ -51,6 +51,13 @@ export async function POST(request: NextRequest) {
   }
   const baseUrl = process.env.PUBLIC_BASE_URL;
   if (!baseUrl) return json({ created: false }, 503);
+  let applicationBase: URL;
+  try {
+    applicationBase = new URL(baseUrl);
+    if (applicationBase.protocol !== "https:" && applicationBase.hostname !== "localhost") return json({ created: false }, 503);
+  } catch {
+    return json({ created: false }, 503);
+  }
 
   const declaredLength = Number(request.headers.get("content-length") ?? "0");
   if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) return json({ created: false }, 413);
@@ -79,7 +86,7 @@ export async function POST(request: NextRequest) {
       staffSessionId: verified.session.id,
       mfaVerifiedAt: verified.session.mfaVerifiedAt,
     });
-    const applicationUrl = new URL("/suppliers/apply", baseUrl);
+    const applicationUrl = new URL("/suppliers/apply", applicationBase);
     applicationUrl.searchParams.set("ref", result.token);
     return json({
       created: true,
