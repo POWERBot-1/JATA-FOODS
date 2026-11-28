@@ -29,3 +29,9 @@ Establish a deterministic, provider-neutral boundary between signature-verified 
 - Full CI on this branch: Prisma validation/generation, disposable PostgreSQL schema sync, TypeScript, lint, tests and production build.
 - Worker leases/retries/dead-letter processing, strict buyer identity resolution, global outbound consent guard, staff handoff and status reconciliation remain subsequent implementation gates.
 - Independent security review and explicit owner approval remain mandatory before customer-facing activation.
+
+
+## Additional safety gates implemented
+- Outbound template dispatch now requires an exact GRANTED consent record and rejects a destination if any WhatsApp consent record for that E.164 address is REVOKED.
+- Buyer identity resolution returns a buyer only when exactly one active contact belongs to an ACTIVE buyer; unmatched and shared-number senders remain unlinked for staff review.
+- These checks do not yet constitute a conversation processor, staff handoff workflow, or queued worker.
