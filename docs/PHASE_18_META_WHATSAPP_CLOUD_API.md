@@ -15,7 +15,7 @@ JATA FOODS uses the official Meta WhatsApp Business Platform Cloud API. The Agen
 - Outbound service requires an active `MessagingConsent` row for the buyer, channel WHATSAPP and exact E.164 destination.
 - GET webhook verification uses the Meta verify-token challenge.
 - POST webhook verification checks `X-Hub-Signature-256` HMAC-SHA256 against the raw request bytes using the Meta App Secret.
-- Request body is streamed with a 3 MB limit.
+- Request body is streamed with a 3 MB limit. Meta documents webhook retries for failed deliveries for up to seven days and warns that duplicate notifications can occur; exact-payload receipt deduplication is therefore enabled.
 - Verified webhook payloads are persisted transactionally as an idempotent receipt and an OutboxEvent. Duplicate exact payloads return HTTP 200 without creating another event.
 - Webhook routing checks both the Meta Phone Number ID and the display number against the configured JATA FOODS number.
 - Template sends require recorded buyer opt-in; Meta requires opt-in and approved templates for messages outside the customer-service window.
