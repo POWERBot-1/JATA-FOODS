@@ -96,3 +96,11 @@ The transaction-boundary code change is not a release approval. Keep PR #25 draf
 - Next.js and eslint-config-next were advanced to 15.5.29; React and react-dom were advanced to 19.1.2. This addresses the known React Server Components patch gap while staying on the supported Next.js 15 maintenance line.
 - The exact-head CI and a fresh dependency audit must pass before release. Do not use `npm audit fix --force`; remaining transitive findings require individual impact and compatibility review.
 - Next.js 15 remains in Maintenance LTS through 31 January 2027 per the official support policy.
+
+
+## ORM and dependency lifecycle remediation
+- Migrated from unsupported Prisma ORM 6.16.2 to Prisma ORM 7.10.1, including the PostgreSQL driver adapter, ESM client generation, Prisma config, and shared adapter-backed client.
+- Prisma ORM 6 support ended on 19 November 2026. Prisma ORM 7.10.1 is the supported patched line selected for this PostgreSQL application.
+- Updated Vitest to 3.2.7 and pinned PostCSS to 8.5.34 to address the critical Vitest/Tinypool and PostCSS advisory ranges reported by npm audit.
+- CI now reports advisory details and fails if any high or critical npm audit findings remain. Moderate advisories are still reported for explicit review.
+- The project does not yet have a committed npm lockfile; reproducible dependency resolution remains a release gate.
