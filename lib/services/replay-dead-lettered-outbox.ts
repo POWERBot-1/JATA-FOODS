@@ -14,15 +14,24 @@ export class DeadLetterReplayRejectedError extends Error {
  */
 export async function replayDeadLetteredOutboxEvent(
   db: PrismaClient,
-  input: { eventId: string; actorStaffUserId: string; mfaVerifiedAt: Date; now?: Date },
+  input: { eventId: string; actorStaffUserId: string; staffSessionId: string; mfaVerifiedAt: Date; now?: Date },
 ): Promise<{ eventId: string; replayedAt: Date }> {
   const now = input.now ?? new Date();
-  if (!input.eventId.trim() || !input.actorStaffUserId.trim() ||
+  if (!input.eventId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
       !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now)) {
     throw new DeadLetterReplayRejectedError("Valid event, staff actor and timestamp are required");
   }
 
   return db.$transaction(async (tx) => {
+    const session = await tx.staffSession.findUnique({
+      where: { id: input.staffSessionId },
+      select: { staffUserId: true, mfaVerifiedAt: true, expiresAt: true, revokedAt: true },
+    });
+    if (!session || session.staffUserId !== input.actorStaffUserId || session.revokedAt ||
+        session.expiresAt <= now || session.mfaVerifiedAt.getTime() !== input.mfaVerifiedAt.getTime()) {
+      throw new DeadLetterReplayRejectedError();
+    }
+
     const actor = await tx.staffUser.findUnique({
       where: { id: input.actorStaffUserId },
       select: {
