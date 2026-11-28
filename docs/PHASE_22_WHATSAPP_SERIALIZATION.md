@@ -85,7 +85,7 @@ Implemented on the Phase 22 branch:
 Still not accepted for release:
 - Exact-head CI run #507 passed on commit `08c08bb3177a3c623db9f8db725d5c7e3147373a`: PostgreSQL schema push, TypeScript, lint, full unit/integration suite, build, and zero-high/critical npm audit gate.
 - Concurrent ADD, STOP-vs-ADD, concurrent duplicate quote acceptance, and the complete CATALOG → ADD → CART → QUOTE → staff publication → concurrent ACCEPT lifecycle tests passed in that run.
-- Worker lease/retry/dead-letter PostgreSQL integration tests cover concurrent claims, expired final leases, reclaimed leases rejecting stale completion/failure tokens, and completion by the current lease owner. An explicit audited dead-letter replay operation remains to be implemented.
+- Worker lease/retry/dead-letter PostgreSQL integration tests cover concurrent claims, expired final leases, reclaimed leases rejecting stale completion/failure tokens, and completion by the current lease owner. An explicit audited dead-letter replay operation is implemented on the current branch; exact-head CI remains pending.
 - Quote-to-order service concurrency test asserts one order, one idempotency record, and `PENDING_APPROVAL`; WhatsApp command lifecycle asserts no payment, supplier PO, delivery or stock movement.
 - Security review and owner approval.
 
@@ -111,3 +111,12 @@ The transaction-boundary code change is not a release approval. Keep PR #25 draf
 - On inbound processing failure, the dispatcher writes only `INBOUND_PROCESSING_FAILED` to the matching unprocessed message's `processError`.
 - Outbox retry/dead-letter state stores stable categories only; raw exception messages, provider content, phone numbers and tokens are not persisted.
 - Unit coverage asserts message text and secret material are absent from the stored error fields.
+
+
+## Explicit dead-letter replay
+- `POST /api/staff/outbox/replay` is a same-origin, session-authenticated staff endpoint with a 4 KiB request-body limit.
+- The service permits only `OWNER` or `OPERATIONS` staff with an active account, enabled/verified MFA credential, and a recent MFA verification (five-minute window).
+- Only supported, unprocessed `whatsapp.webhook.received` dead letters with a valid webhook aggregate hash can be replayed.
+- Replay resets attempts/lease/error state, makes the event immediately eligible, and writes `OUTBOX_EVENT_REPLAYED` in the same serializable transaction. A second replay is rejected.
+- Integration coverage verifies successful replay, audit attribution, duplicate replay rejection, unsupported-event rejection, and MFA enforcement.
+- The endpoint does not activate the worker or send a WhatsApp message; the worker remains separately disabled by default.
