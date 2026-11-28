@@ -5,6 +5,9 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 ## Current engineering branches
 - Phase 1: `build/phase-1-twiga-distribution-foundation`
 - Phase 2: `build/phase-2-commerce-data-foundation`
+- Phase 3: `build/phase-3-order-supply-domain-services`
+- Phase 4: `build/phase-4-catalogue-buyer-quotes`
+- Phase 5: `build/phase-5-transactional-quote-persistence`
 
 ## Phase 0 — standalone repository
 - [x] Independent repository and branch established.
@@ -30,11 +33,13 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [x] CI includes Prisma schema validation with a disposable dummy DATABASE_URL.
 - [x] Prisma enum formatting corrected after first CI failure; corrected validation result pending.
 - [ ] Generate and review first migration against an isolated disposable database.
-- [x] Add pure order state-transition, integer minor-unit money and supplier-ranking domain services with unit tests.\n- [ ] Wire domain services to transactional persistence, authorization and audit invariants.
+- [x] Add pure order state-transition, integer minor-unit money and supplier-ranking domain services with unit tests.\n- [ ] Wire domain services to authenticated API routes and enforce staff/buyer authorization.
+- [x] Add transactional buyer quote persistence with audit and idempotency records (database integration testing pending).
 - [ ] Implement authentication, MFA and authorization before exposing internal operations.
 
 ## Product build sequence
-- [x] Pure quote drafting with buyer-specific pricing, minimum quantities, price validity, KES totals and quote expiry (persistence and API wiring pending).\n- [ ] Persisted catalogue, buyer profiles, consent, basket and order workflows.
+- [x] Pure quote drafting with buyer-specific pricing, minimum quantities, price validity, KES totals and quote expiry.
+- [x] Add Prisma transaction service to persist buyer quotes, lines, audit events and idempotency responses (CI pending; PostgreSQL runtime not tested).\n- [ ] Authenticated persisted catalogue, buyer profiles, consent, basket and order workflows.
 - [ ] 4. WhatsApp menu, order parsing, confirmation and status (mock transport).
 - [ ] 5. Supplier acquisition, verification, catalogue/stock updates and RFQ.
 - [ ] 6. Supply-link matching, procurement drafts, inventory, hubs and batch/expiry.
