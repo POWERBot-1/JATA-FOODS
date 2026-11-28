@@ -28,7 +28,7 @@ Opt-out handling must revoke consent durably before or atomically with marking t
 
 The webhook ingestion transaction must acquire the same transaction-scoped advisory lock used by inbound processing before revoking consent for each STOP sender. When a webhook payload contains multiple opt-out senders, acquire locks in sorted E.164 order to avoid lock-order deadlocks. The lock and consent revocation remain in the same ingestion transaction as receipt, inbound row and outbox persistence.
 
-The implementation now applies this lock in `lib/services/whatsapp-webhook-ingest.ts`. This makes STOP ingestion participate in the same sender lock protocol. The inbound processor now acquires that lock and performs its message, identity, consent, conversation, basket, quote/order, and processed-marker operations through the same `Prisma.TransactionClient`. Serializable conflicts retry the entire processing transaction. This establishes the intended atomic transaction boundary in code; dedicated concurrent PostgreSQL race tests remain mandatory.
+The implementation now applies this lock in `lib/services/whatsapp-webhook-ingest.ts`. This makes STOP ingestion participate in the same sender lock protocol. The inbound processor now acquires that lock and performs its message, identity, consent, conversation, basket, quote/order, and processed-marker operations through the same `Prisma.TransactionClient`. Serializable conflicts retry the entire processing transaction. This establishes the intended atomic transaction boundary in code; the exact-head PostgreSQL concurrency suite passed in CI run #507 on commit `08c08bb3177a3c623db9f8db725d5c7e3147373a`.
 
 ## Required PostgreSQL integration coverage
 
@@ -83,10 +83,9 @@ Implemented on the Phase 22 branch:
 - Added `process-whatsapp-inbound-message.serialization.integration.test.ts`, which provisions isolated buyer/product/stock fixtures and asserts two distinct concurrent ADD commands are both reflected in the persisted basket. This test runs only when `JATA_FOODS_INTEGRATION=1` against the CI PostgreSQL service.
 
 Still not accepted for release:
-- Real PostgreSQL test for two distinct concurrent ADD messages from one sender has been added; exact-head CI execution is pending.
-- STOP-vs-ADD and concurrent duplicate quote-acceptance integration tests are implemented; exact-head CI remains the acceptance gate.
-- End-to-end CATALOG → ADD → CART → QUOTE → staff publication → ACCEPT test is implemented, including duplicate provider-message replay assertion; exact-head CI remains pending.
-- Worker lease/retry/dead-letter PostgreSQL integration tests cover concurrent claims, expired final leases, reclaimed leases rejecting stale completion/failure tokens, and completion by the current lease owner; explicit dead-letter replay authorization remains to be verified.
+- Exact-head CI run #507 passed on commit `08c08bb3177a3c623db9f8db725d5c7e3147373a`: PostgreSQL schema push, TypeScript, lint, full unit/integration suite, build, and zero-high/critical npm audit gate.
+- Concurrent ADD, STOP-vs-ADD, concurrent duplicate quote acceptance, and the complete CATALOG → ADD → CART → QUOTE → staff publication → concurrent ACCEPT lifecycle tests passed in that run.
+- Worker lease/retry/dead-letter PostgreSQL integration tests cover concurrent claims, expired final leases, reclaimed leases rejecting stale completion/failure tokens, and completion by the current lease owner. An explicit audited dead-letter replay operation remains to be implemented.
 - Quote-to-order service concurrency test asserts one order, one idempotency record, and `PENDING_APPROVAL`; WhatsApp command lifecycle asserts no payment, supplier PO, delivery or stock movement.
 - Security review and owner approval.
 
@@ -106,3 +105,9 @@ The transaction-boundary code change is not a release approval. Keep PR #25 draf
 - Updated Vitest to 5.1.2, pinned Effect to 3.22.1 and PostCSS to 8.5.34 to address the critical Vitest/Tinypool and high Effect/PostCSS advisory ranges reported by npm audit.
 - CI now reports advisory details and fails if any high or critical npm audit findings remain. CI run #456 on commit 8a692c29 reported 0 npm audit vulnerabilities after the Vitest 5.1.2 and Effect 3.22.1 patches; its high/critical audit gate passed. The subsequent test failure was the Vitest resolver not mapping the TypeScript @/ alias to the generated Prisma client; the alias was added to vitest.config.ts and is being revalidated.
 - The project does not yet have a committed npm lockfile; reproducible dependency resolution remains a release gate.
+
+
+## Safe processing error persistence
+- On inbound processing failure, the dispatcher writes only `INBOUND_PROCESSING_FAILED` to the matching unprocessed message's `processError`.
+- Outbox retry/dead-letter state stores stable categories only; raw exception messages, provider content, phone numbers and tokens are not persisted.
+- Unit coverage asserts message text and secret material are absent from the stored error fields.
