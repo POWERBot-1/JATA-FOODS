@@ -86,7 +86,7 @@ export async function POST(
   };
 
   try {
-    let result;
+    let result: Awaited<ReturnType<typeof reviewSupplierApplication>>;
     switch (data.action) {
       case "START_REVIEW":
         result = await reviewSupplierApplication(db, { ...common, action: "START_REVIEW" });
