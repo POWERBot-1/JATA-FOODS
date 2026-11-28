@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { db } from "../db";
+import { createDbClient } from "../db";
+const db = createDbClient();
 import { convertAcceptedQuoteToOrder } from "./convert-buyer-quote-to-order";
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
