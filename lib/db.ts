@@ -1,8 +1,10 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/generated/prisma/client";
 
-const connectionString = process.env.DATABASE_URL;
-if (!connectionString) throw new Error("DATABASE_URL is required to initialize JATA FOODS database access");
+// Missing configuration points only to a reserved .invalid host. This keeps
+// unit-test imports/build-time module loading safe while every DB operation
+// still fails closed until a real DATABASE_URL is supplied.
+const connectionString = process.env.DATABASE_URL ?? "postgresql://missing:missing@database-not-configured.invalid:5432/jata_foods";
 
 const adapter = new PrismaPg({ connectionString });
 const prismaGlobal = globalThis as typeof globalThis & { jataFoodsPrisma?: PrismaClient };
