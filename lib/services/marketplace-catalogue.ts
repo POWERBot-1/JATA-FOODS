@@ -1,0 +1,197 @@
+import { PrismaClient } from "@prisma/client";
+
+export interface MarketplaceCatalogueInput {
+  buyerId?: string | null;
+  search?: string;
+  categorySlug?: string;
+  page?: number;
+  pageSize?: number;
+  now?: Date;
+}
+
+export interface MarketplaceProductCard {
+  id: string;
+  sku: string;
+  name: string;
+  description: string | null;
+  category: { name: string; slug: string };
+  baseUnit: string;
+  packDescription: string | null;
+  storageType: string;
+  requiresColdChain: boolean;
+  price: { unitPrice: string; currency: string; minimumQty: string };
+  fulfilmentSources: Array<
+    | { type: "JATA_STOCK" }
+    | {
+        type: "APPROVED_SUPPLIER";
+        supplierName: string;
+        county: string;
+        locality: string;
+        minimumOrderQty: string;
+        leadTimeHours: number | null;
+      }
+  >;
+}
+
+export interface MarketplaceCatalogueResult {
+  items: MarketplaceProductCard[];
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+}
+
+/**
+ * Public-safe marketplace read model.
+ *
+ * Only ACTIVE products with a currently valid published buyer-specific or
+ * standard price and at least one eligible fulfilment source are returned.
+ * Supplier acquisition cost and private supplier contact/document fields are
+ * deliberately excluded from the response.
+ */
+export async function listMarketplaceProducts(
+  db: PrismaClient,
+  input: MarketplaceCatalogueInput = {},
+): Promise<MarketplaceCatalogueResult> {
+  const now = input.now ?? new Date();
+  const search = input.search?.trim() ?? "";
+  const categorySlug = input.categorySlug?.trim() ?? "";
+  const buyerId = input.buyerId?.trim() || null;
+  const page = input.page ?? 1;
+  const pageSize = input.pageSize ?? 20;
+
+  if (!Number.isFinite(now.getTime())) throw new Error("Invalid catalogue timestamp");
+  if (search.length > 100) throw new Error("Search query is too long");
+  if (categorySlug.length > 80) throw new Error("Category filter is too long");
+  if (buyerId && buyerId.length > 128) throw new Error("Invalid buyer scope");
+  if (!Number.isSafeInteger(page) || page < 1 || page > 10000) {
+    throw new Error("Invalid catalogue page");
+  }
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 40) {
+    throw new Error("Invalid catalogue page size");
+  }
+
+  const applicableBuyerPrices = buyerId ? [{ buyerId: null }, { buyerId }] : [{ buyerId: null }];
+  const rows = await db.product.findMany({
+    where: {
+      status: "ACTIVE",
+      prices: {
+        some: {
+          isActive: true,
+          validFrom: { lte: now },
+          AND: [
+            { OR: [{ validUntil: null }, { validUntil: { gt: now } }] },
+            { OR: applicableBuyerPrices },
+          ],
+        },
+      },
+      OR: [
+        {
+          supplierOffers: {
+            some: {
+              available: true,
+              supplier: { status: "APPROVED" },
+              AND: [{ OR: [{ priceValidUntil: null }, { priceValidUntil: { gt: now } }] }],
+            },
+          },
+        },
+        {
+          stockLots: {
+            some: { status: "AVAILABLE", quantityAvailable: { gt: 0 } },
+          },
+        },
+      ],
+      ...(categorySlug ? { category: { slug: categorySlug } } : {}),
+      ...(search
+        ? {
+            AND: [{
+              OR: [
+                { name: { contains: search, mode: "insensitive" } },
+                { sku: { contains: search, mode: "insensitive" } },
+                { description: { contains: search, mode: "insensitive" } },
+              ],
+            }],
+          }
+        : {}),
+    },
+    include: {
+      category: { select: { name: true, slug: true } },
+      prices: {
+        where: {
+          isActive: true,
+          validFrom: { lte: now },
+          AND: [
+            { OR: [{ validUntil: null }, { validUntil: { gt: now } }] },
+            { OR: applicableBuyerPrices },
+          ],
+        },
+        select: { buyerId: true, unitPrice: true, currency: true, minimumQty: true, validFrom: true },
+        orderBy: { validFrom: "desc" },
+      },
+      supplierOffers: {
+        where: {
+          available: true,
+          supplier: { status: "APPROVED" },
+          AND: [{ OR: [{ priceValidUntil: null }, { priceValidUntil: { gt: now } }] }],
+        },
+        select: {
+          minimumOrderQty: true,
+          leadTimeHours: true,
+          supplier: { select: { tradingName: true, legalName: true, county: true, locality: true } },
+        },
+      },
+      stockLots: {
+        where: { status: "AVAILABLE", quantityAvailable: { gt: 0 } },
+        select: { id: true },
+        take: 1,
+      },
+    },
+    orderBy: [{ name: "asc" }, { sku: "asc" }],
+    skip: (page - 1) * pageSize,
+    take: pageSize + 1,
+  });
+
+  const hasMore = rows.length > pageSize;
+  const visibleRows = rows.slice(0, pageSize);
+  const items = visibleRows.map((product) => {
+    const selectedPrice = [...product.prices].sort((a, b) => {
+      const aSpecific = buyerId !== null && a.buyerId === buyerId ? 1 : 0;
+      const bSpecific = buyerId !== null && b.buyerId === buyerId ? 1 : 0;
+      return bSpecific - aSpecific || b.validFrom.getTime() - a.validFrom.getTime();
+    })[0];
+
+    if (!selectedPrice) throw new Error("Catalogue query returned a product without a valid price");
+
+    const fulfilmentSources: MarketplaceProductCard["fulfilmentSources"] = [];
+    if (product.stockLots.length > 0) fulfilmentSources.push({ type: "JATA_STOCK" });
+    for (const offer of product.supplierOffers) {
+      fulfilmentSources.push({
+        type: "APPROVED_SUPPLIER",
+        supplierName: offer.supplier.tradingName || offer.supplier.legalName,
+        county: offer.supplier.county,
+        locality: offer.supplier.locality,
+        minimumOrderQty: offer.minimumOrderQty.toString(),
+        leadTimeHours: offer.leadTimeHours,
+      });
+    }
+
+    return {
+      id: product.id,
+      sku: product.sku,
+      name: product.name,
+      description: product.description,
+      category: product.category,
+      baseUnit: product.baseUnit,
+      packDescription: product.packDescription,
+      storageType: product.storageType,
+      requiresColdChain: product.requiresColdChain,
+      price: {
+        unitPrice: selectedPrice.unitPrice.toString(),
+        currency: selectedPrice.currency,
+        minimumQty: selectedPrice.minimumQty.toString(),
+      },
+      fulfilmentSources,
+    };
+  });
+
+  return { items, page, pageSize, hasMore };
+}
