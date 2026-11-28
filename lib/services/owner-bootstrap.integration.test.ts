@@ -1,10 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { PrismaClient } from "@prisma/client";
+import { db } from "../db";
 import { verifyPassword } from "./auth-crypto";
 import { bootstrapInitialOwner, OwnerBootstrapRejectedError } from "./owner-bootstrap";
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
-const db = new PrismaClient();
 const configuredToken = "integration-owner-bootstrap-token-with-32-bytes-minimum";
 const email = `owner-bootstrap-${Date.now()}@example.invalid`;
 const now = new Date("2026-11-28T12:00:00.000Z");
