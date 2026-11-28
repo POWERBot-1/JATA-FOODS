@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { PrismaClient } from "@prisma/client";
+import { db } from "../db";
 import { decryptMfaSecret, totpCodeAt } from "./auth-crypto";
 import {
   confirmStaffMfaEnrollment,
@@ -8,7 +8,6 @@ import {
 } from "./staff-mfa-enrollment";
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
-const db = new PrismaClient();
 const keyHex = "a".repeat(64);
 const keyVersion = "integration-v1";
 const fixedNow = new Date("2026-11-28T12:00:00.000Z");
