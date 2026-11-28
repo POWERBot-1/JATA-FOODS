@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { PrismaClient } from "@prisma/client";
-import { claimOutboxEvents } from "./outbox-lease";
+import { claimOutboxEvents, completeOutboxEvent, failOutboxEvent } from "./outbox-lease";
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
 const db = new PrismaClient();
@@ -32,6 +32,39 @@ describe.skipIf(!enabled)("PostgreSQL outbox lease concurrency", () => {
     expect(new Set(ids).size).toBe(10);
     expect(first.every((event) => event.leaseToken.length > 0)).toBe(true);
     expect(second.every((event) => event.leaseToken.length > 0)).toBe(true);
+  });
+
+  it("rejects a stale worker token after an expired lease is reclaimed", async () => {
+    const marker = `reclaimed-lease-${Date.now()}`;
+    const now = new Date();
+    const event = await db.outboxEvent.create({
+      data: {
+        aggregateType: "OUTBOX_LEASE_INTEGRATION",
+        aggregateId: marker,
+        eventType: "test.reclaimed-lease",
+        payload: { test: true },
+        attempts: 1,
+        leaseToken: "old-worker-token",
+        leaseExpiresAt: new Date(now.getTime() - 1000),
+      },
+      select: { id: true },
+    });
+
+    const [reclaimed] = await claimOutboxEvents(db, { limit: 1, now, maxAttempts: 8 });
+    expect(reclaimed?.id).toBe(event.id);
+    expect(reclaimed?.leaseToken).not.toBe("old-worker-token");
+    await expect(completeOutboxEvent(db, {
+      id: event.id, leaseToken: "old-worker-token", now,
+    })).resolves.toBe(false);
+    await expect(failOutboxEvent(db, {
+      id: event.id, leaseToken: "old-worker-token", error: "stale worker", now,
+    })).resolves.toBe("lease-lost");
+    await expect(completeOutboxEvent(db, {
+      id: event.id, leaseToken: reclaimed.leaseToken, now,
+    })).resolves.toBe(true);
+    expect(await db.outboxEvent.findUnique({
+      where: { id: event.id }, select: { processedAt: true, attempts: true },
+    })).toMatchObject({ processedAt: now, attempts: 2 });
   });
 
   it("dead-letters an event whose final worker lease expired", async () => {
