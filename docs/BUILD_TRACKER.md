@@ -269,7 +269,8 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [x] Add strict buyer-contact resolver: only one active contact attached to an ACTIVE buyer can match; ambiguous/unmatched senders remain unlinked.
 - [x] Apply exact opt-out transactionally across all matching WhatsApp consent records for the sender address, including shared/ambiguous buyer-contact cases, before webhook processing commits.
 - [x] Add outbound dispatch guard: exact buyer/channel/address consent must be GRANTED and any REVOKED WhatsApp consent record for that destination suppresses delivery.
-- [ ] Add leased outbox worker, bounded retries and dead-letter handling.
+- [x] Implement SKIP LOCKED outbox claims, expiring lease tokens, stale-worker rejection, bounded exponential retry and dead-letter state.
+- [ ] Add event-type dispatch handlers, worker scheduling/monitoring and PostgreSQL concurrency integration tests.
 - [ ] Add authenticated buyer ordering conversation and explicit quote-acceptance interaction.
 - [ ] Add human handoff and idempotent message delivery-status reconciliation.
 - [ ] Full CI and independent security review before any customer-facing activation.
