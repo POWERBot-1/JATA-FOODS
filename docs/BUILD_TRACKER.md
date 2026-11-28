@@ -28,13 +28,13 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [x] Example environment file contains placeholders only.
 - [x] Prisma CLI/client pinned in package manifest.
 - [x] CI includes Prisma schema validation with a disposable dummy DATABASE_URL.
-- [ ] Prisma validation CI result pending.
+- [x] Prisma enum formatting corrected after first CI failure; corrected validation result pending.
 - [ ] Generate and review first migration against an isolated disposable database.
-- [ ] Add domain service layer, state-transition tests and transactional invariants.
+- [x] Add pure order state-transition, integer minor-unit money and supplier-ranking domain services with unit tests.\n- [ ] Wire domain services to transactional persistence, authorization and audit invariants.
 - [ ] Implement authentication, MFA and authorization before exposing internal operations.
 
 ## Product build sequence
-- [ ] 3. Catalogue, buyer profiles, consent, basket, quotes and order state machine.
+- [ ] 3. Catalogue, buyer profiles, consent, basket, quotes and persisted order workflows.
 - [ ] 4. WhatsApp menu, order parsing, confirmation and status (mock transport).
 - [ ] 5. Supplier acquisition, verification, catalogue/stock updates and RFQ.
 - [ ] 6. Supply-link matching, procurement drafts, inventory, hubs and batch/expiry.
