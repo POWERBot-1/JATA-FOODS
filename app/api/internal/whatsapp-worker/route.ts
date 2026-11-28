@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { dispatchOutboxEvent } from "@/lib/services/dispatch-outbox-event";
@@ -14,8 +14,7 @@ function authorized(request: NextRequest): boolean {
   if (process.env.WHATSAPP_WORKER_ENABLED !== "true" ||
       !/^[A-Za-z0-9_-]{32,256}$/.test(expected) ||
       !match || match[1].length !== expected.length) return false;
-  return timingSafeEqual(createHmac("sha256", "jata-foods-worker-auth").update(match[1]).digest(),
-    createHmac("sha256", "jata-foods-worker-auth").update(expected).digest());
+  return timingSafeEqual(Buffer.from(match[1]), Buffer.from(expected));
 }
 
 export async function POST(request: NextRequest) {
@@ -28,7 +27,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid batch limit" }, { status: 400 });
   }
 
-  let events;
+  let events: Awaited<ReturnType<typeof claimOutboxEvents>>;
   try {
     events = await claimOutboxEvents(db, { limit: rawLimit, leaseSeconds: 60, maxAttempts: 8 });
   } catch {
