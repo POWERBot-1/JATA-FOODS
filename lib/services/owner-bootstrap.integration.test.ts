@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient } from "../db";
-const db = createDbClient();
 import { verifyPassword } from "./auth-crypto";
 import { bootstrapInitialOwner, OwnerBootstrapRejectedError } from "./owner-bootstrap";
+
+const db = createDbClient();
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
 const configuredToken = "integration-owner-bootstrap-token-with-32-bytes-minimum";
