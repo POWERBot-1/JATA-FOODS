@@ -105,6 +105,14 @@ describe.skipIf(!enabled)("PostgreSQL supplier referral links", () => {
 
     const replay = await submitSupplierApplication(db, applicationInput);
     expect(replay).toEqual({ supplierId: first.supplierId, status: "APPLIED", replayed: true });
+    expect(await db.supplier.findUnique({
+      where: { id: first.supplierId },
+      select: { acquisitionSource: true, acquisitionRef: true, referralCodeId: true },
+    })).toEqual({
+      acquisitionSource: "REFERRAL",
+      acquisitionRef: referralCodeId,
+      referralCodeId,
+    });
     expect(await db.supplierReferralCode.findUnique({
       where: { id: referralCodeId }, select: { useCount: true },
     })).toMatchObject({ useCount: 1 });
