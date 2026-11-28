@@ -18,6 +18,9 @@ function setup(overrides: Record<string, unknown> = {}) {
       findUnique: vi.fn().mockResolvedValue(message),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
+    $transaction: vi.fn(async (callback: (tx: unknown) => unknown) => callback({
+      $queryRaw: vi.fn().mockResolvedValue([]),
+    })),
     buyerContact: { findMany: vi.fn().mockResolvedValue([]) },
     messagingConsent: { findMany: vi.fn().mockResolvedValue([]) },
     whatsAppConversation: {
@@ -30,6 +33,17 @@ function setup(overrides: Record<string, unknown> = {}) {
 }
 
 describe("WhatsApp buyer conversation identity and safety gates", () => {
+  it("holds a PostgreSQL transaction-scoped advisory lock for the sender while processing", async () => {
+    const { db } = setup();
+    await processWhatsAppInboundMessage(db, { providerMessageId: "wamid.test-1" });
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+    const transactionCallback = (db.$transaction as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    await transactionCallback({ $queryRaw: queryRaw });
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+  });
+
+
   it("does not guess an unmatched sender identity and routes to human handoff", async () => {
     const { db } = setup();
     const result = await processWhatsAppInboundMessage(db, { providerMessageId: "wamid.test-1" });
@@ -71,7 +85,7 @@ describe("WhatsApp buyer conversation identity and safety gates", () => {
   it("marks an exact opt-out as processed without resolving identity or replying", async () => {
     const { db } = setup();
     (db.whatsAppInboundMessage.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
-      id: "inbound-1", providerMessageId: "wamid.test-1", requestsOptOut: true, processedAt: null,
+      id: "inbound-1", providerMessageId: "wamid.test-1", fromE164: "+254700000001", requestsOptOut: true, processedAt: null,
     });
     const result = await processWhatsAppInboundMessage(db, { providerMessageId: "wamid.test-1" });
     expect(result).toEqual({ outcome: "opted-out" });
@@ -101,7 +115,7 @@ describe("WhatsApp buyer conversation identity and safety gates", () => {
   it("ignores duplicate inbound processing", async () => {
     const { db } = setup();
     (db.whatsAppInboundMessage.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
-      id: "inbound-1", providerMessageId: "wamid.test-1", processedAt: new Date(),
+      id: "inbound-1", providerMessageId: "wamid.test-1", fromE164: "+254700000001", processedAt: new Date(),
     });
     await expect(processWhatsAppInboundMessage(db, { providerMessageId: "wamid.test-1" }))
       .resolves.toEqual({ outcome: "duplicate" });
