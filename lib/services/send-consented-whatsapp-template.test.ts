@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 
-const sendWhatsAppTemplate = vi.fn();
+const mocks = vi.hoisted(() => ({ sendWhatsAppTemplate: vi.fn() }));
 vi.mock("../integrations/whatsapp/cloud-api", () => ({
-  normalizeWhatsAppE164: (value: string) => value.replace(/[\s()-]/g, ""),
-  sendWhatsAppTemplate: (...args: unknown[]) => sendWhatsAppTemplate(...args),
+  normalizeWhatsAppE164: (value: string) => value.replace(/[\\s()-]/g, ""),
+  sendWhatsAppTemplate: (...args: unknown[]) => mocks.sendWhatsAppTemplate(...args),
 }));
 
 import { sendConsentedWhatsAppTemplate } from "./send-consented-whatsapp-template";
