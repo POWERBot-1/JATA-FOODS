@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { db } from "../db";
+import { createDbClient } from "../db";
+const db = createDbClient();
 import { claimOutboxEvents, completeOutboxEvent, failOutboxEvent } from "./outbox-lease";
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
