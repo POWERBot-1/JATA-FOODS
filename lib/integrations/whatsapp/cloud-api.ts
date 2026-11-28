@@ -138,7 +138,7 @@ export function isExpectedWhatsAppWebhookPhone(
       !payload || typeof payload !== "object" || !("entry" in payload) ||
       !Array.isArray(payload.entry)) return false;
 
-  const messageChanges: unknown[] = [];
+  const messageChanges: Array<{ phoneNumberId: unknown; displayPhone: string }> = [];
   for (const entry of payload.entry) {
     if (!entry || typeof entry !== "object" || !("changes" in entry) ||
         !Array.isArray(entry.changes)) continue;
@@ -148,10 +148,24 @@ export function isExpectedWhatsAppWebhookPhone(
           !change.value || typeof change.value !== "object" ||
           !("metadata" in change.value) || !change.value.metadata ||
           typeof change.value.metadata !== "object" ||
-          !("phone_number_id" in change.value.metadata)) continue;
-      messageChanges.push(change.value.metadata.phone_number_id);
+          !("phone_number_id" in change.value.metadata) ||
+          !("display_phone_number" in change.value.metadata) ||
+          typeof change.value.metadata.display_phone_number !== "string") continue;
+      messageChanges.push({
+        phoneNumberId: change.value.metadata.phone_number_id,
+        displayPhone: change.value.metadata.display_phone_number,
+      });
     }
   }
-  return messageChanges.length > 0 &&
-    messageChanges.every((phoneNumberId) => phoneNumberId === expectedPhoneNumberId);
+  return messageChanges.length > 0 && messageChanges.every((item) => {
+    try {
+      const displayPhone = item.displayPhone.startsWith("+")
+        ? item.displayPhone
+        : `+${item.displayPhone}`;
+      return item.phoneNumberId === expectedPhoneNumberId &&
+        normalizeWhatsAppE164(displayPhone) === JATA_FOODS_WHATSAPP_NUMBER;
+    } catch {
+      return false;
+    }
+  });
 }
