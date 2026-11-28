@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { db } from "../db";
+import { createDbClient } from "../db";
+const db = createDbClient();
 import { decryptMfaSecret, totpCodeAt } from "./auth-crypto";
 import {
   confirmStaffMfaEnrollment,
