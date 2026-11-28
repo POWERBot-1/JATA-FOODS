@@ -14,12 +14,14 @@ function setup(overrides: Record<string, unknown> = {}) {
     providerTimestamp: new Date("2026-11-28T10:00:00.000Z"),
   };
   const transactionQueryRaw = vi.fn().mockResolvedValue([]);
-  const db = {
+  let db: PrismaClient;
+  db = {
     whatsAppInboundMessage: {
       findUnique: vi.fn().mockResolvedValue(message),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     $transaction: vi.fn(async (callback: (tx: unknown) => unknown) => callback({
+      ...db,
       $queryRaw: transactionQueryRaw,
     })),
     buyerContact: { findMany: vi.fn().mockResolvedValue([]) },
