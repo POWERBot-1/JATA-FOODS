@@ -189,6 +189,8 @@ export async function processWhatsAppInboundMessage(
       const product = catalogue.items.find((item) => item.sku.toUpperCase() === sku.toUpperCase());
       if (!product) {
         response = "That SKU is not currently available. Reply CATALOG to browse available products.";
+      } else if (conversation.lastAppliedInboundMessageId === message.providerMessageId) {
+        response = `This ${product.name} addition was already applied. Reply CART to review your basket.`;
       } else {
         const existing = basket.find((line) => line.productId === product.id);
         const nextBasket = existing
@@ -201,7 +203,10 @@ export async function processWhatsAppInboundMessage(
         } else {
           await db.whatsAppConversation.update({
             where: { id: conversation.id },
-            data: { basket: nextBasket as unknown as Prisma.InputJsonValue },
+            data: {
+              basket: nextBasket as unknown as Prisma.InputJsonValue,
+              lastAppliedInboundMessageId: message.providerMessageId,
+            },
           });
           response = `Added ${formatQuantity(quantityMilli)} ${product.baseUnit} ${product.name}. Reply CART to review or QUOTE to request a formal quote.`;
         }
