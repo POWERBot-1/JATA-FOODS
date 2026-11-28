@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PrismaClient } from "@prisma/client";
 import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
 import { ingestVerifiedWhatsAppWebhook } from "./whatsapp-webhook-ingest";
+import { publishBuyerQuote } from "./publish-buyer-quote";
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
 const db = new PrismaClient();
@@ -16,6 +17,8 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
   let categoryId = "";
   let productId = "";
   let locationId = "";
+  let siteId = "";
+  let publisherId = "";
 
   beforeAll(async () => {
     const buyer = await db.buyer.create({
@@ -29,6 +32,12 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
       select: { id: true },
     });
     contactId = contact.id;
+
+    const site = await db.deliverySite.create({
+      data: { buyerId, label: "Lifecycle kitchen", county: "Machakos", locality: "Mlolongo", addressText: "Integration test delivery site" },
+      select: { id: true },
+    });
+    siteId = site.id;
 
     await db.messagingConsent.create({
       data: { buyerId, channel: "WHATSAPP", address: sender, status: "GRANTED", capturedAt: new Date(), source: "INTEGRATION_TEST" },
@@ -92,6 +101,22 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
 
   afterAll(async () => {
     await db.whatsAppConversation.deleteMany({ where: { senderE164: sender } });
+    if (buyerId) {
+      const orders = await db.customerOrder.findMany({ where: { buyerId }, select: { id: true } });
+      const orderIds = orders.map((order) => order.id);
+      if (orderIds.length) {
+        await db.auditEvent.deleteMany({ where: { entityType: "CustomerOrder", entityId: { in: orderIds } } });
+        await db.customerOrder.deleteMany({ where: { id: { in: orderIds } } });
+      }
+      await db.quote.deleteMany({ where: { buyerId } });
+      await db.idempotencyRecord.deleteMany({ where: { scope: { in: [`buyer-quote:${buyerId}`, `buyer-order:${buyerId}`] } } });
+      await db.deliverySite.deleteMany({ where: { buyerId } });
+    }
+    await db.auditEvent.deleteMany({ where: { actorId: publisherId } });
+    if (publisherId) {
+      await db.staffMfaCredential.deleteMany({ where: { staffUserId: publisherId } });
+      await db.staffUser.delete({ where: { id: publisherId } });
+    }
     await db.whatsAppInboundMessage.deleteMany({ where: { providerMessageId: { in: providerIds } } });
     await db.messagingConsent.deleteMany({ where: { buyerId, address: sender } });
     if (contactId) await db.buyerContact.delete({ where: { id: contactId } });
@@ -230,6 +255,92 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
       await db.outboxEvent.deleteMany({ where: { aggregateType: "WHATSAPP_WEBHOOK", aggregateId: payloadHash } });
       await db.whatsAppWebhookReceipt.deleteMany({ where: { payloadHash } });
     }
+  });
+
+
+  it("completes catalogue-to-approved-quote-to-explicit-order lifecycle without fulfilment side effects", async () => {
+    const lifecycleIds = ["catalogue", "cart", "quote", "accept"].map((part) => `wamid.lifecycle-${part}-${stamp}`);
+    const commands = ["CATALOG tomatoes", "CART", "QUOTE"];
+    await db.whatsAppInboundMessage.createMany({
+      data: commands.map((text, index) => ({
+        providerMessageId: lifecycleIds[index],
+        fromE164: sender,
+        kind: "text",
+        text,
+        providerTimestamp: new Date(Date.now() + index + 10),
+      })),
+    });
+
+    const catalogue = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[0] });
+    expect(catalogue).toMatchObject({ outcome: "processed" });
+    expect((catalogue as { response?: string }).response).toContain(`WASER-${stamp}`);
+
+    const cart = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[1] });
+    expect(cart).toMatchObject({ outcome: "processed" });
+    expect((cart as { response?: string }).response).toContain("3");
+
+    const quoteResult = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[2] });
+    expect(quoteResult).toMatchObject({ outcome: "processed" });
+    const quoteNumber = (quoteResult as { response?: string }).response?.match(/Quote ([A-Z0-9-]+) has been created/)?.[1];
+    expect(quoteNumber).toBeTruthy();
+
+    const conversation = await db.whatsAppConversation.findUnique({
+      where: { senderE164: sender },
+      select: { handoffReason: true, state: true },
+    });
+    expect(conversation?.state).toBe("HUMAN_HANDOFF");
+    const quoteId = conversation?.handoffReason?.split(":").at(-1);
+    expect(quoteId).toBeTruthy();
+    expect(await db.quote.findUnique({ where: { id: quoteId! }, select: { status: true } })).toEqual({ status: "DRAFT" });
+
+    const publisher = await db.staffUser.create({
+      data: {
+        email: `whatsapp-lifecycle-publisher-${stamp}@integration.invalid`,
+        displayName: "WhatsApp Lifecycle Publisher",
+        role: "OPERATIONS",
+        status: "ACTIVE",
+        mfaEnforced: true,
+        mfaCredential: {
+          create: {
+            encryptedSecret: "test-encrypted-secret",
+            encryptionKeyVersion: "test-key-v1",
+            verifiedAt: new Date(),
+            enabledAt: new Date(),
+          },
+        },
+      },
+      select: { id: true },
+    });
+    publisherId = publisher.id;
+
+    await publishBuyerQuote(db, { quoteId: quoteId!, actorStaffUserId: publisherId });
+    expect(await db.quote.findUnique({ where: { id: quoteId! }, select: { status: true } })).toEqual({ status: "SENT" });
+    expect(await db.whatsAppConversation.findUnique({
+      where: { senderE164: sender }, select: { state: true, handoffReason: true },
+    })).toEqual({ state: "AUTOMATED", handoffReason: null });
+
+    await db.whatsAppInboundMessage.create({
+      data: {
+        providerMessageId: lifecycleIds[3],
+        fromE164: sender,
+        kind: "text",
+        text: `ACCEPT ${quoteNumber} 1`,
+        providerTimestamp: new Date(Date.now() + 20),
+      },
+    });
+    const accepted = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[3] });
+    expect(accepted).toMatchObject({ outcome: "processed" });
+    expect((accepted as { response?: string }).response).toContain("pending JATA operations approval");
+
+    const order = await db.customerOrder.findFirst({
+      where: { buyerId, lines: { some: { productId } } },
+      select: { id: true, status: true, payments: { select: { id: true } }, purchaseOrders: { select: { id: true } }, deliveries: { select: { id: true } } },
+    });
+    expect(order).toMatchObject({ status: "PENDING_APPROVAL", payments: [], purchaseOrders: [], deliveries: [] });
+    expect(await db.customerOrder.count({ where: { buyerId } })).toBe(1);
+    expect(await db.stockMovement.count({ where: { lot: { productId } } })).toBe(0);
+    expect(await db.quote.findUnique({ where: { id: quoteId! }, select: { status: true } })).toEqual({ status: "CONVERTED" });
+    await db.whatsAppInboundMessage.deleteMany({ where: { providerMessageId: { in: lifecycleIds } } });
   });
 
 });
