@@ -11,6 +11,7 @@ JATA FOODS uses the official Meta WhatsApp Business Platform Cloud API. The Agen
 ## Implemented
 - Server-only Meta Graph API template transport. Graph API version, Phone Number ID and access token are runtime configuration; no version or credential is hardcoded.
 - Outbound sends are template-only. This avoids exposing free-form sends outside the customer-service window.
+- The transport fails closed unless both `WHATSAPP_PROVIDER=meta_cloud_api` and `ENABLE_LIVE_WHATSAPP=true`; the checked-in environment example keeps mock mode and live sending disabled.
 - Outbound service requires an active `MessagingConsent` row for the buyer, channel WHATSAPP and exact E.164 destination.
 - GET webhook verification uses the Meta verify-token challenge.
 - POST webhook verification checks `X-Hub-Signature-256` HMAC-SHA256 against the raw request bytes using the Meta App Secret.
