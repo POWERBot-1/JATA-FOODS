@@ -11,6 +11,7 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - Phase 5: `build/phase-5-transactional-quote-persistence`
 - Phase 6: `build/phase-6-authorization-foundation`
 - Phase 7: `build/phase-7-server-session-foundation`
+- Phase 8: `build/phase-8-auth-crypto-primitives`
 
 ## Phase 0 — repository and governance
 - [x] Independent JATA FOODS repository established.
@@ -77,6 +78,17 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [ ] Integrate Secure/HttpOnly/SameSite cookies, CSRF/origin protection and login/logout routes.
 - [ ] Add PostgreSQL integration tests for session issue, expiry, revocation and staff suspension.
 - [ ] Generate/review versioned schema migration; no persistent DB apply without approval.
+
+## Phase 8 — authentication cryptographic primitives
+- [x] Scrypt password hash/verify primitive with bounded input and encoded work parameters.
+- [x] RFC 6238 TOTP secret generation and verification with ±1 time-step window.
+- [x] AES-256-GCM MFA secret envelope with key-version identifier.
+- [x] Unit tests for password verification, RFC vector, TOTP and authenticated encryption.
+- [ ] Add atomic TOTP replay prevention and per-account/IP rate limiting/lockout.
+- [ ] Integrate key management, rotation and operational recovery procedures.
+- [ ] Add secure login/enrolment/change-password/recovery routes and browser-safe session cookies.
+- [ ] Implement owner-only bootstrap and staff invitation lifecycle.
+- [ ] Full PostgreSQL integration tests for authentication and session lifecycle.
 
 ## Remaining product build
 - [ ] Persisted catalogue, buyer profiles, consent, basket and order workflows.
