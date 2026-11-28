@@ -90,7 +90,7 @@ export function matchTotpCounter(
   submittedCode: string,
   now = new Date(),
 ): number | null {
-  if (!/^\\d{6}$/.test(submittedCode) || !Number.isFinite(now.getTime())) return null;
+  if (!/^\d{6}$/.test(submittedCode) || !Number.isFinite(now.getTime())) return null;
   const currentCounter = Math.floor(now.getTime() / 1000 / TOTP_PERIOD_SECONDS);
   const submitted = Buffer.from(submittedCode, "ascii");
   const secret = base32Decode(secretBase32);
