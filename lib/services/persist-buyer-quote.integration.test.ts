@@ -4,8 +4,9 @@ import {
   IdempotencyConflictError,
   persistBuyerQuote,
 
-const db = createDbClient();
 } from "./persist-buyer-quote";
+
+const db = createDbClient();
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
 
