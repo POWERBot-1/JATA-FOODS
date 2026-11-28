@@ -1,0 +1,172 @@
+import { createHash } from "node:crypto";
+import { Prisma, PrismaClient, type SupplierAcquisitionSource } from "@/generated/prisma/client";
+
+export interface SubmitSupplierApplicationInput {
+  legalName: string;
+  tradingName?: string;
+  supplierType: string;
+  phoneE164: string;
+  email?: string;
+  county: string;
+  locality: string;
+  acquisitionSource: SupplierAcquisitionSource;
+  acquisitionRef?: string;
+  idempotencyKey: string;
+  now?: Date;
+}
+
+export interface SubmittedSupplierApplication {
+  supplierId: string;
+  status: "APPLIED";
+  replayed: boolean;
+}
+
+export class SupplierApplicationValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SupplierApplicationValidationError";
+  }
+}
+
+export class SupplierApplicationConflictError extends Error {
+  constructor(message = "Supplier application conflicts with an existing record") {
+    super(message);
+    this.name = "SupplierApplicationConflictError";
+  }
+}
+
+function cleanRequired(value: string, field: string, maxLength: number): string {
+  const normalized = value.trim().replace(/\s+/g, " ");
+  if (!normalized || normalized.length > maxLength) {
+    throw new SupplierApplicationValidationError(`${field} is required and must be at most ${maxLength} characters`);
+  }
+  return normalized;
+}
+
+function parseStoredResponse(value: Prisma.JsonValue): SubmittedSupplierApplication {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Stored supplier application response is invalid");
+  }
+  const row = value as Record<string, Prisma.JsonValue>;
+  if (typeof row.supplierId !== "string" || row.status !== "APPLIED") {
+    throw new Error("Stored supplier application response is invalid");
+  }
+  return { supplierId: row.supplierId, status: "APPLIED", replayed: true };
+}
+
+export async function submitSupplierApplication(
+  db: PrismaClient,
+  input: SubmitSupplierApplicationInput,
+): Promise<SubmittedSupplierApplication> {
+  const now = input.now ?? new Date();
+  if (!Number.isFinite(now.getTime())) throw new SupplierApplicationValidationError("Valid submission timestamp is required");
+
+  const legalName = cleanRequired(input.legalName, "legalName", 160);
+  const tradingName = input.tradingName ? cleanRequired(input.tradingName, "tradingName", 160) : null;
+  const supplierType = cleanRequired(input.supplierType, "supplierType", 64);
+  const phoneE164 = input.phoneE164.trim();
+  if (!/^\+[1-9]\d{7,14}$/.test(phoneE164)) throw new SupplierApplicationValidationError("phoneE164 must be E.164 formatted");
+  const email = input.email?.trim().toLowerCase() || null;
+  if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+    throw new SupplierApplicationValidationError("email is invalid");
+  }
+  const county = cleanRequired(input.county, "county", 100);
+  const locality = cleanRequired(input.locality, "locality", 100);
+  const acquisitionRef = input.acquisitionRef ? cleanRequired(input.acquisitionRef, "acquisitionRef", 120) : null;
+  const allowedSources: SupplierAcquisitionSource[] = ["WEBSITE", "REFERRAL", "PROCUREMENT_OUTREACH", "PARTNER", "IMPORT", "MANUAL"];
+  if (!allowedSources.includes(input.acquisitionSource)) {
+    throw new SupplierApplicationValidationError("acquisitionSource is invalid");
+  }
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(input.idempotencyKey)) {
+    throw new SupplierApplicationValidationError("A valid idempotency key is required");
+  }
+
+  const canonical = {
+    legalName, tradingName, supplierType, phoneE164, email, county, locality,
+    acquisitionSource: input.acquisitionSource, acquisitionRef,
+  };
+  const requestHash = createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+  const scope = "supplier.application";
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await db.$transaction(async (tx) => {
+        const previous = await tx.idempotencyRecord.findUnique({
+          where: { scope_key: { scope, key: input.idempotencyKey } },
+        });
+        if (previous) {
+          if (previous.requestHash !== requestHash || !previous.response) {
+            throw new SupplierApplicationConflictError("Idempotency key was already used for a different supplier application");
+          }
+          return parseStoredResponse(previous.response);
+        }
+
+        const existingSupplier = await tx.supplier.findUnique({
+          where: { phoneE164 },
+          select: { id: true, status: true },
+        });
+        if (existingSupplier) throw new SupplierApplicationConflictError();
+
+        const supplier = await tx.supplier.create({
+          data: {
+            legalName,
+            tradingName,
+            supplierType,
+            phoneE164,
+            email,
+            county,
+            locality,
+            status: "APPLIED",
+            acquisitionSource: input.acquisitionSource,
+            acquisitionRef,
+            appliedAt: now,
+            foodSafetyVerified: false,
+          },
+          select: { id: true },
+        });
+
+        const response: SubmittedSupplierApplication = {
+          supplierId: supplier.id,
+          status: "APPLIED",
+          replayed: false,
+        };
+        await tx.idempotencyRecord.create({
+          data: {
+            scope,
+            key: input.idempotencyKey,
+            requestHash,
+            response: { supplierId: supplier.id, status: "APPLIED" },
+          },
+        });
+        await tx.auditEvent.create({
+          data: {
+            action: "SUPPLIER_APPLICATION_SUBMITTED",
+            entityType: "Supplier",
+            entityId: supplier.id,
+            metadata: {
+              acquisitionSource: input.acquisitionSource,
+              county,
+              locality,
+            },
+            createdAt: now,
+          },
+        });
+        return response;
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 20 * (attempt + 1)));
+        continue;
+      }
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        const replay = await db.idempotencyRecord.findUnique({
+          where: { scope_key: { scope, key: input.idempotencyKey } },
+        });
+        if (replay?.requestHash === requestHash && replay.response) return parseStoredResponse(replay.response);
+        throw new SupplierApplicationConflictError();
+      }
+      throw error;
+    }
+  }
+  throw new Error("Supplier application could not be saved after transaction retries");
+}
