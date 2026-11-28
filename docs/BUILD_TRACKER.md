@@ -287,3 +287,17 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [ ] Monitoring, schedule configuration, dead-letter alerting and safe replay controls.
 - [ ] Buyer conversation processor, explicit quote acceptance over authenticated WhatsApp identity, human handoff and delivery-status reconciliation.
 - [ ] Keep worker disabled and live WhatsApp sending disabled until provider verification, independent review and explicit owner approval.
+
+
+## Phase 21 — WhatsApp buyer conversations and explicit order acceptance
+- [x] Persist buyer conversation state, basket and human-handoff state; record inbound processing state.
+- [x] Resolve only one active BuyerContact for an ACTIVE buyer; unmatched/shared phone numbers fail closed to staff handoff.
+- [x] Require buyer-specific GRANTED WhatsApp consent and block if any matching sender-address consent is REVOKED.
+- [x] Add deterministic catalogue search, basket add/review, delivery-site listing and draft quote commands.
+- [x] Reuse persisted quote and order conversion services; explicit ACCEPT requires a registered approver, SENT unexpired quote and buyer-owned active delivery site.
+- [x] Quote publication resumes the quote-specific conversation; staff handoff resolution requires active staff, enforced and verified MFA, an allowed role and an audit event.
+- [x] Wire verified inbound webhook events through the outbox worker to the conversation processor; status callbacks remain append-only.
+- [x] Add tests for unmatched/ambiguous identity, consent denial, opt-out, handoff pause, duplicate processing and MFA-gated handoff resolution.
+- [ ] Add per-sender transactional serialization and end-to-end PostgreSQL tests for concurrent messages, basket idempotency, quote publication and explicit acceptance.
+- [ ] Add staff UI/API routes, controlled outbound template delivery, delivery-status reconciliation, scheduler/monitoring and dead-letter alerting.
+- [ ] Keep worker/provider sends disabled pending independent security review and explicit owner approval.
