@@ -17,7 +17,6 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
   let categoryId = "";
   let productId = "";
   let locationId = "";
-  let siteId = "";
   let publisherId = "";
 
   beforeAll(async () => {
@@ -37,7 +36,6 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
       data: { buyerId, label: "Lifecycle kitchen", county: "Machakos", locality: "Mlolongo", addressText: "Integration test delivery site" },
       select: { id: true },
     });
-    siteId = site.id;
 
     await db.messagingConsent.create({
       data: { buyerId, channel: "WHATSAPP", address: sender, status: "GRANTED", capturedAt: new Date(), source: "INTEGRATION_TEST" },
