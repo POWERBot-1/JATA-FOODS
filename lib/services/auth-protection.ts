@@ -1,10 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { Prisma, PrismaClient } from "@prisma/client";
 
-const RATE_LIMIT_WINDOW_MINUTES = 15;
-const RATE_LIMIT_MAX_ATTEMPTS = 5;
-const RATE_LIMIT_LOCK_MINUTES = 15;
-
 function authBucketHash(scope: "account" | "ip", identifier: string, pepper: string): string {
   if (typeof identifier !== "string" || !identifier.trim() || identifier.length > 320) {
     throw new Error("Invalid authentication rate-limit identity");
