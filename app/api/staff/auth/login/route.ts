@@ -7,7 +7,35 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 const MAX_BODY_BYTES = 16 * 1024;
 
-async function readBodyLimited(request: NextRequest, maximumBytes: number): Promise<string | null> {\n  const reader = request.body?.getReader();\n  if (!reader) return null;\n  const chunks: Uint8Array[] = [];\n  let total = 0;\n  try {\n    while (true) {\n      const { done, value } = await reader.read();\n      if (done) break;\n      total += value.byteLength;\n      if (total > maximumBytes) {\n        await reader.cancel();\n        return null;\n      }\n      chunks.push(value);\n    }\n  } finally {\n    reader.releaseLock();\n  }\n  const combined = new Uint8Array(total);\n  let offset = 0;\n  for (const chunk of chunks) { combined.set(chunk, offset); offset += chunk.byteLength; }\n  return new TextDecoder().decode(combined);\n}\n\nfunction json(body: unknown, status: number) {
+async function readBodyLimited(request: NextRequest, maximumBytes: number): Promise<string | null> {
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maximumBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(combined);
+}
+
+function json(body: unknown, status: number) {
   return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
 }
 
@@ -17,15 +45,17 @@ export async function POST(request: NextRequest) {
     return json({ authenticated: false }, 415);
   }
   const declaredLength = Number(request.headers.get("content-length") ?? "0");
-  if (declaredLength > MAX_BODY_BYTES) return json({ authenticated: false }, 413);
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+    return json({ authenticated: false }, 413);
+  }
 
   const clientIp = resolveSignedClientIp(request);
   if (!clientIp) return json({ authenticated: false }, 403);
 
   let body: unknown;
   try {
-    const raw = await request.text();
-    if (Buffer.byteLength(raw, "utf8") > MAX_BODY_BYTES) return json({ authenticated: false }, 413);
+    const raw = await readBodyLimited(request, MAX_BODY_BYTES);
+    if (raw === null) return json({ authenticated: false }, 413);
     body = JSON.parse(raw);
   } catch {
     return json({ authenticated: false }, 400);
@@ -35,7 +65,7 @@ export async function POST(request: NextRequest) {
   }
   const input = body as Record<string, unknown>;
   if (typeof input.email !== "string" || typeof input.password !== "string" ||
-      typeof input.totpCode !== "string" || !/^\d{6}$/.test(input.totpCode) ||
+      typeof input.totpCode !== "string" || !/^\\d{6}$/.test(input.totpCode) ||
       input.email.length > 254 || input.password.length > 1024) {
     return json({ authenticated: false }, 400);
   }
