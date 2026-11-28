@@ -321,7 +321,7 @@ export async function processWhatsAppInboundMessage(
   if (!message) throw new Error("WhatsApp inbound message was not durably ingested");
 
   return db.$transaction(async (tx) => {
-    await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${message.fromE164}, 0))`);
+    await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${message.fromE164}, 0)) IS NULL`);
     return processWhatsAppInboundMessageUnlocked(db, input);
   });
 }
