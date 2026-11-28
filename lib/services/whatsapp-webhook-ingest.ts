@@ -79,6 +79,39 @@ export async function ingestVerifiedWhatsAppWebhook(
         });
       }
 
+      // STOP-style requests revoke the sender address across every matching
+      // consent record, even if the phone is shared by multiple buyer accounts.
+      // This avoids sending to an opted-out number when identity is ambiguous.
+      const optOutSenders = [...new Set(
+        events.inbound.filter((event) => event.requestsOptOut).map((event) => event.fromE164),
+      )];
+      for (const address of optOutSenders) {
+        const capturedAt = new Date();
+        await tx.messagingConsent.updateMany({
+          where: { channel: "WHATSAPP", address },
+          data: { status: "REVOKED", capturedAt, source: "WHATSAPP_INBOUND_OPT_OUT" },
+        });
+        const contacts = await tx.buyerContact.findMany({
+          where: { phoneE164: address },
+          select: { buyerId: true },
+        });
+        const buyerIds = [...new Set(contacts.map((contact) => contact.buyerId))];
+        for (const buyerId of buyerIds) {
+          await tx.messagingConsent.upsert({
+            where: { buyerId_channel_address: { buyerId, channel: "WHATSAPP", address } },
+            update: { status: "REVOKED", capturedAt, source: "WHATSAPP_INBOUND_OPT_OUT" },
+            create: {
+              buyerId,
+              channel: "WHATSAPP",
+              address,
+              status: "REVOKED",
+              capturedAt,
+              source: "WHATSAPP_INBOUND_OPT_OUT",
+            },
+          });
+        }
+      }
+
       if (events.statuses.length > 0) {
         await tx.whatsAppDeliveryStatusEvent.createMany({
           data: events.statuses.map((event) => ({
