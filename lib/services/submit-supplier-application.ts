@@ -12,6 +12,7 @@ export interface SubmitSupplierApplicationInput {
   locality: string;
   acquisitionSource: SupplierAcquisitionSource;
   acquisitionRef?: string;
+  referralCodeId?: string;
   idempotencyKey: string;
   now?: Date;
 }
@@ -86,13 +87,17 @@ export async function submitSupplierApplication(
   if (!allowedSources.includes(input.acquisitionSource)) {
     throw new SupplierApplicationValidationError("acquisitionSource is invalid");
   }
+  if ((input.acquisitionSource === "REFERRAL") !== Boolean(input.referralCodeId) ||
+      (input.referralCodeId && input.referralCodeId.length > 128)) {
+    throw new SupplierApplicationValidationError("Referral applications require a valid referral code");
+  }
   if (!/^[A-Za-z0-9_-]{16,128}$/.test(input.idempotencyKey)) {
     throw new SupplierApplicationValidationError("A valid idempotency key is required");
   }
 
   const canonical = {
     legalName, tradingName, supplierType, productCategories, phoneE164, email, county, locality,
-    acquisitionSource: input.acquisitionSource, acquisitionRef,
+    acquisitionSource: input.acquisitionSource, acquisitionRef, referralCodeId: input.referralCodeId ?? null,
   };
   const requestHash = createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
   const scope = "supplier.application";
@@ -108,6 +113,22 @@ export async function submitSupplierApplication(
             throw new SupplierApplicationConflictError("Idempotency key was already used for a different supplier application");
           }
           return parseStoredResponse(previous.response);
+        }
+
+        if (input.referralCodeId) {
+          const referral = await tx.supplierReferralCode.findUnique({
+            where: { id: input.referralCodeId },
+            select: { id: true, expiresAt: true, maxUses: true, useCount: true },
+          });
+          if (!referral || referral.expiresAt <= now ||
+              (referral.maxUses !== null && referral.useCount >= referral.maxUses)) {
+            throw new SupplierApplicationConflictError("Referral link is expired or has reached its use limit");
+          }
+          const consumed = await tx.supplierReferralCode.updateMany({
+            where: { id: referral.id, useCount: referral.useCount, expiresAt: { gt: now } },
+            data: { useCount: { increment: 1 } },
+          });
+          if (consumed.count !== 1) throw new SupplierApplicationConflictError("Referral link use limit changed; retry with a fresh link");
         }
 
         const existingSupplier = await tx.supplier.findUnique({
@@ -128,7 +149,8 @@ export async function submitSupplierApplication(
             locality,
             status: "APPLIED",
             acquisitionSource: input.acquisitionSource,
-            acquisitionRef,
+            acquisitionRef: input.referralCodeId ?? acquisitionRef,
+            referralCodeId: input.referralCodeId ?? null,
             appliedAt: now,
             foodSafetyVerified: false,
           },
