@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@/generated/prisma/client";
 
 function authBucketHash(scope: "account" | "ip", identifier: string, pepper: string): string {
   if (typeof identifier !== "string" || !identifier.trim() || identifier.length > 320) {
