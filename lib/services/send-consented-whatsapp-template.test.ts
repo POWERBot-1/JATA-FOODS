@@ -10,7 +10,7 @@ vi.mock("../integrations/whatsapp/cloud-api", () => ({
 import { sendConsentedWhatsAppTemplate } from "./send-consented-whatsapp-template";
 
 describe("consented WhatsApp template delivery", () => {
-  beforeEach(() => sendWhatsAppTemplate.mockReset());
+  beforeEach(() => mocks.sendWhatsAppTemplate.mockReset());
 
   it("refuses delivery when buyer consent is absent or revoked", async () => {
     const db = {
@@ -22,13 +22,13 @@ describe("consented WhatsApp template delivery", () => {
       templateName: "order_update",
       languageCode: "en",
     })).rejects.toThrow("active, recorded buyer consent");
-    expect(sendWhatsAppTemplate).not.toHaveBeenCalled();
+    expect(mocks.sendWhatsAppTemplate).not.toHaveBeenCalled();
   });
 
   it("checks consent against the exact buyer, channel and E.164 address before delivery", async () => {
     const findUnique = vi.fn().mockResolvedValue({ status: "GRANTED" });
     const db = { messagingConsent: { findUnique } } as unknown as PrismaClient;
-    sendWhatsAppTemplate.mockResolvedValue({ providerMessageId: "wamid.test" });
+    mocks.sendWhatsAppTemplate.mockResolvedValue({ providerMessageId: "wamid.test" });
 
     await expect(sendConsentedWhatsAppTemplate(db, {
       buyerId: "buyer-1",
@@ -47,6 +47,6 @@ describe("consented WhatsApp template delivery", () => {
       },
       select: { status: true },
     });
-    expect(sendWhatsAppTemplate).toHaveBeenCalledTimes(1);
+    expect(mocks.sendWhatsAppTemplate).toHaveBeenCalledTimes(1);
   });
 });
