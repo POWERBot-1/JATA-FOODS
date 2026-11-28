@@ -28,7 +28,7 @@ Opt-out handling must revoke consent durably before or atomically with marking t
 
 The webhook ingestion transaction must acquire the same transaction-scoped advisory lock used by inbound processing before revoking consent for each STOP sender. When a webhook payload contains multiple opt-out senders, acquire locks in sorted E.164 order to avoid lock-order deadlocks. The lock and consent revocation remain in the same ingestion transaction as receipt, inbound row and outbox persistence.
 
-The implementation now applies this lock in `lib/services/whatsapp-webhook-ingest.ts`. This closes the identified lock-participation gap for the current two-connection design: if normal processing owns the sender lock first, STOP waits for it to finish; if STOP owns it first, normal processing waits and then reads the committed revoked consent. This does **not** make the existing processor's business mutations atomic with its lock transaction. The shared-transaction refactor and real PostgreSQL race test remain mandatory.
+The implementation now applies this lock in `lib/services/whatsapp-webhook-ingest.ts`. This makes STOP ingestion participate in the same sender lock protocol. The inbound processor now acquires that lock and performs its message, identity, consent, conversation, basket, quote/order, and processed-marker operations through the same `Prisma.TransactionClient`. Serializable conflicts retry the entire processing transaction. This establishes the intended atomic transaction boundary in code; dedicated concurrent PostgreSQL race tests remain mandatory.
 
 ## Required PostgreSQL integration coverage
 
@@ -69,14 +69,21 @@ Defaults remain:
 - Owner explicitly approves any later provider/worker/production activation.
 
 
-## Implementation status — preliminary sender lock
+## Implementation status — shared transaction boundary
 
-The current branch adds `processWhatsAppInboundMessage` wrapper that:
-- reads the durable inbound message's normalized `fromE164`;
-- opens a Prisma transaction;
-- acquires `pg_advisory_xact_lock(hashtextextended(fromE164, 0))`;
-- runs the existing inbound processor while that transaction remains open.
+Implemented on the Phase 22 branch:
+- `processWhatsAppInboundMessage` resolves the sender, opens a serializable Prisma transaction, acquires the transaction-scoped sender advisory lock, and passes that transaction client to the complete inbound processor.
+- Message re-read, contact resolution, consent checks, conversation/basket mutations, response persistence, and processed marker now use that same transaction client.
+- `listMarketplaceProducts` accepts a transaction client for catalogue reads.
+- `persistBuyerQuote` and `convertAcceptedQuoteToOrder` accept a transaction client and execute their database work directly on it rather than opening nested transactions. Their standalone PrismaClient callers retain bounded serializable transaction/retry behavior.
+- The outer inbound transaction retries bounded Prisma `P2034` serialization conflicts as a complete unit of work.
+- Processor unit-test setup now passes transaction-scoped Prisma delegates to the callback.
 
-This provides a cross-worker same-sender serialization gate as long as all inbound processing paths use this exported entry point and the database pool can provide a second connection for the processor's existing Prisma calls.
+Still not accepted for release:
+- Real PostgreSQL concurrency tests for distinct concurrent ADD, STOP-vs-ADD, duplicate ACCEPT, and pool-size-one/no-deadlock.
+- End-to-end CATALOG → ADD → CART → QUOTE → staff publication → ACCEPT test.
+- Worker lease/retry/dead-letter concurrency tests.
+- Explicit assertion that duplicate ACCEPT creates exactly one order and leaves it `PENDING_APPROVAL`, with no payment, stock reservation, supplier PO, or dispatch.
+- Security review and owner approval.
 
-**Known limitation:** existing business mutations still execute through the root Prisma client on separate connections, not the lock transaction client. Therefore this is not an atomic transaction across inbound message, consent, basket, quote/order, and processed marker. It can also consume one pool connection while the processor uses another. Before release, refactor the processor and its called services to accept and use the same `Prisma.TransactionClient`, then move the lock and all state operations into that one transaction. Add real PostgreSQL concurrency tests and pool-size-one/deadlock coverage. Until those gates pass, this branch is an intermediate implementation only and must remain draft/unmerged.
+The transaction-boundary code change is not a release approval. Keep PR #25 draft/unmerged until the full acceptance gates above pass.
