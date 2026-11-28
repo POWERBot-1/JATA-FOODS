@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-export const JATA_FOODS_WHATSAPP_NUMBER = "+254724310710";
+export const JATA_FOODS_WHATSAPP_NUMBER = "+254724317010";
 
 export interface WhatsAppTemplateComponent {
   type: "header" | "body" | "button";
