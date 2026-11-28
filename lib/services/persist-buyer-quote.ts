@@ -168,6 +168,7 @@ export async function persistBuyerQuote(
           currency: "KES",
           subtotal: minorToDecimal(draft.subtotalMinor),
           deliveryFee: minorToDecimal(draft.deliveryFeeMinor),
+          discountTotal: minorToDecimal(draft.discountMinor),
           total: minorToDecimal(draft.totalMinor),
           validUntil: draft.validUntil,
           lines: {
