@@ -51,7 +51,8 @@ Never commit any real credential to Git, paste it into chat, or expose it to bro
 - Buyer consent is checked before template sending; opt-out processing and delivery-status reconciliation remain follow-up work.
 
 ## Acceptance checklist
-- [ ] Prisma migration validation and PostgreSQL CI
+- [ ] Prisma schema validation and PostgreSQL CI (`db push`)
+- [ ] Establish a complete repository migration baseline before introducing deployable migrations; no partial migration is included
 - [ ] Unit tests for raw-body signature and token validation
 - [ ] Route integration tests for GET challenge, invalid signature, oversize body, duplicate receipt and transactional outbox persistence
 - [ ] Verify the Meta phone-number ID belongs to `+254724317010`
