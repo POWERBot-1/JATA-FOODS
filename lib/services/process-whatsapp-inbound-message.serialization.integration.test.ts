@@ -284,7 +284,7 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
     expect(cart).toMatchObject({ outcome: "processed" });
     expect((cart as { response?: string }).response).toContain("3");
 
-    const quoteResult = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[4] });
+    const quoteResult = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[3] });
     expect(quoteResult).toMatchObject({ outcome: "processed" });
     const quoteNumber = (quoteResult as { response?: string }).response?.match(/Quote ([A-Z0-9-]+) has been created/)?.[1];
     expect(quoteNumber).toBeTruthy();
@@ -333,9 +333,11 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
         providerTimestamp: new Date(Date.now() + 20),
       },
     });
-    const accepted = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[3] });
+    const accepted = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[4] });
     expect(accepted).toMatchObject({ outcome: "processed" });
     expect((accepted as { response?: string }).response).toContain("pending JATA operations approval");
+    await expect(processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[4] }))
+      .resolves.toMatchObject({ outcome: "duplicate" });
 
     const order = await db.customerOrder.findFirst({
       where: { buyerId, lines: { some: { productId } } },
