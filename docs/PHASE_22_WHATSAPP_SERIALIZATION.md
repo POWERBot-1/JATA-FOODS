@@ -78,9 +78,11 @@ Implemented on the Phase 22 branch:
 - `persistBuyerQuote` and `convertAcceptedQuoteToOrder` accept a transaction client and execute their database work directly on it rather than opening nested transactions. Their standalone PrismaClient callers retain bounded serializable transaction/retry behavior.
 - The outer inbound transaction retries bounded Prisma `P2034` serialization conflicts as a complete unit of work.
 - Processor unit-test setup now passes transaction-scoped Prisma delegates to the callback.
+- Added `process-whatsapp-inbound-message.serialization.integration.test.ts`, which provisions isolated buyer/product/stock fixtures and asserts two distinct concurrent ADD commands are both reflected in the persisted basket. This test runs only when `JATA_FOODS_INTEGRATION=1` against the CI PostgreSQL service.
 
 Still not accepted for release:
-- Real PostgreSQL concurrency tests for distinct concurrent ADD, STOP-vs-ADD, duplicate ACCEPT, and pool-size-one/no-deadlock.
+- Real PostgreSQL test for two distinct concurrent ADD messages from one sender has been added; exact-head CI execution is pending.
+- STOP-vs-ADD, duplicate ACCEPT, and pool-size-one/no-deadlock concurrency tests remain outstanding.
 - End-to-end CATALOG → ADD → CART → QUOTE → staff publication → ACCEPT test.
 - Worker lease/retry/dead-letter concurrency tests.
 - Explicit assertion that duplicate ACCEPT creates exactly one order and leaves it `PENDING_APPROVAL`, with no payment, stock reservation, supplier PO, or dispatch.
