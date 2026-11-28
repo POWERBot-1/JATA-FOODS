@@ -1,6 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { db } from "../db";
+import { createDbClient } from "../db";
+const db = createDbClient();
 import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
 import { ingestVerifiedWhatsAppWebhook } from "./whatsapp-webhook-ingest";
 import { publishBuyerQuote } from "./publish-buyer-quote";
