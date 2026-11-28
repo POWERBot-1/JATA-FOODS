@@ -10,11 +10,12 @@
 
 ## Phase 23A — acquisition and qualification
 1. Public supplier application page and API collecting business identity, contact, county/locality, supplier type and product categories, with body limits, same-origin checks, signed-proxy IP rate limiting, idempotency, and source/referral attribution.
-2. Supplier lifecycle: LEAD → APPLIED → UNDER_REVIEW → APPROVED / REJECTED / SUSPENDED.
-3. OWNER/PROCUREMENT review actions with recent MFA and active session revalidation.
-4. Food-safety evidence reference and expiry are required before approval; in this phase the reference is staff-entered and manually attested, with document upload/external regulatory verification not yet integrated.
-5. Every state change writes an audit event in the same transaction.
-6. PostgreSQL tests cover idempotent applications, duplicate contact, evidence gating, concurrent approval, suspension and invalid transitions.
+2. OWNER/PROCUREMENT staff can create expiring, usage-limited referral links; only token hashes are stored and successful applications consume referral use atomically.
+3. Supplier lifecycle: LEAD → APPLIED → UNDER_REVIEW → APPROVED / REJECTED / SUSPENDED.
+4. OWNER/PROCUREMENT review actions with recent MFA and active session revalidation.
+5. Food-safety evidence reference and expiry are required before approval; in this phase the reference is staff-entered and manually attested, with document upload/external regulatory verification not yet integrated.
+6. Every state change writes an audit event in the same transaction.
+7. PostgreSQL tests cover idempotent applications, duplicate contact, evidence gating, concurrent approval, suspension and invalid transitions.
 
 ## Phase 23B — offer catalogue and sourcing
 1. Procurement-managed supplier offers with supplier SKU, unit cost, MOQ, available quantity, capacity, lead time, cold-chain capability and price expiry.
@@ -31,3 +32,8 @@
 ## Validation snapshot
 - CI run #590 passed on exact branch head `23a4ec199b7f367f35a1804ca88793c642907631`: npm audit gate, Prisma validation/generation, PostgreSQL schema push, TypeScript, ESLint, full tests and production build.
 - PostgreSQL coverage includes supplier application idempotency and duplicate contact, public intake rate-limit reset, food-safety approval gates, concurrent approval, supplier offer eligibility and stale availability filtering.
+
+
+## Latest validation
+- CI run #614 passed on exact tested code head `824ff3470a51356025306658c786fbd1f945932f`: dependency audit, Prisma validation/generation, PostgreSQL schema push, TypeScript, ESLint, full tests and production build.
+- Referral integration tests verify hashed token storage, bounded use count, attribution persistence and idempotent replay without consuming another use.
