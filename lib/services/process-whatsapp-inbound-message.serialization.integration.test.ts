@@ -257,7 +257,7 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
 
 
   it("completes catalogue-to-approved-quote-to-explicit-order lifecycle without fulfilment side effects", async () => {
-    const lifecycleIds = ["catalogue", "add", "cart", "quote", "accept"].map((part) => `wamid.lifecycle-${part}-${stamp}`);
+    const lifecycleIds = ["catalogue", "add", "cart", "quote", "accept", "accept-replay"].map((part) => `wamid.lifecycle-${part}-${stamp}`);
     await db.whatsAppConversation.update({
       where: { senderE164: sender },
       data: { basket: [], state: "AUTOMATED", handoffReason: null, lastAppliedInboundMessageId: null },
@@ -324,20 +324,23 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
       where: { senderE164: sender }, select: { state: true, handoffReason: true },
     })).toEqual({ state: "AUTOMATED", handoffReason: null });
 
-    await db.whatsAppInboundMessage.create({
-      data: {
-        providerMessageId: lifecycleIds[4],
+    await db.whatsAppInboundMessage.createMany({
+      data: [4, 5].map((index) => ({
+        providerMessageId: lifecycleIds[index],
         fromE164: sender,
         kind: "text",
-        text: `ACCEPT ${quoteNumber} 1`,
-        providerTimestamp: new Date(Date.now() + 20),
-      },
+        text: "ACCEPT " + quoteNumber + " 1",
+        providerTimestamp: new Date(Date.now() + 20 + index),
+      })),
     });
-    const accepted = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[4] });
-    expect(accepted).toMatchObject({ outcome: "processed" });
-    expect((accepted as { response?: string }).response).toContain("pending JATA operations approval");
-    await expect(processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[4] }))
-      .resolves.toMatchObject({ outcome: "duplicate" });
+    const acceptResults = await Promise.all([4, 5].map((index) =>
+      processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[index] }),
+    ));
+    expect(acceptResults.every((result) => result.outcome === "processed")).toBe(true);
+    expect(acceptResults.filter((result) => result.outcome === "processed" && result.response?.includes("pending JATA operations approval"))).toHaveLength(1);
+    expect(acceptResults.filter((result) => result.outcome === "processed" && result.response?.includes("Quote or delivery site could not be verified"))).toHaveLength(1);
+    await expect(processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[4] })).resolves.toMatchObject({ outcome: "duplicate" });
+    await expect(processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[5] })).resolves.toMatchObject({ outcome: "duplicate" });
 
     const order = await db.customerOrder.findFirst({
       where: { buyerId, lines: { some: { productId } } },
