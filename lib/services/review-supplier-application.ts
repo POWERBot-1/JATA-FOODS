@@ -81,7 +81,7 @@ export async function reviewSupplierApplication(
     });
     if (!supplier) throw new SupplierReviewRejectedError("Supplier application was not found");
 
-    let nextStatus = supplier.status;
+    let nextStatus: "UNDER_REVIEW" | "APPROVED" | "REJECTED" | "SUSPENDED" = "UNDER_REVIEW";
     let action = "";
     let metadata: Record<string, string> = {};
 
