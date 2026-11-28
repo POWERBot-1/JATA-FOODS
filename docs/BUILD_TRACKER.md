@@ -2,38 +2,47 @@
 
 Standalone repository: `POWERBot-1/JATA-FOODS`
 
-## Current engineering branch
-`build/phase-1-twiga-distribution-foundation`
+## Current engineering branches
+- Phase 1: `build/phase-1-twiga-distribution-foundation`
+- Phase 2: `build/phase-2-commerce-data-foundation`
 
 ## Phase 0 — standalone repository
 - [x] Independent repository and branch established.
 - [x] Product boundary and sandbox-first governance documented.
-- [ ] Runtime install, lint, typecheck and production build verified in CI.
-- [ ] Database, auth, audit and outbox implementation.
+- [x] Phase 1 CI quality workflow passes on commit `ab5564400e6d5408eb76c98f0ce926a6141c464d`.
+- [ ] Database/auth/audit/outbox runtime implementation.
 - [ ] Meta WABA/phone ownership and Cloud API credentials verified.
 - [ ] Paystack merchant/Till mapping and supported checkout method verified.
 
 ## Phase 1 — distribution foundation
-- [x] Select initial application stack: Next.js App Router, React, TypeScript, GitHub Actions.
-- [x] Add mobile-responsive JATA FOODS landing-page foundation with graphite/lime identity.
-- [x] Document Twiga-style B2B distribution patterns: demand aggregation, supplier network, procurement/RFQs, hybrid fulfilment, cross-dock, quality traceability and route economics.
-- [x] Record architecture decisions and integration safety boundaries.
-- [x] Add CI workflow for install, typecheck, lint and build.
-- [ ] CI results verified; fix any failures before advancing.
-- [ ] Add database schema and migration strategy after CI baseline.
-- [ ] Add role-based internal operations authentication and audit events.
-- [ ] Add mock adapters and domain-level tests.
+- [x] Next.js App Router, React and TypeScript application skeleton.
+- [x] Original responsive JATA FOODS landing-page foundation.
+- [x] CI checks for install, typecheck, lint and build.
+- [x] Twiga-style distribution operating model: demand aggregation, supplier acquisition, procurement/RFQs, hybrid fulfilment, cross-dock, traceability and route economics.
+- [x] Architecture decisions and integration safety boundaries documented.
+- [x] CI PASS: install, typecheck, lint and production build.
+- [ ] PR review/merge; do not merge until the stacked base is reviewed.
+
+## Phase 2 — commerce data foundation
+- [x] Initial Prisma/PostgreSQL domain schema drafted for staff, buyers, suppliers, catalogue, quotes, orders, procurement, stock lots/movements, deliveries, payments, consent, audit, idempotency and outbox.
+- [x] Example environment file contains placeholders only.
+- [x] Prisma CLI/client pinned in package manifest.
+- [x] CI includes Prisma schema validation with a disposable dummy DATABASE_URL.
+- [ ] Prisma validation CI result pending.
+- [ ] Generate and review first migration against an isolated disposable database.
+- [ ] Add domain service layer, state-transition tests and transactional invariants.
+- [ ] Implement authentication, MFA and authorization before exposing internal operations.
 
 ## Product build sequence
-- [ ] 2. Catalogue, buyer profiles, consent, basket, quotes and order state machine.
-- [ ] 3. WhatsApp menu, order parsing, confirmation and status (mock transport).
-- [ ] 4. Supplier acquisition, verification, catalogue/stock updates and RFQ.
-- [ ] 5. Supply-link matching, procurement drafts, inventory, hubs and batch/expiry.
-- [ ] 6. Driver onboarding, carrier eligibility, dispatch and proof of delivery (mock).
-- [ ] 7. Paystack sandbox lifecycle, webhook verification and reconciliation.
-- [ ] 8. Follow-ups, reorders, feedback, referrals, opt-out and template controls.
-- [ ] 9. Analytics, forecasting, supplier performance, route density and contribution margin.
-- [ ] 10. Regional pilot-readiness security, food-safety, compliance and operations review.
+- [ ] 3. Catalogue, buyer profiles, consent, basket, quotes and order state machine.
+- [ ] 4. WhatsApp menu, order parsing, confirmation and status (mock transport).
+- [ ] 5. Supplier acquisition, verification, catalogue/stock updates and RFQ.
+- [ ] 6. Supply-link matching, procurement drafts, inventory, hubs and batch/expiry.
+- [ ] 7. Driver onboarding, carrier eligibility, dispatch and proof of delivery (mock).
+- [ ] 8. Paystack sandbox lifecycle, webhook verification and reconciliation.
+- [ ] 9. Follow-ups, reorders, feedback, referrals, opt-out and template controls.
+- [ ] 10. Analytics, forecasting, supplier performance, route density and contribution margin.
+- [ ] 11. Regional pilot-readiness security, food-safety, compliance and operations review.
 
 ## Twiga-style distribution principles
 - Demand-led procurement and pooled buying.
