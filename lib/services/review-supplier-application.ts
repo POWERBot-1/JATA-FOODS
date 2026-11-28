@@ -39,7 +39,9 @@ export async function reviewSupplierApplication(
     throw new SupplierReviewRejectedError("Valid supplier, active staff session and recent MFA are required");
   }
 
-  return db.$transaction(async (tx) => {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await db.$transaction(async (tx) => {
     const session = await tx.staffSession.findUnique({
       where: { id: input.staffSessionId },
       select: { staffUserId: true, mfaVerifiedAt: true, expiresAt: true, revokedAt: true },
@@ -167,5 +169,14 @@ export async function reviewSupplierApplication(
       supplierId: supplier.id,
       status: input.action === "VERIFY_FOOD_SAFETY" ? "UNDER_REVIEW" : nextStatus,
     };
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new Error("Supplier review transaction retry limit exceeded");
 }
