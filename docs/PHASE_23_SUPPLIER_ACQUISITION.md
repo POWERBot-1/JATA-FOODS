@@ -9,10 +9,10 @@
 - No supplier PO is transmitted, no stock is reserved, no buyer payment is charged, and no courier is dispatched.
 
 ## Phase 23A — acquisition and qualification
-1. Public supplier application intake with body limits, trusted-proxy IP rate limiting, idempotency, and source/referral attribution.
+1. Public supplier application page and API collecting business identity, contact, county/locality, supplier type and product categories, with body limits, same-origin checks, signed-proxy IP rate limiting, idempotency, and source/referral attribution.
 2. Supplier lifecycle: LEAD → APPLIED → UNDER_REVIEW → APPROVED / REJECTED / SUSPENDED.
 3. OWNER/PROCUREMENT review actions with recent MFA and active session revalidation.
-4. Food-safety evidence reference and expiry are required before approval.
+4. Food-safety evidence reference and expiry are required before approval; in this phase the reference is staff-entered and manually attested, with document upload/external regulatory verification not yet integrated.
 5. Every state change writes an audit event in the same transaction.
 6. PostgreSQL tests cover idempotent applications, duplicate contact, evidence gating, concurrent approval, suspension and invalid transitions.
 
@@ -26,3 +26,8 @@
 - Exact-head CI: npm audit, Prisma validation/generation, PostgreSQL schema push, TypeScript, ESLint, full unit/integration tests and production build.
 - Commit an npm lockfile before release.
 - Independent security review and owner approval before any production migration, provider activation, merge or deployment.
+
+
+## Validation snapshot
+- CI run #590 passed on exact branch head `23a4ec199b7f367f35a1804ca88793c642907631`: npm audit gate, Prisma validation/generation, PostgreSQL schema push, TypeScript, ESLint, full tests and production build.
+- PostgreSQL coverage includes supplier application idempotency and duplicate contact, public intake rate-limit reset, food-safety approval gates, concurrent approval, supplier offer eligibility and stale availability filtering.
