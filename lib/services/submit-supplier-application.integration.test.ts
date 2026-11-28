@@ -31,6 +31,7 @@ describe.skipIf(!enabled)("PostgreSQL supplier application intake", () => {
       legalName: "Kajiado Fresh Produce Cooperative",
       tradingName: "Kajiado Fresh",
       supplierType: "FARM_COOPERATIVE",
+      productCategories: ["DAIRY", "FRESH_PRODUCE"],
       phoneE164,
       email: "intake@example.invalid",
       county: "Kajiado",
@@ -52,6 +53,7 @@ describe.skipIf(!enabled)("PostgreSQL supplier application intake", () => {
       where: { id: supplierId },
       select: {
         status: true,
+        productCategories: true,
         acquisitionSource: true,
         acquisitionRef: true,
         appliedAt: true,
@@ -61,6 +63,7 @@ describe.skipIf(!enabled)("PostgreSQL supplier application intake", () => {
     });
     expect(supplier).toMatchObject({
       status: "APPLIED",
+      productCategories: ["DAIRY", "FRESH_PRODUCE"],
       acquisitionSource: "REFERRAL",
       acquisitionRef: "REF-KAJIADO-2026",
       appliedAt: now,
@@ -80,6 +83,7 @@ describe.skipIf(!enabled)("PostgreSQL supplier application intake", () => {
     const input = {
       legalName: "Kajiado Fresh Produce Cooperative",
       supplierType: "FARM_COOPERATIVE",
+      productCategories: ["DAIRY", "FRESH_PRODUCE"],
       phoneE164,
       county: "Kajiado",
       locality: "Kitengela",
@@ -97,6 +101,7 @@ describe.skipIf(!enabled)("PostgreSQL supplier application intake", () => {
     await expect(submitSupplierApplication(db, {
       legalName: "Bad Phone Supplier",
       supplierType: "FARM",
+      productCategories: ["FRESH_PRODUCE"],
       phoneE164: "0712345678",
       county: "Kajiado",
       locality: "Kitengela",
