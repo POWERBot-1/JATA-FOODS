@@ -125,7 +125,8 @@ export function verifyWhatsAppWebhookToken(
   suppliedToken: string | null,
   expectedToken: string,
 ): boolean {
-  if (!suppliedToken || expectedToken.length < 32 ||
+  if (!suppliedToken || !/^[A-Za-z0-9_-]{32,256}$/.test(expectedToken) ||
+      !/^[A-Za-z0-9_-]{32,256}$/.test(suppliedToken) ||
       suppliedToken.length !== expectedToken.length) return false;
   return timingSafeEqual(Buffer.from(suppliedToken), Buffer.from(expectedToken));
 }
