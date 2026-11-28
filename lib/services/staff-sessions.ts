@@ -55,7 +55,9 @@ export async function issueStaffSession(
   });
 
   if (!staff || staff.status !== "ACTIVE" || !staff.mfaEnforced ||
-      !staff.mfaCredential?.verifiedAt || !staff.mfaCredential.enabledAt) {
+      !staff.mfaCredential?.verifiedAt || !staff.mfaCredential.enabledAt ||
+      input.mfaVerifiedAt < staff.mfaCredential.verifiedAt ||
+      input.mfaVerifiedAt < staff.mfaCredential.enabledAt) {
     throw new Error("Staff account is not eligible for a session");
   }
 
@@ -88,13 +90,19 @@ export async function resolveStaffSession(
     where: { tokenHash: hashSessionToken(token) },
     include: {
       staffUser: {
-        select: { id: true, email: true, displayName: true, role: true, status: true, mfaEnforced: true },
+        select: {
+          id: true, email: true, displayName: true, role: true, status: true, mfaEnforced: true,
+          mfaCredential: { select: { verifiedAt: true, enabledAt: true } },
+        },
       },
     },
   });
 
   if (!session || session.revokedAt || session.expiresAt <= now ||
       session.staffUser.status !== "ACTIVE" || !session.staffUser.mfaEnforced ||
+      !session.staffUser.mfaCredential?.verifiedAt || !session.staffUser.mfaCredential.enabledAt ||
+      session.mfaVerifiedAt < session.staffUser.mfaCredential.verifiedAt ||
+      session.mfaVerifiedAt < session.staffUser.mfaCredential.enabledAt ||
       session.mfaVerifiedAt > now) return null;
 
   await db.staffSession.update({
