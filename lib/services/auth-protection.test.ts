@@ -56,7 +56,7 @@ describe("atomic authentication protection service contracts", () => {
     expect(result.blocked).toBe(true);
     expect(queryRaw).toHaveBeenCalledOnce();
     const sql = queryRaw.mock.calls[0][0];
-    expect(sql.sql.join(" ")).toContain("ON CONFLICT");
+    expect(sql.sql).toContain("ON CONFLICT");
     expect(sql.values).not.toContain("user@example.com");
   });
 
