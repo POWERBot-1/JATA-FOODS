@@ -126,4 +126,48 @@ describe.skipIf(!enabled)("PostgreSQL buyer quote-to-order conversion", () => {
     expect(await db.customerOrder.count({ where: { buyerId, orderNumber: input.orderNumber } })).toBe(1);
     expect(await db.quote.findUnique({ where: { id: quoteId }, select: { status: true } })).toEqual({ status: "CONVERTED" });
   });
+}
+
+  it("creates exactly one order when the same acceptance is submitted concurrently", async () => {
+    const stamp = Date.now();
+    const quoteNumber = `Q-CONCURRENT-IT-${stamp}`;
+    const quote = await db.quote.create({
+      data: {
+        quoteNumber,
+        buyerId,
+        status: "SENT",
+        currency: "KES",
+        subtotal: "1300.00",
+        deliveryFee: "100.00",
+        discountTotal: "0.00",
+        total: "1400.00",
+        validUntil: new Date(Date.now() + 60 * 60 * 1000),
+        lines: { create: { productId, quantity: "2.000", unitPrice: "650.00", lineTotal: "1300.00" } },
+      },
+      select: { id: true },
+    });
+    const input = {
+      buyerId,
+      quoteId: quote.id,
+      deliverySiteId: siteId,
+      orderNumber: `JFO-CONCURRENT-${stamp}`,
+      idempotencyKey: `accept-concurrent-${stamp}`,
+      now: new Date(),
+    };
+
+    const [first, second] = await Promise.all([
+      convertAcceptedQuoteToOrder(db, input),
+      convertAcceptedQuoteToOrder(db, input),
+    ]);
+
+    expect(first.status).toBe("PENDING_APPROVAL");
+    expect(second.status).toBe("PENDING_APPROVAL");
+    expect(first.orderId).toBe(second.orderId);
+    expect([first.replayed, second.replayed].filter(Boolean)).toHaveLength(1);
+    expect(await db.customerOrder.count({ where: { buyerId, orderNumber: input.orderNumber } })).toBe(1);
+    expect(await db.idempotencyRecord.count({
+      where: { scope: `buyer-order:${buyerId}`, key: input.idempotencyKey },
+    })).toBe(1);
+    expect(await db.quote.findUnique({ where: { id: quote.id }, select: { status: true } })).toEqual({ status: "CONVERTED" });
+  });
 });
