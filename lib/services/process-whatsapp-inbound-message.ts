@@ -220,7 +220,7 @@ export async function processWhatsAppInboundMessage(
     const sites = await db.deliverySite.findMany({
       where: { buyerId: contact.buyerId, isActive: true },
       select: { id: true, label: true, county: true, locality: true },
-      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      orderBy: [{ label: "asc" }, { id: "asc" }],
       take: 20,
     });
     response = sites.length
@@ -263,7 +263,7 @@ export async function processWhatsAppInboundMessage(
       const sites = await db.deliverySite.findMany({
         where: { buyerId: contact.buyerId, isActive: true },
         select: { id: true },
-        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        orderBy: [{ label: "asc" }, { id: "asc" }],
         take: 20,
       });
       const siteIndex = Number(siteNumberText) - 1;
