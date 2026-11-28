@@ -80,7 +80,7 @@ export type WhatsAppConversationProcessResult =
  * It stores a response for a future approved sender; it never sends messages.
  * Quote publication and order fulfilment remain staff-controlled.
  */
-export async function processWhatsAppInboundMessage(
+async function processWhatsAppInboundMessageUnlocked(
   db: PrismaClient,
   input: { providerMessageId: string; now?: Date },
 ): Promise<WhatsAppConversationProcessResult> {
@@ -296,4 +296,32 @@ export async function processWhatsAppInboundMessage(
   });
   await markProcessed(db, message.id, now);
   return { outcome: "processed", response };
+}
+
+
+/**
+ * Serialize the complete inbound decision/mutation sequence for one E.164
+ * sender. The transaction-scoped advisory lock stays held on its own pooled
+ * PostgreSQL connection while the existing service operations execute. Those
+ * operations re-read the durable message and consent after the lock is held.
+ *
+ * This prevents same-sender command races (including ADD/STOP) across worker
+ * processes. It is intentionally transaction-scoped: no session lock can leak
+ * when a pooled connection is returned. Cross-table atomicity is still a
+ * separate acceptance gate and is covered in the Phase 22 plan.
+ */
+export async function processWhatsAppInboundMessage(
+  db: PrismaClient,
+  input: { providerMessageId: string; now?: Date },
+): Promise<WhatsAppConversationProcessResult> {
+  const message = await db.whatsAppInboundMessage.findUnique({
+    where: { providerMessageId: input.providerMessageId },
+    select: { fromE164: true },
+  });
+  if (!message) throw new Error("WhatsApp inbound message was not durably ingested");
+
+  return db.$transaction(async (tx) => {
+    await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${message.fromE164}, 0))`);
+    return processWhatsAppInboundMessageUnlocked(db, input);
+  });
 }
