@@ -1,0 +1,27 @@
+# Phase 19 — WhatsApp inbox event normalization
+
+## Objective
+Establish a deterministic, provider-neutral boundary between signature-verified Meta webhook receipts and the future durable buyer inbox/order conversation processor.
+
+## Implemented in this phase branch
+- Normalize inbound text messages, interactive button replies and list replies.
+- Normalize sent, delivered, read and failed delivery-status events.
+- Normalize Kenyan/international WhatsApp sender IDs to E.164 only when the provider supplies a valid digits-only identifier.
+- Bound message text and profile-name lengths.
+- Recognize only exact opt-out commands (STOP, UNSUBSCRIBE, CANCEL, END, QUIT); ordinary sentences containing those words are not opt-out commands.
+- Ignore malformed individual events without rejecting otherwise valid events in the same webhook.
+- Keep normalization pure: it does not mutate consent, create orders, send replies or perform database writes.
+- Add unit tests for supported event types, malformed timestamps, bounded text and exact opt-out intent.
+
+## Security and business rules
+- This module must only receive payloads after Phase 18 signature, phone-number ID and display-number verification.
+- Never use sender phone number alone to merge buyer accounts where more than one active BuyerContact matches.
+- Opt-out intent must be applied transactionally before any subsequent outbound notification is queued.
+- An inbound message is not an order acceptance. Quote conversion still requires authenticated buyer identity, quote ownership, valid quote state and explicit acceptance through the existing conversion service.
+- Delivery-status events describe message transport only; they must never mutate order fulfilment or payment state.
+- No live provider activation, Meta number migration, message send, production migration or deployment is included.
+
+## Validation still required
+- Full CI on this branch: Prisma validation/generation, disposable PostgreSQL schema sync, TypeScript, lint, tests and production build.
+- Durable inbox persistence, worker leases/retries/dead-letter processing, buyer identity resolution, opt-out transaction, staff handoff and status reconciliation remain subsequent implementation gates.
+- Independent security review and explicit owner approval remain mandatory before customer-facing activation.
