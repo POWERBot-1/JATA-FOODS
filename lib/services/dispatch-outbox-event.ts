@@ -33,7 +33,17 @@ export async function dispatchOutboxEvent(
 
   const normalized = normalizeWhatsAppWebhook(receipt.payload);
   for (const inbound of normalized.inbound) {
-    await processWhatsAppInboundMessage(db, { providerMessageId: inbound.providerMessageId });
+    try {
+      await processWhatsAppInboundMessage(db, { providerMessageId: inbound.providerMessageId });
+    } catch (error) {
+      // Persist only a bounded category, never provider text, exception messages,
+      // tokens, phone numbers, or webhook payload data.
+      await db.whatsAppInboundMessage.updateMany({
+        where: { providerMessageId: inbound.providerMessageId, processedAt: null },
+        data: { processError: "INBOUND_PROCESSING_FAILED" },
+      });
+      throw error;
+    }
   }
   // Status callbacks remain append-only records; they cannot advance orders,
   // mark payments paid, or change delivery state.
