@@ -61,3 +61,16 @@ Defaults remain:
 - PostgreSQL integration/concurrency tests pass on the exact PR head.
 - Security review confirms transaction lock scope, opt-out precedence, idempotency and staff authorization.
 - Owner explicitly approves any later provider/worker/production activation.
+
+
+## Implementation status — preliminary sender lock
+
+The current branch adds `processWhatsAppInboundMessage` wrapper that:
+- reads the durable inbound message's normalized `fromE164`;
+- opens a Prisma transaction;
+- acquires `pg_advisory_xact_lock(hashtextextended(fromE164, 0))`;
+- runs the existing inbound processor while that transaction remains open.
+
+This provides a cross-worker same-sender serialization gate as long as all inbound processing paths use this exported entry point and the database pool can provide a second connection for the processor's existing Prisma calls.
+
+**Known limitation:** existing business mutations still execute through the root Prisma client on separate connections, not the lock transaction client. Therefore this is not an atomic transaction across inbound message, consent, basket, quote/order, and processed marker. It can also consume one pool connection while the processor uses another. Before release, refactor the processor and its called services to accept and use the same `Prisma.TransactionClient`, then move the lock and all state operations into that one transaction. Add real PostgreSQL concurrency tests and pool-size-one/deadlock coverage. Until those gates pass, this branch is an intermediate implementation only and must remain draft/unmerged.
