@@ -1,11 +1,10 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
-import { PrismaClient } from "@prisma/client";
+import { db } from "../db";
 import { ingestVerifiedWhatsAppWebhook } from "./whatsapp-webhook-ingest";
 import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
-const db = new PrismaClient();
 const secret = "meta-webhook-integration-secret-at-least-32-bytes";
 const phoneNumberId = "123456789012345";
 const rawBody = Buffer.from(JSON.stringify({
