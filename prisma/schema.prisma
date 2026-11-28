@@ -524,12 +524,16 @@ model OutboxEvent {
   aggregateId   String
   eventType     String
   payload       Json
-  attempts      Int      @default(0)
-  availableAt   DateTime @default(now())
-  processedAt  DateTime?
-  lastError     String?
-  createdAt     DateTime @default(now())
-  @@index([processedAt, availableAt])
+  attempts       Int      @default(0)
+  availableAt    DateTime @default(now())
+  processedAt    DateTime?
+  lastError      String?
+  leaseToken     String?
+  leaseExpiresAt DateTime?
+  deadLetteredAt DateTime?
+  createdAt      DateTime @default(now())
+  @@index([processedAt, availableAt, leaseExpiresAt])
+  @@index([deadLetteredAt, availableAt])
   @@index([aggregateType, aggregateId])
 }
 
