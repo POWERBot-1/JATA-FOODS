@@ -1,0 +1,97 @@
+import { Prisma, PrismaClient } from "@/generated/prisma/client";
+
+export class DeadLetterReplayRejectedError extends Error {
+  constructor(message = "Dead-letter event replay is not authorized or the event is not replayable") {
+    super(message);
+    this.name = "DeadLetterReplayRejectedError";
+  }
+}
+
+/**
+ * Explicit, MFA-authorized replay of a supported dead-lettered webhook event.
+ * Replays are never automatic and every successful reset is audited.
+ */
+export async function replayDeadLetteredOutboxEvent(
+  db: PrismaClient,
+  input: { eventId: string; actorStaffUserId: string; now?: Date },
+): Promise<{ eventId: string; replayedAt: Date }> {
+  const now = input.now ?? new Date();
+  if (!input.eventId.trim() || !input.actorStaffUserId.trim() || !Number.isFinite(now.getTime())) {
+    throw new DeadLetterReplayRejectedError("Valid event, staff actor and timestamp are required");
+  }
+
+  return db.$transaction(async (tx) => {
+    const actor = await tx.staffUser.findUnique({
+      where: { id: input.actorStaffUserId },
+      select: {
+        id: true,
+        status: true,
+        role: true,
+        mfaEnforced: true,
+        mfaCredential: { select: { verifiedAt: true, enabledAt: true } },
+      },
+    });
+    if (!actor || actor.status !== "ACTIVE" || !actor.mfaEnforced ||
+        !actor.mfaCredential?.verifiedAt || !actor.mfaCredential.enabledAt ||
+        !["OWNER", "OPERATIONS"].includes(actor.role)) {
+      throw new DeadLetterReplayRejectedError();
+    }
+
+    const event = await tx.outboxEvent.findUnique({
+      where: { id: input.eventId },
+      select: {
+        id: true,
+        aggregateType: true,
+        aggregateId: true,
+        eventType: true,
+        processedAt: true,
+        deadLetteredAt: true,
+        leaseToken: true,
+        leaseExpiresAt: true,
+      },
+    });
+    if (!event || event.processedAt || !event.deadLetteredAt ||
+        event.leaseToken || event.leaseExpiresAt ||
+        event.aggregateType !== "WHATSAPP_WEBHOOK" ||
+        event.eventType !== "whatsapp.webhook.received" ||
+        !/^[a-f0-9]{64}$/.test(event.aggregateId)) {
+      throw new DeadLetterReplayRejectedError();
+    }
+
+    const updated = await tx.outboxEvent.updateMany({
+      where: {
+        id: event.id,
+        processedAt: null,
+        deadLetteredAt: { not: null },
+        leaseToken: null,
+        leaseExpiresAt: null,
+      },
+      data: {
+        deadLetteredAt: null,
+        attempts: 0,
+        availableAt: now,
+        leaseToken: null,
+        leaseExpiresAt: null,
+        lastError: null,
+      },
+    });
+    if (updated.count !== 1) throw new DeadLetterReplayRejectedError("Event state changed; reload before replaying");
+
+    await tx.auditEvent.create({
+      data: {
+        actorId: actor.id,
+        action: "OUTBOX_EVENT_REPLAYED",
+        entityType: "OutboxEvent",
+        entityId: event.id,
+        metadata: {
+          eventType: event.eventType,
+          aggregateType: event.aggregateType,
+          aggregateHash: event.aggregateId,
+        },
+        createdAt: now,
+      },
+    });
+
+    return { eventId: event.id, replayedAt: now };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+}
