@@ -126,7 +126,6 @@ describe.skipIf(!enabled)("PostgreSQL buyer quote-to-order conversion", () => {
     expect(await db.customerOrder.count({ where: { buyerId, orderNumber: input.orderNumber } })).toBe(1);
     expect(await db.quote.findUnique({ where: { id: quoteId }, select: { status: true } })).toEqual({ status: "CONVERTED" });
   });
-}
 
   it("creates exactly one order when the same acceptance is submitted concurrently", async () => {
     const stamp = Date.now();
