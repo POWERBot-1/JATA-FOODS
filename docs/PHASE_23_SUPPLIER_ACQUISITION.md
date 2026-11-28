@@ -1,0 +1,28 @@
+# Phase 23 — Supplier acquisition, qualification and sourcing
+
+## Boundaries
+- This work stays in `POWERBot-1/JATA-FOODS`; JATA AFTERCALL is not modified.
+- Supplier applications create `APPLIED` records only. No public submission can approve a supplier.
+- Supplier approval requires an active OWNER/PROCUREMENT staff session, enabled and verified MFA, recent MFA verification, and current food-safety evidence.
+- Supplier offer availability and prices are time-bounded. Unapproved, suspended, rejected, unavailable, expired or food-safety-expired suppliers must not be eligible for sourcing.
+- Supplier acquisition source attribution is metadata only; no email, WhatsApp, SMS or external outreach is sent.
+- No supplier PO is transmitted, no stock is reserved, no buyer payment is charged, and no courier is dispatched.
+
+## Phase 23A — acquisition and qualification
+1. Public supplier application intake with body limits, trusted-proxy IP rate limiting, idempotency, and source/referral attribution.
+2. Supplier lifecycle: LEAD → APPLIED → UNDER_REVIEW → APPROVED / REJECTED / SUSPENDED.
+3. OWNER/PROCUREMENT review actions with recent MFA and active session revalidation.
+4. Food-safety evidence reference and expiry are required before approval.
+5. Every state change writes an audit event in the same transaction.
+6. PostgreSQL tests cover idempotent applications, duplicate contact, evidence gating, concurrent approval, suspension and invalid transitions.
+
+## Phase 23B — offer catalogue and sourcing
+1. Procurement-managed supplier offers with supplier SKU, unit cost, MOQ, available quantity, capacity, lead time, cold-chain capability and price expiry.
+2. Eligibility excludes stale prices, stale food-safety evidence, unavailable offers and insufficient quantity.
+3. Deterministic ranking includes price, lead time, quality/reliability and county/locality fit.
+4. Buyer quote sourcing creates a recommendation/draft only; no purchase order is approved or transmitted.
+
+## Release gates
+- Exact-head CI: npm audit, Prisma validation/generation, PostgreSQL schema push, TypeScript, ESLint, full unit/integration tests and production build.
+- Commit an npm lockfile before release.
+- Independent security review and owner approval before any production migration, provider activation, merge or deployment.
