@@ -125,3 +125,29 @@ export function verifyWhatsAppWebhookToken(
       suppliedToken.length !== expectedToken.length) return false;
   return timingSafeEqual(Buffer.from(suppliedToken), Buffer.from(expectedToken));
 }
+
+export function isExpectedWhatsAppWebhookPhone(
+  payload: unknown,
+  expectedPhoneNumberId: string,
+): boolean {
+  if (!/^\d{5,30}$/.test(expectedPhoneNumberId) ||
+      !payload || typeof payload !== "object" || !("entry" in payload) ||
+      !Array.isArray(payload.entry)) return false;
+
+  const messageChanges: unknown[] = [];
+  for (const entry of payload.entry) {
+    if (!entry || typeof entry !== "object" || !("changes" in entry) ||
+        !Array.isArray(entry.changes)) continue;
+    for (const change of entry.changes) {
+      if (!change || typeof change !== "object" || !("field" in change) ||
+          change.field !== "messages" || !("value" in change) ||
+          !change.value || typeof change.value !== "object" ||
+          !("metadata" in change.value) || !change.value.metadata ||
+          typeof change.value.metadata !== "object" ||
+          !("phone_number_id" in change.value.metadata)) continue;
+      messageChanges.push(change.value.metadata.phone_number_id);
+    }
+  }
+  return messageChanges.length > 0 &&
+    messageChanges.every((phoneNumberId) => phoneNumberId === expectedPhoneNumberId);
+}
