@@ -132,13 +132,13 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
         aggregateType: "WHATSAPP_WEBHOOK",
       },
     });
-    await expect(replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, mfaVerifiedAt: now, now }))
+    await expect(replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, staffSessionId: operatorSessionId, mfaVerifiedAt: now, now }))
       .rejects.toBeInstanceOf(DeadLetterReplayRejectedError);
   });
 
   it("rejects unsupported event types without clearing the dead letter", async () => {
     const eventId = await createDeadLetterEvent("orders.created");
-    await expect(replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, mfaVerifiedAt: now, now }))
+    await expect(replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, staffSessionId: operatorSessionId, mfaVerifiedAt: now, now }))
       .rejects.toBeInstanceOf(DeadLetterReplayRejectedError);
     expect(await db.outboxEvent.findUnique({
       where: { id: eventId }, select: { deadLetteredAt: true, attempts: true },
