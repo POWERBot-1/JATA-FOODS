@@ -14,7 +14,10 @@ describe("consented WhatsApp template delivery", () => {
 
   it("refuses delivery when buyer consent is absent or revoked", async () => {
     const db = {
-      messagingConsent: { findUnique: vi.fn().mockResolvedValue({ status: "REVOKED" }) },
+      messagingConsent: {
+        findUnique: vi.fn().mockResolvedValue({ status: "REVOKED" }),
+        findMany: vi.fn().mockResolvedValue([{ status: "REVOKED" }]),
+      },
     } as unknown as PrismaClient;
     await expect(sendConsentedWhatsAppTemplate(db, {
       buyerId: "buyer-1",
@@ -27,7 +30,8 @@ describe("consented WhatsApp template delivery", () => {
 
   it("checks consent against the exact buyer, channel and E.164 address before delivery", async () => {
     const findUnique = vi.fn().mockResolvedValue({ status: "GRANTED" });
-    const db = { messagingConsent: { findUnique } } as unknown as PrismaClient;
+    const findMany = vi.fn().mockResolvedValue([{ status: "GRANTED" }]);
+    const db = { messagingConsent: { findUnique, findMany } } as unknown as PrismaClient;
     mocks.sendWhatsAppTemplate.mockResolvedValue({ providerMessageId: "wamid.test" });
 
     await expect(sendConsentedWhatsAppTemplate(db, {
@@ -37,6 +41,10 @@ describe("consented WhatsApp template delivery", () => {
       languageCode: "en",
     })).resolves.toEqual({ providerMessageId: "wamid.test" });
 
+    expect(findMany).toHaveBeenCalledWith({
+      where: { channel: "WHATSAPP", address: "+254724317010" },
+      select: { status: true },
+    });
     expect(findUnique).toHaveBeenCalledWith({
       where: {
         buyerId_channel_address: {
