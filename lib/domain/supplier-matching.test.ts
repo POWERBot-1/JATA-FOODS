@@ -42,7 +42,7 @@ describe("supplier matching", () => {
       base,
       { ...base, supplierId: "s2", approved: false },
       { ...base, supplierId: "s3", foodSafetyVerified: false },
-    ], { requiresColdChain: true, maximumLeadTimeHours: 24 });
+    ], request);
     expect(result.map((offer) => offer.supplierId)).toEqual(["s1"]);
   });
 
@@ -51,7 +51,7 @@ describe("supplier matching", () => {
       base,
       { ...base, supplierId: "s2", coldChainCapable: false },
       { ...base, supplierId: "s3", availableQuantity: 10 },
-    ], { requiresColdChain: true, maximumLeadTimeHours: 24 });
+    ], request);
     expect(result).toHaveLength(1);
   });
   it("excludes expired prices and expired food-safety evidence", () => {
