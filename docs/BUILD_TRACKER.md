@@ -136,3 +136,12 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [ ] Login route integration, generic response behavior, CSRF/origin checks, and secure cookies remain unimplemented.
 - [ ] Configure a dedicated `AUTH_RATE_LIMIT_PEPPER` through the secret manager before any runtime use; no value belongs in source control.
 - [ ] Expired rate-limit bucket retention/cleanup policy remains to be implemented before production use.
+
+
+## Phase 10 — authentication PostgreSQL integration coverage
+- [x] Correct six-digit TOTP input validation to reject malformed codes while accepting RFC-compatible six-digit values.
+- [x] Add disposable-PostgreSQL integration coverage for concurrent TOTP replay consumption (exactly one winner).
+- [x] Add PostgreSQL lockout boundary and expired-window reset coverage.
+- [x] Add concurrent rate-limit upsert coverage and verify no lost increments.
+- [ ] CI execution and test evidence pending; do not mark this phase accepted until the full PostgreSQL workflow passes.
+- [ ] Login/enrolment routes, CSRF/origin checks, cookies, owner bootstrap and key-management operations remain separate gated work.
