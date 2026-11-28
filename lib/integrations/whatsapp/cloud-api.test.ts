@@ -12,7 +12,7 @@ describe("Meta WhatsApp Cloud API security helpers", () => {
     delete process.env.WHATSAPP_BUSINESS_PHONE_E164;
     delete process.env.WHATSAPP_CLOUD_API_VERSION;
     delete process.env.WHATSAPP_PHONE_NUMBER_ID;
-    delete process.env.WHATSAPP_ACCESS_TOKEN;
+    delete process.env.WHATSAPP_ACCESS_TOKEN;\n    delete process.env.WHATSAPP_PROVIDER;\n    delete process.env.ENABLE_LIVE_WHATSAPP;
   });
 
   it("normalizes the approved JATA FOODS business number", () => {
