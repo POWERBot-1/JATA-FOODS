@@ -1,4 +1,5 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { isRecentMfaVerification } from "./staff-sessions";
 
 export class DeadLetterReplayRejectedError extends Error {
   constructor(message = "Dead-letter event replay is not authorized or the event is not replayable") {
@@ -13,10 +14,11 @@ export class DeadLetterReplayRejectedError extends Error {
  */
 export async function replayDeadLetteredOutboxEvent(
   db: PrismaClient,
-  input: { eventId: string; actorStaffUserId: string; now?: Date },
+  input: { eventId: string; actorStaffUserId: string; mfaVerifiedAt: Date; now?: Date },
 ): Promise<{ eventId: string; replayedAt: Date }> {
   const now = input.now ?? new Date();
-  if (!input.eventId.trim() || !input.actorStaffUserId.trim() || !Number.isFinite(now.getTime())) {
+  if (!input.eventId.trim() || !input.actorStaffUserId.trim() ||
+      !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now)) {
     throw new DeadLetterReplayRejectedError("Valid event, staff actor and timestamp are required");
   }
 
@@ -33,6 +35,8 @@ export async function replayDeadLetteredOutboxEvent(
     });
     if (!actor || actor.status !== "ACTIVE" || !actor.mfaEnforced ||
         !actor.mfaCredential?.verifiedAt || !actor.mfaCredential.enabledAt ||
+        input.mfaVerifiedAt < actor.mfaCredential.verifiedAt ||
+        input.mfaVerifiedAt < actor.mfaCredential.enabledAt ||
         !["OWNER", "OPERATIONS"].includes(actor.role)) {
       throw new DeadLetterReplayRejectedError();
     }
