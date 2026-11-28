@@ -206,3 +206,17 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [ ] Run full CI and resolve any type, lint, test or production-build failures.
 - [ ] Add authenticated buyer identity and route-level tenant isolation before exposing this service through HTTP.
 - [ ] Basket, checkout, order creation and payment remain separate subsequent phases.
+
+
+## Phase 16 — buyer quote acceptance and order conversion
+- [x] Convert only a buyer-owned, SENT and unexpired quote after the caller has authenticated the buyer and obtained explicit acceptance.
+- [x] Require an active buyer-owned delivery site.
+- [x] Recheck product active state and current fulfilment eligibility at conversion.
+- [x] Classify each line for operations as JATA stock or approved supplier-direct sourcing.
+- [x] Create a PENDING_APPROVAL order and immutable price/quantity line snapshots.
+- [x] Transition the quote to CONVERTED atomically with order, audit and idempotency response.
+- [x] Reject duplicate/raced quote conversion and conflicting idempotency-key reuse.
+- [x] Add disposable PostgreSQL integration coverage for conversion and replay.
+- [ ] Run CI and resolve any type, lint, test or build failures.
+- [ ] Add authenticated buyer route, rate limits, CSRF/origin validation and tenant-isolation tests.
+- [ ] Stock reservation, supplier purchase orders, payment, dispatch and notifications remain separate approval-gated phases.
