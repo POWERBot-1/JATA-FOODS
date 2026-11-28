@@ -562,3 +562,31 @@ model WhatsAppWebhookReceipt {
   receivedAt  DateTime @default(now())
   @@index([receivedAt])
 }
+
+
+model WhatsAppInboundMessage {
+  id                String   @id @default(cuid())
+  providerMessageId String   @unique
+  fromE164          String
+  profileName       String?
+  kind              String
+  text              String?
+  interactiveId     String?
+  providerTimestamp DateTime
+  requestsOptOut    Boolean  @default(false)
+  receivedAt        DateTime @default(now())
+  @@index([fromE164, receivedAt])
+  @@index([requestsOptOut, receivedAt])
+}
+
+model WhatsAppDeliveryStatusEvent {
+  id                String   @id @default(cuid())
+  providerMessageId String
+  recipientE164     String
+  state             String
+  providerTimestamp DateTime
+  errorCode         String?
+  receivedAt        DateTime @default(now())
+  @@unique([providerMessageId, state, providerTimestamp])
+  @@index([providerMessageId, providerTimestamp])
+}
