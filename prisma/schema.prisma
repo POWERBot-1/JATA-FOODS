@@ -30,6 +30,14 @@ enum SupplierStatus {
   SUSPENDED
   REJECTED
 }
+enum SupplierAcquisitionSource {
+  WEBSITE
+  REFERRAL
+  PROCUREMENT_OUTREACH
+  PARTNER
+  IMPORT
+  MANUAL
+}
 enum ProductStatus {
   DRAFT
   ACTIVE
@@ -141,6 +149,8 @@ model StaffUser {
   mfaCredential StaffMfaCredential?
   passwordHash String?
   ownerBootstrapState OwnerBootstrapState?
+  supplierReviews Supplier[] @relation("SupplierReviewer")
+  approvedSuppliers Supplier[] @relation("SupplierApprover")
 }
 
 model StaffSession {
@@ -220,23 +230,38 @@ model DeliverySite {
 }
 
 model Supplier {
-  id                 String         @id @default(cuid())
-  legalName          String
-  tradingName        String?
-  supplierType       String
-  phoneE164          String
-  email              String?
-  county             String
-  locality           String
-  status             SupplierStatus @default(LEAD)
-  verificationNotes  String?
-  foodSafetyVerified Boolean        @default(false)
-  approvedAt         DateTime?
-  createdAt          DateTime       @default(now())
-  updatedAt          DateTime       @updatedAt
-  products           SupplierProduct[]
-  purchaseOrders     PurchaseOrder[]
+  id                     String                    @id @default(cuid())
+  legalName              String
+  tradingName            String?
+  supplierType           String
+  phoneE164              String
+  email                  String?
+  county                 String
+  locality               String
+  status                 SupplierStatus            @default(LEAD)
+  acquisitionSource      SupplierAcquisitionSource @default(MANUAL)
+  acquisitionRef         String?
+  appliedAt              DateTime?
+  reviewedAt             DateTime?
+  reviewedByStaffUserId  String?
+  reviewNotes            String?
+  verificationNotes      String?
+  foodSafetyVerified     Boolean                   @default(false)
+  foodSafetyEvidenceRef  String?
+  foodSafetyVerifiedAt   DateTime?
+  foodSafetyValidUntil   DateTime?
+  approvedAt             DateTime?
+  approvedByStaffUserId  String?
+  rejectedAt             DateTime?
+  suspendedAt            DateTime?
+  createdAt              DateTime                  @default(now())
+  updatedAt              DateTime                  @updatedAt
+  products               SupplierProduct[]
+  purchaseOrders         PurchaseOrder[]
+  reviewedBy             StaffUser?                @relation("SupplierReviewer", fields: [reviewedByStaffUserId], references: [id])
+  approvedBy             StaffUser?                @relation("SupplierApprover", fields: [approvedByStaffUserId], references: [id])
   @@index([status, county])
+  @@index([acquisitionSource, createdAt])
   @@unique([phoneE164])
 }
 
@@ -301,6 +326,10 @@ model SupplierProduct {
   minimumOrderQty   Decimal  @default(1) @db.Decimal(12, 3)
   leadTimeHours     Int?
   available         Boolean  @default(false)
+  availableQuantity Decimal  @default(0) @db.Decimal(12, 3)
+  capacityQuantity  Decimal? @db.Decimal(12, 3)
+  coldChainCapable  Boolean  @default(false)
+  lastAvailabilityConfirmedAt DateTime?
   priceValidUntil   DateTime?
   supplier          Supplier @relation(fields: [supplierId], references: [id])
   product           Product  @relation(fields: [productId], references: [id])
