@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { listMarketplaceProducts } from "./marketplace-catalogue";
 import { persistBuyerQuote } from "./persist-buyer-quote";
 import { convertAcceptedQuoteToOrder } from "./convert-buyer-quote-to-order";
