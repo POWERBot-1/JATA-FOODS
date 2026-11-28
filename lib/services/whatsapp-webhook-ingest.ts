@@ -90,7 +90,7 @@ export async function ingestVerifiedWhatsAppWebhook(
       optOutSenders.sort();
       for (const address of optOutSenders) {
         await tx.$queryRaw(
-          Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${address}, 0))`,
+          Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${address}, 0)) IS NULL`,
         );
         const capturedAt = new Date();
         await tx.messagingConsent.updateMany({
