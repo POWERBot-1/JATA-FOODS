@@ -124,6 +124,10 @@ describe.skipIf(!enabled)("PostgreSQL buyer quote-to-order conversion", () => {
     expect(replay.replayed).toBe(true);
     expect(replay.orderId).toBe(first.orderId);
     expect(await db.customerOrder.count({ where: { buyerId, orderNumber: input.orderNumber } })).toBe(1);
+    expect(await db.purchaseOrder.count({ where: { customerOrderId: first.orderId } })).toBe(0);
+    expect(await db.delivery.count({ where: { orderId: first.orderId } })).toBe(0);
+    expect(await db.payment.count({ where: { orderId: first.orderId } })).toBe(0);
+    expect(await db.stockMovement.count({ where: { lot: { productId } } })).toBe(0);
     expect(await db.quote.findUnique({ where: { id: quoteId }, select: { status: true } })).toEqual({ status: "CONVERTED" });
   });
 
