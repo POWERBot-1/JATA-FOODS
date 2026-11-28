@@ -33,16 +33,28 @@ describe.skipIf(!enabled)("PostgreSQL initial owner bootstrap", () => {
     await expect(db.staffUser.findUnique({ where: { email } })).resolves.toBeNull();
   });
 
-  it("creates one pending OWNER with a one-way password hash and an audit event", async () => {
-    const result = await bootstrapInitialOwner(db, {
-      bootstrapToken: configuredToken,
-      configuredBootstrapToken: configuredToken,
-      email,
-      displayName: "JATA Foods Owner",
-      password: "correct-horse-battery-staple",
-      now,
-    });
+  it("allows only one concurrent bootstrap and creates a pending OWNER with a one-way password hash", async () => {
+    const attempts = await Promise.allSettled(
+      Array.from({ length: 2 }, () => bootstrapInitialOwner(db, {
+        bootstrapToken: configuredToken,
+        configuredBootstrapToken: configuredToken,
+        email,
+        displayName: "JATA Foods Owner",
+        password: "correct-horse-battery-staple",
+        now,
+      })),
+    );
+    const winners = attempts.filter((attempt) => attempt.status === "fulfilled");
+    const losers = attempts.filter((attempt) => attempt.status === "rejected");
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(1);
+    if (winners[0].status !== "fulfilled") throw new Error("Expected one bootstrap winner");
+    expect(losers[0].status).toBe("rejected");
+    if (losers[0].status === "rejected") {
+      expect(losers[0].reason).toBeInstanceOf(OwnerBootstrapRejectedError);
+    }
 
+    const result = winners[0].value;
     expect(result.email).toBe(email);
     expect(result.status).toBe("PENDING");
     const staff = await db.staffUser.findUnique({
