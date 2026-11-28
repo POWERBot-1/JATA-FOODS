@@ -1,4 +1,4 @@
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@/generated/prisma/client";
 
 export class WhatsAppHandoffAuthorizationError extends Error {
   constructor(message = "Staff account is not authorized to resolve WhatsApp handoff") {
