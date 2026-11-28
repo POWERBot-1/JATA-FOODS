@@ -19,12 +19,13 @@ Establish a deterministic, provider-neutral boundary between signature-verified 
 ## Security and business rules
 - This module must only receive payloads after Phase 18 signature, phone-number ID and display-number verification.
 - Never use sender phone number alone to merge buyer accounts where more than one active BuyerContact matches.
-- Opt-out intent must be applied transactionally before any subsequent outbound notification is queued.
+- Exact opt-out commands are persisted and revoke all matching WhatsApp consent records for the sender address in the same database transaction, including when a number is shared across buyer accounts.
+- A separate global outbound send guard must still reject revoked addresses at queue/dispatch time; this is a release gate.
 - An inbound message is not an order acceptance. Quote conversion still requires authenticated buyer identity, quote ownership, valid quote state and explicit acceptance through the existing conversion service.
 - Delivery-status events describe message transport only; they must never mutate order fulfilment or payment state.
 - No live provider activation, Meta number migration, message send, production migration or deployment is included.
 
 ## Validation still required
 - Full CI on this branch: Prisma validation/generation, disposable PostgreSQL schema sync, TypeScript, lint, tests and production build.
-- Worker leases/retries/dead-letter processing, strict buyer identity resolution, transactional opt-out enforcement, staff handoff and status reconciliation remain subsequent implementation gates.
+- Worker leases/retries/dead-letter processing, strict buyer identity resolution, global outbound consent guard, staff handoff and status reconciliation remain subsequent implementation gates.
 - Independent security review and explicit owner approval remain mandatory before customer-facing activation.
