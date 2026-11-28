@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import Link from "next/link";
 import styles from "./supplier-application.module.css";
 
 interface SupplierFormState {
@@ -87,7 +88,7 @@ export default function SupplierApplicationForm({ referralCode }: { referralCode
   return (
     <main className={styles.page}>
       <div className={styles.container}>
-        <a href="/" className={styles.brand}>JATA FOODS</a>
+        <Link href="/" className={styles.brand}>JATA FOODS</Link>
         <h1 className={styles.title}>Become a supplier</h1>
         <p className={styles.copy}>Apply to supply food products to JATA FOODS. Our procurement team reviews every application and verifies food-safety documentation before approval.</p>
 
