@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isRecentMfaVerification } from "./staff-sessions";
 
@@ -117,9 +118,9 @@ export async function reviewDeliveryDriver(
             }
             auditAction = "DELIVERY_DRIVER_DOCUMENTS_VERIFIED";
             auditMetadata = {
-              licenceEvidenceHash: awaitHash(refs[0]),
-              insuranceEvidenceHash: awaitHash(refs[1]),
-              foodHandlingEvidenceHash: awaitHash(refs[2]),
+              licenceEvidenceHash: createHash("sha256").update(refs[0]).digest("hex"),
+              insuranceEvidenceHash: createHash("sha256").update(refs[1]).digest("hex"),
+              foodHandlingEvidenceHash: createHash("sha256").update(refs[2]).digest("hex"),
             };
             break;
           }
@@ -207,13 +208,3 @@ export async function reviewDeliveryDriver(
   throw new Error("Delivery driver review transaction retry limit exceeded");
 }
 
-function awaitHash(value: string): string {
-  return requireHash(value);
-}
-
-function requireHash(value: string): string {
-  // Local deterministic hash without retaining the source document reference in audit metadata.
-  return createDocumentHash(value);
-}
-
-import { createHash as createDocumentHash } from "node:crypto";
