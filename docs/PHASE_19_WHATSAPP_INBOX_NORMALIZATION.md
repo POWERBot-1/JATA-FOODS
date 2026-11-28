@@ -12,6 +12,9 @@ Establish a deterministic, provider-neutral boundary between signature-verified 
 - Ignore malformed individual events without rejecting otherwise valid events in the same webhook.
 - Keep normalization pure: it does not mutate consent, create orders, send replies or perform database writes.
 - Add unit tests for supported event types, malformed timestamps, bounded text and exact opt-out intent.
+- Persist normalized inbound messages and append-only delivery-status events atomically with the verified webhook receipt and outbox event.
+- Enforce provider message idempotency and status-event deduplication with database unique constraints.
+- Persist exact opt-out intent as a signal for the consent/handoff processor; this slice does not infer a buyer or silently mutate consent.
 
 ## Security and business rules
 - This module must only receive payloads after Phase 18 signature, phone-number ID and display-number verification.
@@ -23,5 +26,5 @@ Establish a deterministic, provider-neutral boundary between signature-verified 
 
 ## Validation still required
 - Full CI on this branch: Prisma validation/generation, disposable PostgreSQL schema sync, TypeScript, lint, tests and production build.
-- Durable inbox persistence, worker leases/retries/dead-letter processing, buyer identity resolution, opt-out transaction, staff handoff and status reconciliation remain subsequent implementation gates.
+- Worker leases/retries/dead-letter processing, strict buyer identity resolution, transactional opt-out enforcement, staff handoff and status reconciliation remain subsequent implementation gates.
 - Independent security review and explicit owner approval remain mandatory before customer-facing activation.
