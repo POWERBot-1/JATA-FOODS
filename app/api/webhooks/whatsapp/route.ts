@@ -1,8 +1,7 @@
-import { createHash } from "node:crypto";
-import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { JATA_FOODS_WHATSAPP_NUMBER, isExpectedWhatsAppWebhookPhone, normalizeWhatsAppE164, verifyWhatsAppWebhookSignature, verifyWhatsAppWebhookToken } from "@/lib/integrations/whatsapp/cloud-api";
+import { verifyWhatsAppWebhookToken } from "@/lib/integrations/whatsapp/cloud-api";
+import { ingestVerifiedWhatsAppWebhook, WhatsAppWebhookIngestError } from "@/lib/services/whatsapp-webhook-ingest";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,7 +21,7 @@ export async function GET(request: NextRequest) {
   const challenge = params.get("hub.challenge");
   const expectedToken = process.env.WHATSAPP_VERIFY_TOKEN ?? "";
 
-  if (mode !== "subscribe" || !challenge ||
+  if (mode !== "subscribe" || !challenge || challenge.length > 1024 ||
       !verifyWhatsAppWebhookToken(suppliedToken, expectedToken)) {
     return response("Forbidden", 403, "text/plain; charset=utf-8");
   }
@@ -69,62 +68,21 @@ export async function POST(request: NextRequest) {
   const rawBody = await readBodyLimited(request);
   if (!rawBody) return response("Payload too large or empty", 413, "text/plain; charset=utf-8");
 
-  const appSecret = process.env.WHATSAPP_APP_SECRET ?? "";
-  if (!verifyWhatsAppWebhookSignature(
-    rawBody,
-    request.headers.get("x-hub-signature-256"),
-    appSecret,
-  )) {
-    return response("Invalid signature", 401, "text/plain; charset=utf-8");
-  }
-
-  let payload: unknown;
   try {
-    payload = JSON.parse(rawBody.toString("utf8"));
-  } catch {
-    return response("Invalid JSON", 400, "text/plain; charset=utf-8");
-  }
-  if (!payload || typeof payload !== "object" || Array.isArray(payload) ||
-      !("object" in payload) || payload.object !== "whatsapp_business_account" ||
-      !("entry" in payload) || !Array.isArray(payload.entry)) {
-    return response("Invalid WhatsApp webhook payload", 400, "text/plain; charset=utf-8");
-  }
-
-  const configuredPhone = process.env.WHATSAPP_BUSINESS_PHONE_E164 ?? "";
-  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID ?? "";
-  try {
-    if (normalizeWhatsAppE164(configuredPhone) !== JATA_FOODS_WHATSAPP_NUMBER ||
-        !isExpectedWhatsAppWebhookPhone(payload, phoneNumberId)) {
-      return response("WhatsApp phone number configuration mismatch", 403, "text/plain; charset=utf-8");
-    }
-  } catch {
-    return response("WhatsApp phone number is not configured", 503, "text/plain; charset=utf-8");
-  }
-
-  const payloadHash = createHash("sha256").update(rawBody).digest("hex");
-  try {
-    await db.$transaction(async (tx) => {
-      await tx.whatsAppWebhookReceipt.create({
-        data: {
-          payloadHash,
-          payload: payload as Prisma.InputJsonValue,
-        },
-      });
-      await tx.outboxEvent.create({
-        data: {
-          aggregateType: "WHATSAPP_WEBHOOK",
-          aggregateId: payloadHash,
-          eventType: "whatsapp.webhook.received",
-          payload: payload as Prisma.InputJsonValue,
-        },
-      });
+    const result = await ingestVerifiedWhatsAppWebhook(db, {
+      rawBody,
+      signatureHeader: request.headers.get("x-hub-signature-256"),
+      appSecret: process.env.WHATSAPP_APP_SECRET ?? "",
+      businessPhoneE164: process.env.WHATSAPP_BUSINESS_PHONE_E164 ?? "",
+      phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID ?? "",
     });
+    return response(result === "duplicate" ? "EVENT_ALREADY_RECEIVED" : "EVENT_ACCEPTED", 200, "text/plain; charset=utf-8");
   } catch (error) {
-    if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
-      return response("EVENT_ALREADY_RECEIVED", 200, "text/plain; charset=utf-8");
+    if (error instanceof WhatsAppWebhookIngestError) {
+      if (error.code === "INVALID_SIGNATURE") return response("Invalid signature", 401, "text/plain; charset=utf-8");
+      if (error.code === "INVALID_PAYLOAD") return response("Invalid WhatsApp webhook payload", 400, "text/plain; charset=utf-8");
+      if (error.code === "PHONE_MISMATCH") return response("WhatsApp phone number configuration mismatch", 403, "text/plain; charset=utf-8");
     }
     return response("Temporary processing failure", 503, "text/plain; charset=utf-8");
   }
-
-  return response("EVENT_ACCEPTED", 200, "text/plain; charset=utf-8");
 }
