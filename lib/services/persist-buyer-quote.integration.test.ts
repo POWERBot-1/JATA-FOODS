@@ -54,6 +54,15 @@ describe.skipIf(!enabled)("PostgreSQL buyer quote persistence", () => {
   });
 
   afterAll(async () => {
+    if (buyerId) {
+      const quotes = await db.quote.findMany({ where: { buyerId }, select: { id: true } });
+      const quoteIds = quotes.map((quote) => quote.id);
+      if (quoteIds.length) {
+        await db.auditEvent.deleteMany({ where: { entityType: "Quote", entityId: { in: quoteIds } } });
+        await db.quote.deleteMany({ where: { id: { in: quoteIds } } });
+      }
+      await db.idempotencyRecord.deleteMany({ where: { scope: `buyer-quote:${buyerId}` } });
+    }
     if (productId) {
       await db.productPrice.deleteMany({ where: { productId } });
       await db.product.delete({ where: { id: productId } });
