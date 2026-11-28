@@ -6,12 +6,17 @@ describe("leased outbox processing", () => {
   it("claims work in a transaction using the SKIP LOCKED query", async () => {
     const claimed = [{ id: "event-1", attempts: 1, leaseToken: "lease-1" }];
     const queryRaw = vi.fn().mockResolvedValue(claimed);
+    const expireFinalLeases = vi.fn().mockResolvedValue({ count: 0 });
     const db = {
-      $transaction: vi.fn(async (callback: (tx: unknown) => unknown) => callback({ $queryRaw: queryRaw })),
+      $transaction: vi.fn(async (callback: (tx: unknown) => unknown) => callback({
+        $queryRaw: queryRaw,
+        outboxEvent: { updateMany: expireFinalLeases },
+      })),
     } as unknown as PrismaClient;
 
     await expect(claimOutboxEvents(db, { limit: 500, leaseSeconds: 2 })).resolves.toEqual(claimed);
     expect(db.$transaction).toHaveBeenCalledTimes(1);
+    expect(expireFinalLeases).toHaveBeenCalledTimes(1);
     expect(queryRaw).toHaveBeenCalledTimes(1);
   });
 
