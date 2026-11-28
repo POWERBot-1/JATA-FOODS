@@ -81,7 +81,7 @@ export async function reviewSupplierApplication(
 
     let nextStatus = supplier.status;
     let action = "";
-    let metadata: Prisma.InputJsonValue = {};
+    let metadata: Record<string, string> = {};
 
     switch (input.action) {
       case "START_REVIEW":
@@ -157,7 +157,7 @@ export async function reviewSupplierApplication(
         metadata: {
           fromStatus: supplier.status,
           toStatus: nextStatus,
-          ...metadata as object,
+          ...metadata,
         },
         createdAt: now,
       },
