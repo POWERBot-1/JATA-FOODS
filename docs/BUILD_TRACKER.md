@@ -221,3 +221,17 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [ ] Run CI and resolve any type, lint, test or build failures.
 - [ ] Add authenticated buyer route, rate limits, CSRF/origin validation and tenant-isolation tests.
 - [ ] Stock reservation, supplier purchase orders, payment, dispatch and notifications remain separate approval-gated phases.
+
+
+## Phase 17 — secure staff HTTP authentication boundary
+- [x] Add server-side Prisma singleton for App Router handlers.
+- [x] Add exact configured-origin validation for state-changing staff auth requests.
+- [x] Add signed reverse-proxy client-IP verification with timestamp freshness and constant-time HMAC comparison; never trust arbitrary forwarding headers.
+- [x] Add password + TOTP login endpoint with bounded JSON input, generic authentication failures and server-only secret use.
+- [x] Set opaque staff session in Secure (HTTPS), HttpOnly, SameSite=Lax cookie scoped to /api/staff.
+- [x] Add logout endpoint that revokes the server-side session before clearing the cookie.
+- [x] Add session endpoint that resolves and revalidates staff identity server-side; client role claims are never trusted for authorization.
+- [x] Add unit tests for exact origin and signed proxy IP checks.
+- [ ] CI and route-level integration tests must pass before treating this phase as accepted.
+- [ ] Reverse-proxy signing must be configured and independently tested in the deployment environment before login can operate.
+- [ ] No staff account activation, owner bootstrap endpoint, production secrets, persistent migration or deployment in this phase.
