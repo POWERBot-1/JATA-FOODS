@@ -249,7 +249,8 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [x] Bind incoming webhook payloads to the configured Meta Phone Number ID.
 - [x] Persist verified webhook payloads and OutboxEvent atomically with duplicate-payload receipt protection.
 - [x] Keep the application default provider mock and live WhatsApp disabled.
-- [ ] CI: Prisma validation/generation, PostgreSQL migration/schema sync, TypeScript, lint, tests and build.
+- [ ] CI: Prisma validation/generation, PostgreSQL schema sync (`db push`), TypeScript, lint, tests and build.
+- [ ] Establish a complete migration baseline before any deployable migration; no partial migration was retained.
 - [ ] Route-level webhook tests and downstream inbox/order-event processing.
 - [ ] Meta Business/WABA verification, number ownership, phone-number registration and webhook subscription.
 - [ ] Opt-out handling, status reconciliation and independent security review.
