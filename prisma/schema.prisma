@@ -234,6 +234,7 @@ model Supplier {
   legalName              String
   tradingName            String?
   supplierType           String
+  productCategories      String[]                  @default([])
   phoneE164              String
   email                  String?
   county                 String
