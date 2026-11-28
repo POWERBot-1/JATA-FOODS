@@ -55,14 +55,14 @@ describe("normalizeWhatsAppWebhook", () => {
 
   it("bounds message text and rejects malformed root payloads", () => {
     const oversized = structuredClone(payload);
-    oversized.entry[0].changes[0].value.messages[0].text.body = "x".repeat(5000);
+    (oversized.entry[0].changes[0].value.messages[0] as { text: { body: string } }).text.body = "x".repeat(5000);
     expect(normalizeWhatsAppWebhook(oversized).inbound[0].text).toHaveLength(4096);
     expect(() => normalizeWhatsAppWebhook({ object: "wrong", entry: [] })).toThrow("INVALID_WHATSAPP_WEBHOOK_PAYLOAD");
   });
 
   it("does not infer opt-out from ordinary text containing the word stop", () => {
     const ordinary = structuredClone(payload);
-    ordinary.entry[0].changes[0].value.messages[0].text.body = "Please stop the delivery tomorrow";
+    (ordinary.entry[0].changes[0].value.messages[0] as { text: { body: string } }).text.body = "Please stop the delivery tomorrow";
     expect(normalizeWhatsAppWebhook(ordinary).inbound[0].requestsOptOut).toBe(false);
   });
 });
