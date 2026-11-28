@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { PrismaClient } from "@prisma/client";
+import { db } from "../db";
 import { convertAcceptedQuoteToOrder } from "./convert-buyer-quote-to-order";
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
-const db = new PrismaClient();
 
 describe.skipIf(!enabled)("PostgreSQL buyer quote-to-order conversion", () => {
   let categoryId = "";
