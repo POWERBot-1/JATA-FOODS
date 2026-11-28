@@ -48,7 +48,7 @@ The CI PostgreSQL service is already configured and `JATA_FOODS_INTEGRATION=1` i
 Tests must clean up only their own fixtures and must never point at a production database.
 
 ## Safe error handling
-Populate `WhatsAppInboundMessage.processError` with a short stable error code/category and bounded diagnostic identifier only. Do not store message text, phone numbers, access tokens, webhook payloads or raw provider errors in this field. Keep detailed errors in restricted server logs with redaction.
+Populate `WhatsAppInboundMessage.processError` with a short stable error code/category only. Do not store message text, phone numbers, access tokens, webhook payloads or raw provider errors. Outbox `lastError` must also use stable categories rather than raw exception messages; do not emit unredacted diagnostic details.
 
 ## Non-goals and release controls
 - No live WhatsApp send or Meta number migration.
@@ -78,6 +78,8 @@ Implemented on the Phase 22 branch:
 - `persistBuyerQuote` and `convertAcceptedQuoteToOrder` accept a transaction client and execute their database work directly on it rather than opening nested transactions. Their standalone PrismaClient callers retain bounded serializable transaction/retry behavior.
 - The outer inbound transaction retries bounded Prisma `P2034` serialization conflicts as a complete unit of work.
 - Processor unit-test setup now passes transaction-scoped Prisma delegates to the callback.
+- The outbox dispatcher records only the stable `INBOUND_PROCESSING_FAILED` code on an unprocessed inbound row when processing throws; tests assert message text and secrets are not persisted.
+- Outbox `lastError` now stores a small stable category (`UNSUPPORTED_OUTBOX_EVENT`, `WEBHOOK_INGEST_ERROR`, or `OUTBOX_PROCESSING_FAILED`) rather than raw exception messages.
 - Added `process-whatsapp-inbound-message.serialization.integration.test.ts`, which provisions isolated buyer/product/stock fixtures and asserts two distinct concurrent ADD commands are both reflected in the persisted basket. This test runs only when `JATA_FOODS_INTEGRATION=1` against the CI PostgreSQL service.
 
 Still not accepted for release:
