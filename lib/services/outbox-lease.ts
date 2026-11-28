@@ -22,7 +22,26 @@ export async function claimOutboxEvents(
   const leaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1000);
   const leaseToken = randomUUID();
 
-  return db.$transaction(async (tx) => tx.$queryRaw<ClaimedOutboxEvent[]>(Prisma.sql`
+  return db.$transaction(async (tx) => {
+    // A worker can disappear after its final claim. Once that lease expires,
+    // no future claim can increment attempts; explicitly dead-letter it here.
+    await tx.outboxEvent.updateMany({
+      where: {
+        processedAt: null,
+        deadLetteredAt: null,
+        attempts: { gte: maxAttempts },
+        leaseExpiresAt: { lte: now },
+      },
+      data: {
+        deadLetteredAt: now,
+        availableAt: now,
+        lastError: "Maximum attempts exhausted after lease expiry",
+        leaseToken: null,
+        leaseExpiresAt: null,
+      },
+    });
+
+    return tx.$queryRaw<ClaimedOutboxEvent[]>(Prisma.sql`
     WITH candidates AS (
       SELECT "id"
       FROM "OutboxEvent"
@@ -43,7 +62,8 @@ export async function claimOutboxEvents(
     WHERE event."id" = candidates."id"
     RETURNING event."id", event."aggregateType", event."aggregateId",
       event."eventType", event."payload", event."attempts", event."leaseToken"
-  `));
+  `);
+  });
 }
 
 export async function completeOutboxEvent(
