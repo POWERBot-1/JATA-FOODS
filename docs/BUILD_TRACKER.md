@@ -255,3 +255,18 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [ ] Meta Business/WABA verification, number ownership, phone-number registration and webhook subscription.
 - [ ] Opt-out handling, status reconciliation and independent security review.
 - [ ] Explicit owner approval before provider activation or any live send.
+
+
+## Phase 19 — WhatsApp inbox event normalization
+- [x] Add a pure normalizer for inbound text, interactive button replies and list replies from verified Meta webhook payloads.
+- [x] Normalize sent, delivered, read and failed message delivery-status events.
+- [x] Bound inbound text/profile lengths and reject malformed event identifiers/timestamps safely.
+- [x] Detect exact opt-out commands without matching ordinary sentences that merely contain words such as “stop”.
+- [x] Add unit tests for event normalization, malformed payloads, bounds and opt-out intent.
+- [ ] Persist normalized inbox messages with provider-message idempotency and strict buyer identity resolution.
+- [ ] Apply opt-out before queuing any subsequent outbound notification.
+- [ ] Add leased outbox worker, bounded retries and dead-letter handling.
+- [ ] Add authenticated buyer ordering conversation and explicit quote-acceptance interaction.
+- [ ] Add human handoff and idempotent message delivery-status reconciliation.
+- [ ] Full CI and independent security review before any customer-facing activation.
+- [ ] No live WhatsApp send, Meta number migration, production migration or deployment.
