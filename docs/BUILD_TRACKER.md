@@ -240,6 +240,8 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 ## Phase 18 — official Meta WhatsApp Business Platform Cloud API
 - [x] Normalize the user-supplied JATA FOODS number 0724317010 to E.164 +254724317010.
 - [x] Add server-only Meta Cloud API template transport with runtime-configured Graph API version, Phone Number ID and access token.
+- [x] Require both provider selection and explicit live-send flag before any outbound Meta API call.
+- [x] Add bounded serializable transaction retries for transient order-conversion conflicts found during CI.
 - [x] Require exact active buyer WhatsApp consent before a template send.
 - [x] Add Meta GET webhook verification-token challenge.
 - [x] Verify POST webhook raw bytes with Meta App Secret and X-Hub-Signature-256 HMAC-SHA256.
