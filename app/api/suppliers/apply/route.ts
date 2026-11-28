@@ -105,6 +105,7 @@ export async function POST(request: NextRequest) {
       legalName: readString(data, "legalName") ?? "",
       tradingName: readString(data, "tradingName"),
       supplierType: readString(data, "supplierType") ?? "",
+      productCategories: (readString(data, "productCategories") ?? "").split(",").map((value) => value.trim()).filter(Boolean),
       phoneE164: readString(data, "phoneE164") ?? "",
       email: readString(data, "email"),
       county: readString(data, "county") ?? "",
