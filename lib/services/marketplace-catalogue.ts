@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 
 export interface MarketplaceCatalogueInput {
   buyerId?: string | null;
@@ -49,7 +49,7 @@ export interface MarketplaceCatalogueResult {
  * deliberately excluded from the response.
  */
 export async function listMarketplaceProducts(
-  db: PrismaClient,
+  db: PrismaClient | Prisma.TransactionClient,
   input: MarketplaceCatalogueInput = {},
 ): Promise<MarketplaceCatalogueResult> {
   const now = input.now ?? new Date();
