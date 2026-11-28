@@ -1,12 +1,11 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { PrismaClient } from "@prisma/client";
+import { db } from "../db";
 import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
 import { ingestVerifiedWhatsAppWebhook } from "./whatsapp-webhook-ingest";
 import { publishBuyerQuote } from "./publish-buyer-quote";
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
-const db = new PrismaClient();
 
 describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
   const stamp = Date.now();
