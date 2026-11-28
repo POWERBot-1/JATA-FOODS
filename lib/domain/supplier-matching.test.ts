@@ -13,6 +13,18 @@ const base: SupplierOffer = {
   approved: true,
   foodSafetyVerified: true,
   coldChainCapable: true,
+  foodSafetyValidUntil: new Date("2027-12-01T00:00:00.000Z"),
+  priceValidUntil: new Date("2027-12-01T00:00:00.000Z"),
+  supplierCounty: "Kajiado",
+  supplierLocality: "Kitengela",
+};
+
+const request = {
+  requiresColdChain: true,
+  maximumLeadTimeHours: 24,
+  requestedCounty: "Kajiado",
+  requestedLocality: "Kitengela",
+  now: new Date("2026-11-28T12:00:00.000Z"),
 };
 
 describe("supplier matching", () => {
@@ -20,7 +32,7 @@ describe("supplier matching", () => {
     const result = rankSupplierOffers([
       base,
       { ...base, supplierId: "s2", supplierName: "Cheaper but lower quality", unitCostMinor: 20000, qualityScore: 60, onTimeRate: 0.7, leadTimeHours: 16 },
-    ], { requiresColdChain: true, maximumLeadTimeHours: 24 });
+    ], request);
     expect(result).toHaveLength(2);
     expect(result[0].supplierId).toBe("s1");
   });
@@ -42,4 +54,21 @@ describe("supplier matching", () => {
     ], { requiresColdChain: true, maximumLeadTimeHours: 24 });
     expect(result).toHaveLength(1);
   });
+  it("excludes expired prices and expired food-safety evidence", () => {
+    const result = rankSupplierOffers([
+      base,
+      { ...base, supplierId: "expired-price", priceValidUntil: new Date(request.now.getTime() - 1) },
+      { ...base, supplierId: "expired-safety", foodSafetyValidUntil: new Date(request.now.getTime() - 1) },
+    ], request);
+    expect(result.map((offer) => offer.supplierId)).toEqual(["s1"]);
+  });
+
+  it("prefers offers in the requested locality when commercial factors are equal", () => {
+    const result = rankSupplierOffers([
+      { ...base, supplierId: "remote", supplierCounty: "Nairobi", supplierLocality: "Westlands" },
+      { ...base, supplierId: "local", supplierCounty: "Kajiado", supplierLocality: "Kitengela" },
+    ], request);
+    expect(result.map((offer) => offer.supplierId)).toEqual(["local", "remote"]);
+  });
+
 });
