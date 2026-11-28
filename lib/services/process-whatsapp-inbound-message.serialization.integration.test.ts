@@ -257,8 +257,12 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
 
 
   it("completes catalogue-to-approved-quote-to-explicit-order lifecycle without fulfilment side effects", async () => {
-    const lifecycleIds = ["catalogue", "cart", "quote", "accept"].map((part) => `wamid.lifecycle-${part}-${stamp}`);
-    const commands = ["CATALOG tomatoes", "CART", "QUOTE"];
+    const lifecycleIds = ["catalogue", "add", "cart", "quote", "accept"].map((part) => `wamid.lifecycle-${part}-${stamp}`);
+    await db.whatsAppConversation.update({
+      where: { senderE164: sender },
+      data: { basket: [], state: "AUTOMATED", handoffReason: null, lastAppliedInboundMessageId: null },
+    });
+    const commands = ["CATALOG tomatoes", `ADD WASER-${stamp} 3`, "CART", "QUOTE"];
     await db.whatsAppInboundMessage.createMany({
       data: commands.map((text, index) => ({
         providerMessageId: lifecycleIds[index],
@@ -273,11 +277,14 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
     expect(catalogue).toMatchObject({ outcome: "processed" });
     expect((catalogue as { response?: string }).response).toContain(`WASER-${stamp}`);
 
-    const cart = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[1] });
+    const add = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[1] });
+    expect(add).toMatchObject({ outcome: "processed" });
+
+    const cart = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[2] });
     expect(cart).toMatchObject({ outcome: "processed" });
     expect((cart as { response?: string }).response).toContain("3");
 
-    const quoteResult = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[2] });
+    const quoteResult = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[4] });
     expect(quoteResult).toMatchObject({ outcome: "processed" });
     const quoteNumber = (quoteResult as { response?: string }).response?.match(/Quote ([A-Z0-9-]+) has been created/)?.[1];
     expect(quoteNumber).toBeTruthy();
@@ -319,7 +326,7 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
 
     await db.whatsAppInboundMessage.create({
       data: {
-        providerMessageId: lifecycleIds[3],
+        providerMessageId: lifecycleIds[4],
         fromE164: sender,
         kind: "text",
         text: `ACCEPT ${quoteNumber} 1`,
