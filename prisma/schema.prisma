@@ -247,6 +247,8 @@ model Supplier {
   reviewNotes            String?
   verificationNotes      String?
   foodSafetyVerified     Boolean                   @default(false)
+  qualityScore           Int                       @default(50)
+  onTimeRate             Decimal                   @default(0.5) @db.Decimal(4, 3)
   foodSafetyEvidenceRef  String?
   foodSafetyVerifiedAt   DateTime?
   foodSafetyValidUntil   DateTime?
