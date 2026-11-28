@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import {
   JATA_FOODS_WHATSAPP_NUMBER,
   isExpectedWhatsAppWebhookPhone,
