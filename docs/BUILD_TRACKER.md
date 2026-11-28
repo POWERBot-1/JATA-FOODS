@@ -246,7 +246,7 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [x] Add Meta GET webhook verification-token challenge.
 - [x] Verify POST webhook raw bytes with Meta App Secret and X-Hub-Signature-256 HMAC-SHA256.
 - [x] Stream and bound webhook bodies to 1 MiB.
-- [x] Bind incoming webhook payloads to the configured Meta Phone Number ID.
+- [x] Bind incoming webhook payloads to both the configured Meta Phone Number ID and JATA FOODS display number.
 - [x] Persist verified webhook payloads and OutboxEvent atomically with duplicate-payload receipt protection.
 - [x] Keep the application default provider mock and live WhatsApp disabled.
 - [ ] CI: Prisma validation/generation, PostgreSQL schema sync (`db push`), TypeScript, lint, tests and build.
