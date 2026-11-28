@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient } from "../db";
-const db = createDbClient();
 import {
   IdempotencyConflictError,
   persistBuyerQuote,
+
+const db = createDbClient();
 } from "./persist-buyer-quote";
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
