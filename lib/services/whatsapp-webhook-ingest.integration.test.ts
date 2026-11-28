@@ -16,8 +16,20 @@ const rawBody = Buffer.from(JSON.stringify({
       value: {
         messaging_product: "whatsapp",
         metadata: { phone_number_id: phoneNumberId, display_phone_number: "254724317010" },
-        messages: [],
-        statuses: [],
+        contacts: [{ wa_id: "254700000001", profile: { name: "Inbox Integration Buyer" } }],
+        messages: [{
+          id: "wamid.integration-inbox-1",
+          from: "254700000001",
+          timestamp: "1795881600",
+          type: "text",
+          text: { body: "Please show me fresh tomatoes" },
+        }],
+        statuses: [{
+          id: "wamid.integration-out-1",
+          recipient_id: "254700000001",
+          timestamp: "1795881601",
+          status: "delivered",
+        }],
         test_nonce: Date.now(),
       },
     }],
@@ -28,6 +40,8 @@ const payloadHash = createHash("sha256").update(rawBody).digest("hex");
 
 describe.skipIf(!enabled)("PostgreSQL Meta WhatsApp webhook ingestion", () => {
   afterAll(async () => {
+    await db.whatsAppInboundMessage.deleteMany({ where: { providerMessageId: "wamid.integration-inbox-1" } });
+    await db.whatsAppDeliveryStatusEvent.deleteMany({ where: { providerMessageId: "wamid.integration-out-1" } });
     await db.outboxEvent.deleteMany({ where: { aggregateType: "WHATSAPP_WEBHOOK", aggregateId: payloadHash } });
     await db.whatsAppWebhookReceipt.deleteMany({ where: { payloadHash } });
     await db.$disconnect();
@@ -64,6 +78,12 @@ describe.skipIf(!enabled)("PostgreSQL Meta WhatsApp webhook ingestion", () => {
     expect(await db.whatsAppWebhookReceipt.count({ where: { payloadHash } })).toBe(1);
     expect(await db.outboxEvent.count({
       where: { aggregateType: "WHATSAPP_WEBHOOK", aggregateId: payloadHash },
+    })).toBe(1);
+    expect(await db.whatsAppInboundMessage.count({
+      where: { providerMessageId: "wamid.integration-inbox-1" },
+    })).toBe(1);
+    expect(await db.whatsAppDeliveryStatusEvent.count({
+      where: { providerMessageId: "wamid.integration-out-1", state: "delivered" },
     })).toBe(1);
   });
 });
