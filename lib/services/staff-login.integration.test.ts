@@ -1,10 +1,11 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDbClient } from "../db";
-const db = createDbClient();
 import { encryptMfaSecret, generateMfaSecret, hashPassword, totpCodeAt } from "./auth-crypto";
 import { clearAuthAttemptBucket } from "./auth-protection";
 import { resolveStaffSession } from "./staff-sessions";
 import { authenticateStaffWithPasswordAndTotp } from "./staff-login";
+
+const db = createDbClient();
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
 const pepper = "phase-13-integration-rate-limit-pepper-minimum-32-bytes";
