@@ -553,3 +553,12 @@ model OwnerBootstrapState {
   completedAt DateTime @default(now())
   owner       StaffUser @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
 }
+
+
+model WhatsAppWebhookReceipt {
+  id          String   @id @default(cuid())
+  payloadHash String   @unique
+  payload     Json
+  receivedAt  DateTime @default(now())
+  @@index([receivedAt])
+}
