@@ -89,3 +89,10 @@ Still not accepted for release:
 - Security review and owner approval.
 
 The transaction-boundary code change is not a release approval. Keep PR #25 draft/unmerged until the full acceptance gates above pass.
+
+
+## Dependency security remediation
+- The CI install on the previous head reported Next.js 15.5.6 and React 19.1.1, plus 10 npm audit findings (including 3 critical and 6 high).
+- Next.js and eslint-config-next were advanced to 15.5.29; React and react-dom were advanced to 19.1.2. This addresses the known React Server Components patch gap while staying on the supported Next.js 15 maintenance line.
+- The exact-head CI and a fresh dependency audit must pass before release. Do not use `npm audit fix --force`; remaining transitive findings require individual impact and compatibility review.
+- Next.js 15 remains in Maintenance LTS through 31 January 2027 per the official support policy.
