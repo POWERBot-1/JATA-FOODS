@@ -195,3 +195,14 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [ ] Implement and test authenticated marketplace read APIs and buyer-scoped basket/checkout.
 - [ ] Complete HTTP auth boundary and independent security review before exposing internal operations routes.
 - [ ] No production activation, persistent migration, supplier commitment, live payment, WhatsApp send, payout or deployment without explicit owner approval.
+
+
+## Phase 15 — marketplace catalogue read service
+- [x] Query only ACTIVE products with a currently valid standard or buyer-specific published price.
+- [x] Require at least one eligible source: available JATA stock or an available offer from an APPROVED supplier.
+- [x] Apply search, category, bounded pagination and buyer-specific price precedence.
+- [x] Return a customer-safe card shape without supplier acquisition cost, private contacts or document fields.
+- [x] Add unit tests for buyer pricing, standard pricing, source eligibility projection, input bounds and pagination.
+- [ ] Run full CI and resolve any type, lint, test or production-build failures.
+- [ ] Add authenticated buyer identity and route-level tenant isolation before exposing this service through HTTP.
+- [ ] Basket, checkout, order creation and payment remain separate subsequent phases.
