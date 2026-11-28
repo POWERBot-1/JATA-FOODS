@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 
+function safeOutboxErrorCode(error: unknown): string {
+  if (error instanceof Error && error.name === "UnsupportedOutboxEventError") return "UNSUPPORTED_OUTBOX_EVENT";
+  if (error instanceof Error && error.name === "WhatsAppWebhookIngestError") return "WEBHOOK_INGEST_ERROR";
+  return "OUTBOX_PROCESSING_FAILED";
+}
+
 export interface ClaimedOutboxEvent {
   id: string;
   aggregateType: string;
@@ -125,7 +131,7 @@ export async function failOutboxEvent(
       leaseExpiresAt: { gt: now },
     },
     data: {
-      lastError: (input.error instanceof Error ? input.error.message : String(input.error)).slice(0, 2000),
+      lastError: safeOutboxErrorCode(input.error),
       availableAt: deadLetter ? now : new Date(now.getTime() + delaySeconds * 1000),
       deadLetteredAt: deadLetter ? now : null,
       leaseToken: null,
