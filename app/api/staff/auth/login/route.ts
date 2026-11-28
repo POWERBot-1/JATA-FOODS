@@ -7,7 +7,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 const MAX_BODY_BYTES = 16 * 1024;
 
-function json(body: unknown, status: number) {
+async function readBodyLimited(request: NextRequest, maximumBytes: number): Promise<string | null> {\n  const reader = request.body?.getReader();\n  if (!reader) return null;\n  const chunks: Uint8Array[] = [];\n  let total = 0;\n  try {\n    while (true) {\n      const { done, value } = await reader.read();\n      if (done) break;\n      total += value.byteLength;\n      if (total > maximumBytes) {\n        await reader.cancel();\n        return null;\n      }\n      chunks.push(value);\n    }\n  } finally {\n    reader.releaseLock();\n  }\n  const combined = new Uint8Array(total);\n  let offset = 0;\n  for (const chunk of chunks) { combined.set(chunk, offset); offset += chunk.byteLength; }\n  return new TextDecoder().decode(combined);\n}\n\nfunction json(body: unknown, status: number) {
   return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
 }
 
