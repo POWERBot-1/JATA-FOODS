@@ -30,6 +30,18 @@ describe("Meta WhatsApp Cloud API security helpers", () => {
     expect(verifyWhatsAppWebhookSignature(body, null, secret)).toBe(false);
   });
 
+  it("keeps live sends disabled unless both provider and explicit enable flag are set", async () => {
+    process.env.WHATSAPP_PROVIDER = "meta_cloud_api";
+    process.env.ENABLE_LIVE_WHATSAPP = "false";
+    await expect(import("./cloud-api").then(({ sendWhatsAppTemplate }) =>
+      sendWhatsAppTemplate({
+        to: "+254700000000",
+        templateName: "order_update",
+        languageCode: "en",
+      }),
+    )).rejects.toThrow("Live WhatsApp sending is disabled");
+  });
+
   it("requires a long, exact webhook verification token", () => {
     const token = "webhook-verification-token-that-is-long-enough";
     expect(verifyWhatsAppWebhookToken(token, token)).toBe(true);
