@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { PrismaClient } from "@prisma/client";
+import { db } from "../db";
 import { recordFailedAuthAttempt, clearAuthAttemptBucket, consumeTotpCounter } from "./auth-protection";
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
-const db = new PrismaClient();
 const pepper = "integration-only-pepper-with-at-least-32-bytes";
 const fixedNow = new Date("2026-11-28T12:00:00.000Z");
 
