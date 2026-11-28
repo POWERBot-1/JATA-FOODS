@@ -1,5 +1,5 @@
-import { PrismaClient } from "@prisma/client";
-import { normalizeWhatsAppE164, sendWhatsAppTemplate, type SendWhatsAppTemplateInput } from "@/lib/integrations/whatsapp/cloud-api";
+import type { PrismaClient } from "@prisma/client";
+import { normalizeWhatsAppE164, sendWhatsAppTemplate, type SendWhatsAppTemplateInput } from "../integrations/whatsapp/cloud-api";
 
 export async function sendConsentedWhatsAppTemplate(
   db: PrismaClient,
