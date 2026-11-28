@@ -13,13 +13,14 @@ function setup(overrides: Record<string, unknown> = {}) {
     processedAt: null,
     providerTimestamp: new Date("2026-11-28T10:00:00.000Z"),
   };
+  const transactionQueryRaw = vi.fn().mockResolvedValue([]);
   const db = {
     whatsAppInboundMessage: {
       findUnique: vi.fn().mockResolvedValue(message),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     $transaction: vi.fn(async (callback: (tx: unknown) => unknown) => callback({
-      $queryRaw: vi.fn().mockResolvedValue([]),
+      $queryRaw: transactionQueryRaw,
     })),
     buyerContact: { findMany: vi.fn().mockResolvedValue([]) },
     messagingConsent: { findMany: vi.fn().mockResolvedValue([]) },
@@ -29,20 +30,19 @@ function setup(overrides: Record<string, unknown> = {}) {
     },
     ...overrides,
   } as unknown as PrismaClient;
-  return { db, message };
+  return { db, message, transactionQueryRaw };
 }
 
 describe("WhatsApp buyer conversation identity and safety gates", () => {
   it("holds a PostgreSQL transaction-scoped advisory lock for the sender while processing", async () => {
-    const { db } = setup();
+    const { db, transactionQueryRaw } = setup();
     await processWhatsAppInboundMessage(db, { providerMessageId: "wamid.test-1" });
     expect(db.$transaction).toHaveBeenCalledTimes(1);
-    const transactionCallback = (db.$transaction as ReturnType<typeof vi.fn>).mock.calls[0][0];
-    const queryRaw = vi.fn().mockResolvedValue([]);
-    await transactionCallback({ $queryRaw: queryRaw });
-    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(transactionQueryRaw).toHaveBeenCalledTimes(1);
+    expect(transactionQueryRaw).toHaveBeenCalledWith(expect.objectContaining({
+      values: expect.arrayContaining(["+254700000001"]),
+    }));
   });
-
 
   it("does not guess an unmatched sender identity and routes to human handoff", async () => {
     const { db } = setup();
