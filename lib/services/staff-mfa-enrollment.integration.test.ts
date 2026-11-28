@@ -7,6 +7,8 @@ import {
   startStaffMfaEnrollment,
 } from "./staff-mfa-enrollment";
 
+const db = createDbClient();
+
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
 const keyHex = "a".repeat(64);
 const keyVersion = "integration-v1";
