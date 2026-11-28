@@ -534,8 +534,10 @@ model StockMovement {
 
 model Delivery {
   id               String         @id @default(cuid())
-  orderId          String
+  orderId          String         @unique
   status           DeliveryStatus @default(PENDING)
+  estimatedWeightKg Decimal?      @db.Decimal(10, 3)
+  requiresColdChain Boolean       @default(false)
   carrierName      String?
   driverReference  String?
   trackingReference String?       @unique
@@ -650,6 +652,8 @@ model DeliveryAssignment {
   deliveryId  String
   driverId    String
   status      DeliveryAssignmentStatus @default(OFFERED)
+  responseTokenHash String? @unique
+  responseTokenExpiresAt DateTime?
   offeredAt   DateTime                @default(now())
   expiresAt   DateTime
   acceptedAt  DateTime?
