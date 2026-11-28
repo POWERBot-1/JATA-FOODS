@@ -85,7 +85,7 @@ Implemented on the Phase 22 branch:
 Still not accepted for release:
 - Exact-head CI run #507 passed on commit `08c08bb3177a3c623db9f8db725d5c7e3147373a`: PostgreSQL schema push, TypeScript, lint, full unit/integration suite, build, and zero-high/critical npm audit gate.
 - Concurrent ADD, STOP-vs-ADD, concurrent duplicate quote acceptance, and the complete CATALOG → ADD → CART → QUOTE → staff publication → concurrent ACCEPT lifecycle tests passed in that run.
-- Worker lease/retry/dead-letter PostgreSQL integration tests cover concurrent claims, expired final leases, reclaimed leases rejecting stale completion/failure tokens, and completion by the current lease owner. An explicit audited dead-letter replay operation is implemented on the current branch; exact-head CI run #521 passed on commit `d1b0c6dcde87fc3a1f84bfd99c01e454583859d2` before the final session-revalidation test was added.
+- Worker lease/retry/dead-letter PostgreSQL integration tests cover concurrent claims, expired final leases, reclaimed leases rejecting stale completion/failure tokens, and completion by the current lease owner. An explicit audited dead-letter replay operation is implemented and covered by PostgreSQL integration tests; exact-head CI run #533 passed on commit `cf58e3ac510689e104c3bae09f14d54b643a101d` after active-session revalidation and revoked-session coverage were added.
 - Quote-to-order service concurrency test asserts one order, one idempotency record, and `PENDING_APPROVAL`; WhatsApp command lifecycle asserts no payment, supplier PO, delivery or stock movement.
 - Security review and owner approval.
 
@@ -124,4 +124,4 @@ The transaction-boundary code change is not a release approval. Keep PR #25 draf
 
 ## Latest validation
 - CI run #521 passed on commit `d1b0c6dcde87fc3a1f84bfd99c01e454583859d2`: dependency audit, Prisma 7 validation/generation, PostgreSQL schema push, TypeScript, lint, full tests and production build.
-- The replay service was further hardened to revalidate the exact active staff session inside the serializable transaction. A revoked-session integration test was added after #521; the latest exact-head CI is pending.
+- The replay service revalidates the exact active staff session inside the serializable transaction. A revoked-session integration test is included and passed in CI #533.
