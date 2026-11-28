@@ -32,7 +32,7 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
     });
     contactId = contact.id;
 
-    const site = await db.deliverySite.create({
+    await db.deliverySite.create({
       data: { buyerId, label: "Lifecycle kitchen", county: "Machakos", locality: "Mlolongo", addressText: "Integration test delivery site" },
       select: { id: true },
     });
