@@ -6,9 +6,15 @@ import {
   scrypt as scryptCallback,
   timingSafeEqual,
 } from "node:crypto";
-import { promisify } from "node:util";
 
-const scrypt = promisify(scryptCallback);
+function deriveKey(password: string, salt: Buffer, keyLength: number, options: { N: number; r: number; p: number; maxmem: number }): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    scryptCallback(password, salt, keyLength, options, (error, derivedKey) => {
+      if (error) reject(error);
+      else resolve(derivedKey);
+    });
+  });
+}
 const PASSWORD_N = 1 << 15;
 const PASSWORD_R = 8;
 const PASSWORD_P = 1;
@@ -102,7 +108,7 @@ export async function hashPassword(password: string): Promise<string> {
     throw new Error("Password must be 12–1024 UTF-8 bytes");
   }
   const salt = randomBytes(16);
-  const derived = await scrypt(password, salt, PASSWORD_KEY_LENGTH, {
+  const derived = await deriveKey(password, salt, PASSWORD_KEY_LENGTH, {
     N: PASSWORD_N, r: PASSWORD_R, p: PASSWORD_P, maxmem: 64 * 1024 * 1024,
   }) as Buffer;
   return [
@@ -129,7 +135,7 @@ export async function verifyPassword(password: string, encodedHash: string): Pro
     return false;
   }
   if (salt.length !== 16 || expected.length !== PASSWORD_KEY_LENGTH) return false;
-  const actual = await scrypt(password, salt, expected.length, {
+  const actual = await deriveKey(password, salt, expected.length, {
     N: n, r, p, maxmem: 64 * 1024 * 1024,
   }) as Buffer;
   return timingSafeEqual(actual, expected);
