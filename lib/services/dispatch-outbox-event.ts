@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "@/generated/prisma/client";
 import type { ClaimedOutboxEvent } from "./outbox-lease";
 import { normalizeWhatsAppWebhook } from "../integrations/whatsapp/normalize-webhook";
 import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
