@@ -34,7 +34,7 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [ ] Implement authentication, MFA and authorization before exposing internal operations.
 
 ## Product build sequence
-- [ ] 3. Catalogue, buyer profiles, consent, basket, quotes and persisted order workflows.
+- [x] Pure quote drafting with buyer-specific pricing, minimum quantities, price validity, KES totals and quote expiry (persistence and API wiring pending).\n- [ ] Persisted catalogue, buyer profiles, consent, basket and order workflows.
 - [ ] 4. WhatsApp menu, order parsing, confirmation and status (mock transport).
 - [ ] 5. Supplier acquisition, verification, catalogue/stock updates and RFQ.
 - [ ] 6. Supply-link matching, procurement drafts, inventory, hubs and batch/expiry.
