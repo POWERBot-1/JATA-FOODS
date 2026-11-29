@@ -1,8 +1,10 @@
+import { isIsolatedDeliveryTest } from "./delivery-test-containment";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
 
 /** Shared atomic expiry transition. Call only inside a serializable transaction. */
 export async function expireDeliveryAssignment(tx: Prisma.TransactionClient, assignmentId: string, now: Date): Promise<boolean> {
+  if (!isIsolatedDeliveryTest()) throw new Error("Delivery expiry is unavailable");
   const assignment = await tx.deliveryAssignment.findUnique({ where: { id: assignmentId }, select: {
     id: true, status: true, expiresAt: true, responseTokenExpiresAt: true, deliveryId: true, driverId: true,
     delivery: { select: { status: true, driverReference: true } },
@@ -31,6 +33,7 @@ export async function expireDeliveryAssignment(tx: Prisma.TransactionClient, ass
 
 /** Bounded, retryable batch for a separately scheduled worker; no outbound dispatch. */
 export async function sweepExpiredDeliveryAssignments(db: PrismaClient, input: { limit: number; now?: Date }) {
+  if (!isIsolatedDeliveryTest()) throw new Error("Delivery expiry is unavailable");
   const now = input.now ?? new Date();
   if (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 50 || !Number.isFinite(now.getTime())) throw new RangeError("Invalid expiry sweep parameters");
   const candidates = await db.deliveryAssignment.findMany({ where: { status: "OFFERED", OR: [

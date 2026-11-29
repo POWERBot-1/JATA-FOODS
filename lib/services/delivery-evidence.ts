@@ -1,3 +1,4 @@
+import { isIsolatedDeliveryTest } from "./delivery-test-containment";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 import { isRecentMfaVerification } from "./staff-sessions";
@@ -17,7 +18,7 @@ const safeId = (value: unknown): value is string => typeof value === "string" &&
 
 function checkBoundary(input: Context, store: DeliveryEvidenceStore): Date {
   const now = input.now ?? new Date();
-  if (process.env.NODE_ENV === "production" || process.env.ENABLE_DELIVERY_EVIDENCE_SANDBOX !== "true" || process.env.DELIVERY_PROVIDER !== "mock" ||
+  if (!isIsolatedDeliveryTest() || process.env.ENABLE_DELIVERY_EVIDENCE_SANDBOX !== "true" || process.env.DELIVERY_PROVIDER !== "mock" ||
       !["development", "test", "staging"].includes(process.env.JATA_FOODS_ENV ?? "") ||
       !((store instanceof MockDeliveryEvidenceStore && Object.getPrototypeOf(store) === MockDeliveryEvidenceStore.prototype) ||
         (process.env.NODE_ENV === "test" && store instanceof LocalTestDeliveryEvidenceStore && Object.getPrototypeOf(store) === LocalTestDeliveryEvidenceStore.prototype)) ||

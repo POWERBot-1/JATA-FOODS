@@ -1,8 +1,10 @@
+import { enableDeliveryTestEnvironment } from "./delivery-test-environment.test-support";
 import { expect, it, vi } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { provisionDeliveryGrant, DeliveryGrantRejectedError } from "./provision-delivery-grant";
 
 it("retries only a definitely aborted transaction and rechecks grant authorization", async () => {
+  enableDeliveryTestEnvironment({ mocked: true });
   const now = new Date("2026-11-28T12:00:00Z");
   const conflict = new Error("synthetic", { cause: { kind: "TransactionWriteConflict", originalCode: "40001" } });
   conflict.name = "DriverAdapterError";

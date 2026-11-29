@@ -1,3 +1,4 @@
+import { isIsolatedDeliveryTest } from "@/lib/services/delivery-test-containment";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getVerifiedStaffPrincipal, hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
@@ -32,6 +33,7 @@ async function readLimited(request: NextRequest): Promise<string | null> {
 }
 
 export async function POST(request: NextRequest, context: { params: Promise<{ deliveryId: string }> }) {
+  if (!isIsolatedDeliveryTest()) return NextResponse.json({ error: "Not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
   if (!hasTrustedRequestOrigin(request)) return json({ updated: false }, 403);
   const verified = await getVerifiedStaffPrincipal(request);
   if (!verified) return json({ updated: false }, 401);

@@ -1,3 +1,4 @@
+import { enableDeliveryTestEnvironment } from "./delivery-test-environment.test-support";
 import { describe, expect, it, vi } from "vitest";
 import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 import { transitionDelivery } from "./transition-delivery";
@@ -7,6 +8,7 @@ const input = { deliveryId: "delivery", tenantId: "tenant", assignmentId: "assig
 
 describe("delivery transition retry bounds", () => {
   it("stops after three definitely aborted serialization conflicts", async () => {
+  enableDeliveryTestEnvironment({ mocked: true });
     const conflict = new Prisma.PrismaClientKnownRequestError("synthetic", { code: "P2034", clientVersion: "test" });
     const transaction = vi.fn().mockRejectedValue(conflict);
     await expect(transitionDelivery({ $transaction: transaction } as unknown as PrismaClient, input)).rejects.toBe(conflict);

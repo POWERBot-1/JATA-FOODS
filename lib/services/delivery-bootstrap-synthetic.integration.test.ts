@@ -1,3 +1,4 @@
+import { enableDeliveryTestEnvironment } from "./delivery-test-environment.test-support";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient, db as applicationDb } from "../db";
@@ -46,7 +47,7 @@ async function complete(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe.skipIf(!enabled)("synthetic two-party buyer bootstrap on disposable PostgreSQL", () => {
-  beforeAll(() => Object.assign(process.env, { NODE_ENV: "test", JATA_FOODS_ENV: "test", DELIVERY_PROVIDER: "mock", ENABLE_DELIVERY_BOOTSTRAP_SYNTHETIC: "true", DELIVERY_BOOTSTRAP_SYNTHETIC_KEY: key }));
+  beforeAll(() => { enableDeliveryTestEnvironment(); Object.assign(process.env, { NODE_ENV: "test", JATA_FOODS_ENV: "test", DELIVERY_PROVIDER: "mock", ENABLE_DELIVERY_BOOTSTRAP_SYNTHETIC: "true", DELIVERY_BOOTSTRAP_SYNTHETIC_KEY: key }); });
   afterAll(async () => {
     const requests = await db.deliveryBootstrapRequest.findMany({ where: { buyerId: { in: buyerIds } }, select: { id: true } });
     const tenants = await db.deliveryEvidenceTenant.findMany({ where: { buyerId: { in: buyerIds } }, select: { id: true } });

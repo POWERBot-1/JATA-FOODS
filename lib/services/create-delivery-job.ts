@@ -1,3 +1,4 @@
+import { isIsolatedDeliveryTest } from "./delivery-test-containment";
 import { randomBytes } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
@@ -28,6 +29,7 @@ export async function createDeliveryJob(
   requiresColdChain: boolean;
   replayed: boolean;
 }> {
+  if (!isIsolatedDeliveryTest()) throw new DeliveryJobRejectedError();
   const now = input.now ?? new Date();
   if (!isDeliveryTenantId(input.tenantId) || !input.orderId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
       !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now)) {

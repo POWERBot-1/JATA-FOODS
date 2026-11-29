@@ -1,3 +1,4 @@
+import { isIsolatedDeliveryTest } from "./delivery-test-containment";
 import { createHash } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
@@ -22,6 +23,7 @@ export async function confirmDeliveryAvailability(db: PrismaClient, input: {
   idempotencyKey: string;
   now?: Date;
 }): Promise<{ driverId: string; status: "AVAILABLE"; confirmedAt: string; replayed: boolean }> {
+  if (!isIsolatedDeliveryTest()) throw new DeliveryAvailabilityRejectedError();
   const now = input.now ?? new Date();
   if (!isDeliveryTenantId(input.tenantId) || !input.driverId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
       input.driverConfirmed !== true || !/^[A-Za-z0-9_-]{16,128}$/.test(input.idempotencyKey) ||

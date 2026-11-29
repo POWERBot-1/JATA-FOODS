@@ -1,3 +1,4 @@
+import { isIsolatedDeliveryTest } from "@/lib/services/delivery-test-containment";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getVerifiedStaffPrincipal, hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
@@ -9,6 +10,7 @@ export const dynamic = "force-dynamic";
 const reply = (status: number, body: unknown) => NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
 export async function POST(request: NextRequest) {
+  if (!isIsolatedDeliveryTest()) return NextResponse.json({ error: "Not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
   if (!hasTrustedRequestOrigin(request)) return reply(403, { changed: false });
   const principal = await getVerifiedStaffPrincipal(request);
   if (!principal) return reply(401, { changed: false });

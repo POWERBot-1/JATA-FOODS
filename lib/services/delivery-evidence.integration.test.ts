@@ -1,3 +1,4 @@
+import { enableDeliveryTestEnvironment } from "./delivery-test-environment.test-support";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -50,6 +51,7 @@ const submit = (f: Fixture, content: string) => submitDeliveryEvidence(db, store
 
 describe.skipIf(!enabled)("sandbox evidence scoped PostgreSQL workflow", () => {
   beforeAll(async () => {
+    enableDeliveryTestEnvironment();
     Object.assign(process.env, { ENABLE_DELIVERY_EVIDENCE_SANDBOX: "true", DELIVERY_PROVIDER: "mock", JATA_FOODS_ENV: "test" });
     a = await fixture(); b = await fixture();
   });

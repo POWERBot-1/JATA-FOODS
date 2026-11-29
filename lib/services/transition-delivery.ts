@@ -1,3 +1,4 @@
+import { isIsolatedDeliveryTest } from "./delivery-test-containment";
 import { createHash } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
@@ -30,6 +31,7 @@ export async function transitionDelivery(db: PrismaClient, input: Action & {
   mfaVerifiedAt: Date;
   now?: Date;
 }): Promise<{ assignmentId: string; deliveryId: string; status: string; replayed: boolean }> {
+  if (!isIsolatedDeliveryTest()) throw new DeliveryTransitionRejectedError();
   const now = input.now ?? new Date();
   if (!isDeliveryTenantId(input.tenantId) || !input.assignmentId.trim() || !input.deliveryId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
       !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now) ||

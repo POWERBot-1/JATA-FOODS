@@ -1,3 +1,4 @@
+import { isIsolatedDeliveryTest } from "./delivery-test-containment";
 import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 import { isTransactionConflict } from "./transaction-conflict";
 import { isRecentMfaVerification } from "./staff-sessions";
@@ -17,6 +18,7 @@ const maxGrantMs = 90 * 86400000;
 
 /** Tenant delegation must have been provisioned separately; this API cannot grant delegation. */
 export async function provisionDeliveryGrant(db: PrismaClient, input: GrantInput) {
+  if (!isIsolatedDeliveryTest()) throw new DeliveryGrantRejectedError();
   const now = input.now ?? new Date();
   if (!isDeliveryTenantId(input.tenantId) || !id(input.actorStaffUserId) || !id(input.staffSessionId) || !id(input.subjectId) ||
       !(now instanceof Date) || !Number.isFinite(now.getTime()) || !(input.mfaVerifiedAt instanceof Date) || !isRecentMfaVerification(input.mfaVerifiedAt, now) ||

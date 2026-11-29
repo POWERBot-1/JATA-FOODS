@@ -1,3 +1,4 @@
+import { isIsolatedDeliveryTest } from "@/lib/services/delivery-test-containment";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getVerifiedStaffPrincipal } from "@/lib/services/staff-http-auth";
@@ -18,6 +19,7 @@ export async function GET(
   request: NextRequest,
   context: { params: Promise<{ deliveryId: string }> },
 ) {
+  if (!isIsolatedDeliveryTest()) return NextResponse.json({ error: "Not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
   const verified = await getVerifiedStaffPrincipal(request);
   if (!verified) return json({ drivers: [] }, 401);
   if (verified.principal.role !== "OWNER" && verified.principal.role !== "OPERATIONS") {

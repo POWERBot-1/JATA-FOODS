@@ -1,3 +1,4 @@
+import { isIsolatedDeliveryTest } from "./delivery-test-containment";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { hasDeliveryStaffScope, isDeliveryTenantId } from "./delivery-tenant-scope";
 import { isRecentMfaVerification } from "./staff-sessions";
@@ -25,6 +26,7 @@ export async function rankEligibleDeliveryDrivers(
   db: PrismaClient,
   input: { deliveryId: string; tenantId: string; actorStaffUserId: string; staffSessionId: string; mfaVerifiedAt: Date; now?: Date },
 ): Promise<RankedDeliveryDriver[]> {
+  if (!isIsolatedDeliveryTest()) throw new DeliveryMatchingRequestError("Delivery is unavailable");
   const now = input.now ?? new Date();
   if (!input.deliveryId.trim() || !isDeliveryTenantId(input.tenantId) || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
       !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now)) {

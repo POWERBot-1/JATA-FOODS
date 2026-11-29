@@ -1,5 +1,7 @@
 # Application authorization inventory and outstanding security gates
 
+**Delivery update:** the delivery rows below describe the pre-containment inventory. See [Delivery security containment](DELIVERY_SECURITY_CONTAINMENT.md) for the current guards, disabled expiry worker and restoration requirements.
+
 This is an engineering inventory, not an assertion of application-wide enforcement or production isolation. Scope: repository routes, service exports, jobs and fixtures inspected for this increment. No `use server` actions were found. Database access through `lib/db.ts` uses the `DATABASE_URL` role; its production role, ownership, grants, connection pooling and RLS are **unverified**. No production FORCE RLS policies or migrations are introduced. Test evidence below is coverage references, not a claim that every case has been run against every route or production database. Exact-head results are in CI and the PR report.
 
 ## Entry points

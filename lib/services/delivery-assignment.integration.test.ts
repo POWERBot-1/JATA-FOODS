@@ -1,3 +1,4 @@
+import { enableDeliveryTestEnvironment } from "./delivery-test-environment.test-support";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import { POST as grantRoute } from "../../app/api/staff/delivery-grants/route";
@@ -41,6 +42,7 @@ const savedProofEnv = { ...process.env };
 describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", () => {
   const actor = () => ({ tenantId, actorStaffUserId: staffId, staffSessionId: sessionId, mfaVerifiedAt: now, now });
   beforeAll(async () => {
+    enableDeliveryTestEnvironment();
     Object.assign(process.env, { ENABLE_DELIVERY_PROOF_SANDBOX: "true", DELIVERY_PROOF_SANDBOX_KEY: proofKey, DELIVERY_PROVIDER: "mock", JATA_FOODS_ENV: "test" });
     const staff = await db.staffUser.create({ data: {
       email: `delivery-${tag}@example.invalid`, displayName: "Test operator", role: "OPERATIONS", status: "ACTIVE", mfaEnforced: true,
@@ -122,6 +124,23 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
   }
   const respond = (assignmentId: string, responseToken: string, decision: "ACCEPT" | "DECLINE", at = now) =>
     respondToDeliveryAssignment(db, { assignmentId, responseToken, decision, now: at });
+
+  it("blocks production-mode direct transitions, expiry and job replay without changing PostgreSQL state", async () => {
+    const deliveryId = await job(), driverId = await driver(), issued = await offer(deliveryId, driverId);
+    await respond(issued.assignmentId, issued.responseToken, "ACCEPT");
+    const before = await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } });
+    const audits = await db.auditEvent.count({ where: { entityId: issued.assignmentId } });
+    const orderId = before.orderId, old = process.env.NODE_ENV;
+    try {
+      process.env.NODE_ENV = "production";
+      await expect(createDeliveryJob(db, { ...actor(), orderId })).rejects.toBeInstanceOf(DeliveryJobRejectedError);
+      await expect(transitionDelivery(db, { ...actor(), deliveryId, assignmentId: issued.assignmentId, action: "PICK_UP" })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+      await expect(sweepExpiredDeliveryAssignments(db, { limit: 50, now: later(600000) })).rejects.toThrow("unavailable");
+      expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe(before.status);
+      expect((await db.customerOrder.findUniqueOrThrow({ where: { id: orderId } })).status).toBe("READY_FOR_DISPATCH");
+      expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId } })).toBe(audits);
+    } finally { process.env.NODE_ENV = old; }
+  });
 
   it("scopes job, driver matching, offers, availability and review to membership, buyer, driver and partner", async () => {
     const otherBuyer = await db.buyer.create({ data: { legalName: "Other synthetic buyer", businessType: "TEST", status: "ACTIVE" } });

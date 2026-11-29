@@ -1,3 +1,4 @@
+import { isIsolatedDeliveryTest } from "@/lib/services/delivery-test-containment";
 import { createHmac } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -14,6 +15,7 @@ function json(body: unknown, status: number, headers: Record<string, string> = {
 }
 
 export async function POST(request: NextRequest, context: { params: Promise<{ assignmentId: string }> }) {
+  if (!isIsolatedDeliveryTest()) return NextResponse.json({ error: "Not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
   if (!isDeliverySandboxApiEnabled()) return json({ accepted: false }, 404);
   if (!hasTrustedRequestOrigin(request)) return json({ accepted: false }, 403);
   const ip = resolveSignedClientIp(request);

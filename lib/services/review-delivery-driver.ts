@@ -1,3 +1,4 @@
+import { isIsolatedDeliveryTest } from "./delivery-test-containment";
 import { createHash } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
@@ -46,6 +47,7 @@ export async function reviewDeliveryDriver(
     now?: Date;
   },
 ): Promise<{ driverId: string; status: "UNDER_REVIEW" | "APPROVED" | "REJECTED" | "SUSPENDED" }> {
+  if (!isIsolatedDeliveryTest()) throw new DeliveryDriverReviewRejectedError();
   const now = input.now ?? new Date();
   if (!isDeliveryTenantId(input.tenantId) || !input.driverId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
       !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now) ||

@@ -1,3 +1,4 @@
+import { enableDeliveryTestEnvironment } from "./delivery-test-environment.test-support";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 const m = vi.hoisted(() => ({ enabled: vi.fn(), trusted: vi.fn(), principal: vi.fn(), ip: vi.fn(), rate: vi.fn(), offer: vi.fn(), respond: vi.fn() }));
@@ -16,6 +17,7 @@ const token = "x".repeat(32);
 
 describe("sandbox delivery HTTP boundaries", () => {
   beforeEach(() => {
+    enableDeliveryTestEnvironment({ mocked: true });
     vi.clearAllMocks();
     process.env.AUTH_RATE_LIMIT_PEPPER = "synthetic_test_pepper_12345678901234567890";
     m.enabled.mockReturnValue(true); m.trusted.mockReturnValue(true); m.ip.mockReturnValue("192.0.2.1");

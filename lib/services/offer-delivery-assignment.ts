@@ -1,3 +1,4 @@
+import { isIsolatedDeliveryTest } from "./delivery-test-containment";
 import { createHash, randomBytes } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
@@ -23,6 +24,7 @@ export async function offerDeliveryAssignment(
     now?: Date;
   },
 ): Promise<{ assignmentId: string; responseToken: string; expiresAt: Date }> {
+  if (!isIsolatedDeliveryTest()) throw new DeliveryAssignmentRejectedError();
   const now = input.now ?? new Date();
   if (!isDeliveryTenantId(input.tenantId) || !input.deliveryId.trim() || !input.driverId.trim() || !input.actorStaffUserId.trim() ||
       !input.staffSessionId.trim() || !Number.isFinite(now.getTime()) ||

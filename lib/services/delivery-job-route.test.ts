@@ -1,3 +1,4 @@
+import { enableDeliveryTestEnvironment } from "./delivery-test-environment.test-support";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 const mocks = vi.hoisted(() => ({ trusted: vi.fn(), principal: vi.fn(), create: vi.fn() }));
@@ -12,6 +13,7 @@ const request = (tenant?: string) => new NextRequest("https://example.invalid/te
 
 describe("delivery job route tenant selector", () => {
   beforeEach(() => {
+    enableDeliveryTestEnvironment({ mocked: true });
     vi.clearAllMocks(); mocks.trusted.mockReturnValue(true);
     mocks.principal.mockResolvedValue({ session: { staffUserId: "staff-1", id: "session-1", mfaVerifiedAt: new Date() } });
     mocks.create.mockResolvedValue({ deliveryId: "delivery-1", replayed: false });

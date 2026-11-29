@@ -1,8 +1,10 @@
+import { enableDeliveryTestEnvironment } from "./delivery-test-environment.test-support";
 import { expect, it, vi } from "vitest";
 import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 import { createDeliveryJob, DeliveryJobRejectedError } from "./create-delivery-job";
 
 it("rechecks authorization after a uniqueness conflict instead of returning an unscoped replay", async () => {
+  enableDeliveryTestEnvironment({ mocked: true });
   const conflict = new Prisma.PrismaClientKnownRequestError("synthetic", { code: "P2002", clientVersion: "test" });
   const transaction = vi.fn().mockRejectedValueOnce(conflict).mockRejectedValueOnce(new DeliveryJobRejectedError());
   const unscopedLookup = vi.fn();

@@ -1,3 +1,4 @@
+import { isIsolatedDeliveryTest } from "./delivery-test-containment";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
@@ -20,6 +21,7 @@ export async function respondToDeliveryAssignment(
     now?: Date;
   },
 ): Promise<{ assignmentId: string; deliveryId: string; status: "ACCEPTED" | "DECLINED" | "EXPIRED" }> {
+  if (!isIsolatedDeliveryTest()) throw new DeliveryAssignmentResponseRejectedError();
   const now = input.now ?? new Date();
   if (!input.assignmentId.trim() || !/^[A-Za-z0-9_-]{32,64}$/.test(input.responseToken) ||
       (input.decision !== "ACCEPT" && input.decision !== "DECLINE") ||

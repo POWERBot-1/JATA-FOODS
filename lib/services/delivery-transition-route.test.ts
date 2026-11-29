@@ -1,3 +1,4 @@
+import { enableDeliveryTestEnvironment } from "./delivery-test-environment.test-support";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
@@ -18,6 +19,7 @@ const request = (body: unknown) => new NextRequest("https://example.invalid/api/
 
 describe("delivery transition HTTP boundary", () => {
   beforeEach(() => {
+    enableDeliveryTestEnvironment({ mocked: true });
     vi.clearAllMocks();
     mocks.trusted.mockReturnValue(true);
     mocks.principal.mockResolvedValue({ principal: { role: "OPERATIONS" }, session: { staffUserId: "staff-1", id: "session-1", mfaVerifiedAt: new Date("2026-11-28T12:00:00Z") } });
