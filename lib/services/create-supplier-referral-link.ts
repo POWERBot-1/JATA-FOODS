@@ -67,7 +67,6 @@ export async function createSupplierReferralLink(
           throw new SupplierReferralLinkRejectedError();
         }
 
-        if (actor.role !== "OWNER" && actor.role !== "PROCUREMENT") throw new SupplierReferralLinkRejectedError();
 
         const referral = await tx.supplierReferralCode.create({
           data: {
