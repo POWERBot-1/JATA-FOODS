@@ -10,8 +10,13 @@ const DELAY = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 export type Phase = "CONNECTION_ACQUIRED" | "OPERATION_STARTED" | "CANCELLATION_REQUESTED" | "TERMINATION_PENDING" | "TERMINATED_CONFIRMED" | "CONNECTION_REUSABLE" | "QUARANTINED";
 type Identity = { generation: string; pid: number; backendStart: string; serverStart: string; database: string; label: string };
 type Observation = { pid: number; backend_start: string; server_start: string; database_name: string; application_name: string; state: string; query: string };
+// Pure matching helper: a PID on its own is never an operation identity.
+export function matchesLabIdentity(identity: Identity, row: Observation): boolean {
+  return row.pid === identity.pid && row.backend_start === identity.backendStart && row.server_start === identity.serverStart && row.database_name === identity.database && row.application_name === identity.label;
+}
+type CancelFault = "none" | "drop" | "wrong-key";
 type Worker = PoolClient & { processID?: number; secretKey?: number; connection: { stream: Socket } };
-type Outcome = { kind: "success" } | { kind: "server-error"; code: string; cancelledByRequest: boolean } | { kind: "ambiguous" };
+type Outcome = { kind: "success" } | { kind: "server-error"; code: string } | { kind: "ambiguous" };
 export class LabBusy extends Error {}
 
 /** A distinct lab guard/pool: 2 workers, 1 observer, and at most 2 transient cancel sockets. */
@@ -28,21 +33,31 @@ export class ExclusivePostgresLab {
   #shutdown?: Promise<void>;
   #observerHealthy = true;
   readonly #cancelDispatchDelayMs: number;
-  private constructor(cancelDispatchDelayMs: number) {
+  readonly #cancelWriteDelayMs: number;
+  readonly #cancelFault: CancelFault;
+  private constructor(cancelDispatchDelayMs: number, cancelWriteDelayMs: number, cancelFault: CancelFault) {
     this.#cancelDispatchDelayMs = cancelDispatchDelayMs;
+    this.#cancelWriteDelayMs = cancelWriteDelayMs;
+    this.#cancelFault = cancelFault;
     this.#pool.on("error", () => {});
     this.#observer.on("error", () => { this.#observerHealthy = false; });
   }
-  static async create(options: { cancelDispatchDelayMs?: number } = {}) {
+  static async create(options: { cancelDispatchDelayMs?: number; cancelWriteDelayMs?: number; cancelFault?: CancelFault } = {}) {
     if (process.env.JATA_FOODS_INTEGRATION !== "1" || process.env.DATABASE_URL !== LAB_DATABASE_URL) throw new Error("Exact disposable local database required");
     const delay = options.cancelDispatchDelayMs ?? 0;
-    if (!Number.isInteger(delay) || delay < 0 || delay > 1000) throw new Error("Invalid test delay");
-    const lab = new ExclusivePostgresLab(delay);
+    const writeDelay = options.cancelWriteDelayMs ?? 0;
+    const fault = options.cancelFault ?? "none";
+    if (![delay, writeDelay].every(value => Number.isInteger(value) && value >= 0 && value <= 1000) || !["none", "drop", "wrong-key"].includes(fault)) throw new Error("Invalid test fault");
+    const lab = new ExclusivePostgresLab(delay, writeDelay, fault);
     try { await lab.#observer.connect(); return lab; }
     catch (error) { await lab.#pool.end(); throw error; }
   }
   diagnostics() {
-    return { capacity: MAX_WORKERS, occupied: this.#reserved, quarantined: this.#failedReservations + [...this.#leases].filter(lease => lease.phase === "QUARANTINED").length,
+    const snapshots = [...this.#leases].map(lease => lease.diagnostic(INTERNAL));
+    return { capacity: MAX_WORKERS, occupied: this.#reserved, quarantined: this.#failedReservations + snapshots.filter(item => item.phase === "QUARANTINED").length,
+      oldestOperationAgeSeconds: Math.min(86400, Math.max(0, ...snapshots.map(item => item.operationAgeSeconds))),
+      cancellation: { requested: snapshots.filter(item => item.cancellation !== "none").length, dispatchPending: snapshots.filter(item => item.cancellation === "pending").length, dispatchReturned: snapshots.filter(item => item.cancellation === "returned").length },
+      verification: { confirmed: snapshots.filter(item => item.verification === "confirmed").length, pending: snapshots.filter(item => item.verification === "pending").length, unavailableOrRejected: snapshots.filter(item => item.verification === "rejected").length },
       workers: this.#pool.totalCount, idleWorkers: this.#pool.idleCount, waiting: this.#pool.waitingCount,
       cancelSockets: this.#cancelSockets.size, observerHealthy: this.#observerHealthy, closed: this.#closed };
   }
@@ -96,7 +111,7 @@ export class ExclusivePostgresLab {
         [identity.pid],
       )).rows;
       const row = rows[0];
-      if (this.#closed || !this.#observerHealthy || rows.length !== 1 || !row || row.pid !== identity.pid || row.backend_start !== identity.backendStart || row.server_start !== identity.serverStart || row.database_name !== identity.database || row.application_name !== identity.label) return undefined;
+      if (this.#closed || !this.#observerHealthy || rows.length !== 1 || !row || !matchesLabIdentity(identity, row)) return undefined;
       return row;
     } catch { this.#observerHealthy = false; return undefined; }
   }
@@ -109,15 +124,22 @@ export class ExclusivePostgresLab {
       const socket = createConnection({ host: "127.0.0.1", port: 5432 });
       this.#cancelSockets.add(socket);
       let wrote = false, failed = false;
+      let writeTimer: ReturnType<typeof setTimeout> | undefined;
       socket.setTimeout(1500, () => { failed = true; socket.destroy(); });
       socket.on("error", () => { failed = true; });
       socket.once("connect", () => {
-        const packet = Buffer.alloc(16);
-        packet.writeInt32BE(16, 0); packet.writeInt32BE(80877102, 4);
-        packet.writeInt32BE(pid, 8); packet.writeInt32BE(key, 12);
-        socket.write(packet, () => { wrote = true; });
+        if (this.#cancelFault === "drop") { failed = true; socket.destroy(); return; }
+        const send = () => {
+          if (socket.destroyed || this.#closed) return;
+          const packet = Buffer.alloc(16);
+          packet.writeInt32BE(16, 0); packet.writeInt32BE(80877102, 4);
+          packet.writeInt32BE(pid, 8); packet.writeInt32BE(this.#cancelFault === "wrong-key" ? key ^ 1 : key, 12);
+          socket.write(packet, () => { wrote = true; });
+        };
+        if (this.#cancelWriteDelayMs) writeTimer = setTimeout(send, this.#cancelWriteDelayMs);
+        else send();
       });
-      socket.once("close", () => { this.#cancelSockets.delete(socket); resolve(wrote && !failed); });
+      socket.once("close", () => { if (writeTimer) clearTimeout(writeTimer); this.#cancelSockets.delete(socket); resolve(wrote && !failed); });
     });
     if (this.#cancelDispatchDelayMs) await DELAY(this.#cancelDispatchDelayMs);
     return sent;
@@ -160,30 +182,40 @@ export class ExclusiveLease {
   #work?: Promise<Outcome>;
   #cancel?: Promise<boolean>;
   #cancelDone = false;
-  #cancelSent = false;
   #broken = false;
   #checking = false;
   #released = false;
-  readonly #onError = () => { this.#broken = true; if (!this.#released) this.#phase = "QUARANTINED"; };
+  #startedAt?: number;
+  #verification: "pending" | "confirmed" | "rejected" = "pending";
+  readonly #onError = () => { this.#broken = true; if (!this.#released) { this.#verification = "rejected"; this.#phase = "QUARANTINED"; } };
   constructor(owner: ExclusivePostgresLab, worker: Worker, identity: Identity, key: number) {
     this.#owner = owner; this.#worker = worker; this.#key = key;
     this.identity = Object.freeze({ ...identity });
     worker.on("error", this.#onError);
   }
   get phase(): Phase { return this.#phase; }
+  diagnostic(permit: symbol) {
+    if (permit !== INTERNAL) throw new Error("Internal diagnostic only");
+    return { phase: this.#phase, operationAgeSeconds: this.#startedAt === undefined ? 0 : Math.max(0, Math.floor((Date.now() - this.#startedAt) / 1000)),
+      cancellation: !this.#cancel ? "none" : this.#cancelDone ? "returned" : "pending", verification: this.#verification };
+  }
   start(kind: "sleep" | "error", seconds = 0): Promise<Outcome> {
     if (this.#phase !== "CONNECTION_ACQUIRED") throw new Error("Operation already started");
     if (!Number.isFinite(seconds) || seconds < 0 || seconds > 5) throw new Error("Invalid sleep");
     this.#phase = "OPERATION_STARTED";
+    this.#startedAt = Date.now();
     this.#sql = kind === "sleep" ? `SELECT pg_sleep($1) /* jata_${this.identity.generation} */` : `SELECT 1/0 /* jata_${this.identity.generation} */`;
     this.#work = this.#worker.query(this.#sql, kind === "sleep" ? [seconds] : []).then(
       () => ({ kind: "success" as const }),
       error => error instanceof DatabaseError && error.severity === "ERROR" && typeof error.code === "string"
-        ? { kind: "server-error" as const, code: error.code, cancelledByRequest: error.code === "57014" && error.message === "canceling statement due to user request" }
+        ? { kind: "server-error" as const, code: error.code }
         : { kind: "ambiguous" as const },
     ).then(outcome => {
       this.#outcome = outcome;
-      if (!this.#released && this.#phase !== "QUARANTINED") this.#phase = this.#broken || outcome.kind === "ambiguous" ? "QUARANTINED" : "TERMINATION_PENDING";
+      if (!this.#released && this.#phase !== "QUARANTINED") {
+        if (this.#broken || outcome.kind === "ambiguous") { this.#verification = "rejected"; this.#phase = "QUARANTINED"; }
+        else this.#phase = "TERMINATION_PENDING";
+      }
       return outcome;
     });
     return this.#work;
@@ -194,8 +226,8 @@ export class ExclusiveLease {
     if (this.#phase !== "OPERATION_STARTED" || this.#outcome) return Promise.resolve(false);
     this.#phase = "CANCELLATION_REQUESTED";
     this.#cancel = this.#owner.sendCancel(this, this.identity.pid, this.#key, INTERNAL).then(sent => {
-      this.#cancelSent = sent; this.#cancelDone = true;
-      if (!sent && !this.#released) this.#phase = "QUARANTINED";
+      this.#cancelDone = true;
+      if (!sent && !this.#released) { this.#verification = "rejected"; this.#phase = "QUARANTINED"; }
       return sent;
     });
     return this.#cancel;
@@ -207,18 +239,19 @@ export class ExclusiveLease {
     // does not acknowledge which request was delivered or when; a pending
     // signal could reach the next generation. Never reuse after any cancel.
     if (this.#cancel || (this.#outcome.kind === "server-error" && this.#outcome.code === "57014")) {
-      this.#phase = "QUARANTINED"; return false;
+      this.#verification = "rejected"; this.#phase = "QUARANTINED"; return false;
     }
     this.#checking = true;
     try {
       const row = await this.#owner.observe(this.identity, INTERNAL);
       if (this.#broken || this.#phase !== "TERMINATION_PENDING" || !row || row.query !== this.#sql) {
-        this.#phase = "QUARANTINED"; return false;
+        this.#verification = "rejected"; this.#phase = "QUARANTINED"; return false;
       }
       // A PostgreSQL error can reach the driver before ReadyForQuery; an
       // active matching statement is pending, never a reason to release.
       if (row.state === "active") return false;
-      if (row.state !== "idle") { this.#phase = "QUARANTINED"; return false; }
+      if (row.state !== "idle") { this.#verification = "rejected"; this.#phase = "QUARANTINED"; return false; }
+      this.#verification = "confirmed";
       this.#phase = "TERMINATED_CONFIRMED";
       return true;
     } finally { this.#checking = false; }
@@ -233,6 +266,6 @@ export class ExclusiveLease {
     return true;
   }
   // Fault injection is available only in this hard-gated disposable lab.
-  breakConnection() { if (!this.#released) { this.#broken = true; this.#phase = "QUARANTINED"; this.#worker.connection.stream.destroy(); } }
-  shutdown(permit: symbol) { if (permit === INTERNAL && !this.#released) { this.#broken = true; this.#phase = "QUARANTINED"; this.#released = true; this.#worker.release(true); this.#worker.removeListener("error", this.#onError); } }
+  breakConnection() { if (!this.#released) { this.#broken = true; this.#verification = "rejected"; this.#phase = "QUARANTINED"; this.#worker.connection.stream.destroy(); } }
+  shutdown(permit: symbol) { if (permit === INTERNAL && !this.#released) { this.#broken = true; this.#verification = "rejected"; this.#phase = "QUARANTINED"; this.#released = true; this.#worker.release(true); this.#worker.removeListener("error", this.#onError); } }
 }

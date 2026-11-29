@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { Client } from "pg";
 import { describe, expect, it } from "vitest";
-import { ExclusivePostgresLab, LAB_DATABASE_URL, LabBusy } from "../scripts/labs/exclusive-postgres";
+import { ExclusivePostgresLab, LAB_DATABASE_URL, LabBusy, matchesLabIdentity } from "../scripts/labs/exclusive-postgres";
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1" && process.env.DATABASE_URL === LAB_DATABASE_URL;
 if (process.env.GITHUB_ACTIONS === "true" && !enabled) throw new Error("Disposable collection database required in CI");
@@ -98,6 +98,103 @@ describe.skipIf(!enabled)("exclusive connection prototype on disposable direct P
       expect(lease.release(lease.identity.generation)).toBe(false);
     } finally { await lab.shutdown(); await db.end(); }
   }, 12000);
+
+  it("rejects a late cancellation after natural completion and only reuses after observation", async () => {
+    const lab = await ExclusivePostgresLab.create();
+    try {
+      const lease = await lab.acquire();
+      expect((await lease.start("sleep", 0.05)).kind).toBe("success");
+      expect(await lease.cancel(lease.identity.generation)).toBe(false);
+      expect(lease.release(lease.identity.generation)).toBe(false);
+      expect(await until(() => lease.verify(lease.identity.generation))).toBe(true);
+      expect(lease.release(lease.identity.generation)).toBe(true);
+      const next = await lab.acquire();
+      expect(next.identity.pid).toBe(lease.identity.pid);
+      expect((await next.start("sleep", 0.05)).kind).toBe("success");
+      expect(await until(() => next.verify(next.identity.generation))).toBe(true);
+      expect(next.release(next.identity.generation)).toBe(true);
+    } finally { await lab.shutdown(); }
+  }, 10000);
+
+  it("holds an actually delayed cancel packet past natural completion and fences the next lease", async () => {
+    const lab = await ExclusivePostgresLab.create({ cancelWriteDelayMs: 600 }); const db = await observer();
+    try {
+      const old = await lab.acquire(); const work = old.start("sleep", 0.2);
+      expect(await until(() => active(db, old.identity))).toBe(true);
+      const cancellation = old.cancel(old.identity.generation);
+      expect((await work).kind).toBe("success");
+      expect(await old.verify(old.identity.generation)).toBe(false);
+      expect(old.release(old.identity.generation)).toBe(false);
+      const newer = await lab.acquire();
+      expect(newer.identity.pid).not.toBe(old.identity.pid);
+      const nextWork = newer.start("sleep", 0.8);
+      expect(await until(() => active(db, newer.identity))).toBe(true);
+      expect(await cancellation).toBe(true); // local write and peer close, not delivery proof
+      expect(await old.verify(old.identity.generation)).toBe(false);
+      expect(old.release(old.identity.generation)).toBe(false);
+      expect(await newer.cancel(old.identity.generation)).toBe(false);
+      expect(newer.release(old.identity.generation)).toBe(false);
+      expect(lab.diagnostics()).toMatchObject({ occupied: 2, quarantined: 1, cancellation: { requested: 1, dispatchReturned: 1 } });
+      await expect(lab.acquire()).rejects.toBeInstanceOf(LabBusy);
+      expect((await nextWork).kind).toBe("success");
+      expect(await until(() => newer.verify(newer.identity.generation))).toBe(true);
+      expect(newer.release(newer.identity.generation)).toBe(true);
+    } finally { await lab.shutdown(); await db.end(); }
+  }, 10000);
+
+  it("does not let an older cancellation error release a newer active lease", async () => {
+    const lab = await ExclusivePostgresLab.create({ cancelWriteDelayMs: 200 }); const db = await observer();
+    try {
+      const old = await lab.acquire(); const work = old.start("sleep", 3);
+      expect(await until(() => active(db, old.identity))).toBe(true);
+      const cancel = old.cancel(old.identity.generation);
+      const newer = await lab.acquire(); const nextWork = newer.start("sleep", 0.8);
+      expect(await until(() => active(db, newer.identity))).toBe(true);
+      expect(await work).toMatchObject({ kind: "server-error", code: "57014" });
+      await cancel;
+      expect(await old.verify(old.identity.generation)).toBe(false);
+      expect(old.release(old.identity.generation)).toBe(false);
+      expect(await newer.verify(old.identity.generation)).toBe(false);
+      expect(newer.release(old.identity.generation)).toBe(false);
+      expect(await active(db, newer.identity)).toBe(true);
+      expect(lab.diagnostics().occupied).toBe(2);
+      expect((await nextWork).kind).toBe("success");
+      expect(await until(() => newer.verify(newer.identity.generation))).toBe(true);
+      expect(newer.release(newer.identity.generation)).toBe(true);
+    } finally { await lab.shutdown(); await db.end(); }
+  }, 10000);
+
+  it.each(["drop", "wrong-key"] as const)("quarantines when cancel transport is %s and the operation continues", async fault => {
+    const lab = await ExclusivePostgresLab.create({ cancelFault: fault }); const db = await observer();
+    try {
+      const lease = await lab.acquire(); const work = lease.start("sleep", 0.8);
+      expect(await until(() => active(db, lease.identity))).toBe(true);
+      const result = await lease.cancel(lease.identity.generation);
+      expect(result).toBe(fault === "wrong-key");
+      expect(await active(db, lease.identity)).toBe(true);
+      expect(lease.release(lease.identity.generation)).toBe(false);
+      expect((await work).kind).toBe("success");
+      expect(await lease.verify(lease.identity.generation)).toBe(false);
+      expect(lease.phase).toBe("QUARANTINED");
+      expect(lab.diagnostics()).toMatchObject({ occupied: 1, quarantined: 1, cancellation: { requested: 1, dispatchReturned: 1 }, verification: { unavailableOrRejected: 1 } });
+    } finally { await lab.shutdown(); await db.end(); }
+  }, 10000);
+
+  it("rejects identity collisions and unrelated backend observations, including same PID with a new start", async () => {
+    const lab = await ExclusivePostgresLab.create();
+    try {
+      const lease = await lab.acquire(); const identity = lease.identity;
+      const row = { pid: identity.pid, backend_start: identity.backendStart, server_start: identity.serverStart, database_name: identity.database, application_name: identity.label, state: "idle", query: "" };
+      expect(matchesLabIdentity(identity, row)).toBe(true);
+      for (const changed of [{ pid: row.pid + 1 }, { backend_start: "different" }, { server_start: "different" }, { database_name: "different" }, { application_name: "different" }]) {
+        expect(matchesLabIdentity(identity, { ...row, ...changed })).toBe(false);
+      }
+      expect(lease.release(identity.generation)).toBe(false);
+      expect((await lease.start("sleep", 0.05)).kind).toBe("success");
+      expect(await until(() => lease.verify(identity.generation))).toBe(true);
+      expect(lease.release(identity.generation)).toBe(true);
+    } finally { await lab.shutdown(); }
+  }, 10000);
 
   it("quarantines cancellation racing natural completion", async () => {
     for (let iteration = 0; iteration < 3; iteration++) {
