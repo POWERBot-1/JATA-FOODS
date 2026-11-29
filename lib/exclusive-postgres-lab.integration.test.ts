@@ -142,6 +142,64 @@ describe.skipIf(!enabled)("exclusive connection prototype on disposable direct P
     } finally { await lab.shutdown(); await db.end(); }
   }, 10000);
 
+  it("retires the old local connection before a delayed cancel without releasing its reservation", async () => {
+    const lab = await ExclusivePostgresLab.create({ cancelWriteDelayMs: 1000 }); const db = await observer();
+    try {
+      const old = await lab.acquire(); const oldWork = old.start("sleep", 0.15);
+      expect(await until(() => active(db, old.identity))).toBe(true);
+      const cancel = old.cancel(old.identity.generation);
+      expect((await oldWork).kind).toBe("success");
+      expect(old.retireConnection("stale")).toBe(false);
+      expect(old.retireConnection(old.identity.generation)).toBe(true);
+      expect(old.retireConnection(old.identity.generation)).toBe(false);
+      expect(await until(async () => (await db.query("SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND backend_start::text=$2", [old.identity.pid, old.identity.backendStart])).rowCount === 0, 500)).toBe(true);
+      expect(lab.diagnostics()).toMatchObject({ occupied: 1, quarantined: 1, retiredWorkers: 1, cancellation: { dispatchPending: 1 } });
+      expect(old.release(old.identity.generation)).toBe(false); // disappearance is not terminal proof
+      const replacement = await lab.acquire();
+      expect(replacement.identity.pid).not.toBe(old.identity.pid); // this run only; not a PID-reuse proof
+      const replacementWork = replacement.start("sleep", 1.2);
+      expect(await until(() => active(db, replacement.identity))).toBe(true);
+      await expect(lab.acquire()).rejects.toBeInstanceOf(LabBusy);
+      expect(await cancel).toBe(true); // local write/close, not server acknowledgment
+      expect(await active(db, replacement.identity)).toBe(true);
+      expect(await old.verify(old.identity.generation)).toBe(false);
+      expect(old.release(old.identity.generation)).toBe(false);
+      expect(await replacement.cancel(old.identity.generation)).toBe(false);
+      expect(replacement.release(old.identity.generation)).toBe(false);
+      expect((await replacementWork).kind).toBe("success");
+      expect(await until(() => replacement.verify(replacement.identity.generation))).toBe(true);
+      expect(replacement.release(replacement.identity.generation)).toBe(true);
+      expect(lab.diagnostics()).toMatchObject({ occupied: 1, quarantined: 1, retiredWorkers: 1 });
+      const next = await lab.acquire(); // only the independently verified replacement slot recovered
+      expect((await next.start("sleep", 0.05)).kind).toBe("success");
+      expect(await until(() => next.verify(next.identity.generation))).toBe(true);
+      expect(next.release(next.identity.generation)).toBe(true);
+      expect(lab.diagnostics()).toMatchObject({ occupied: 1, quarantined: 1 });
+    } finally { await lab.shutdown(); await db.end(); }
+  }, 10000);
+
+  it("retains capacity when retiring a still-running worker during delayed cancellation", async () => {
+    const lab = await ExclusivePostgresLab.create({ cancelWriteDelayMs: 600 }); const db = await observer();
+    try {
+      const old = await lab.acquire(); const work = old.start("sleep", 2);
+      expect(await until(() => active(db, old.identity))).toBe(true);
+      const cancel = old.cancel(old.identity.generation);
+      expect(old.retireConnection(old.identity.generation)).toBe(true);
+      expect(await active(db, old.identity)).toBe(true); // local retirement did not stop remote work
+      const replacement = await lab.acquire(); const nextWork = replacement.start("sleep", 1);
+      expect(await until(() => active(db, replacement.identity))).toBe(true);
+      await expect(lab.acquire()).rejects.toBeInstanceOf(LabBusy);
+      await Promise.all([work, cancel]);
+      expect(old.phase).toBe("QUARANTINED");
+      expect(await old.verify(old.identity.generation)).toBe(false);
+      expect(old.release(old.identity.generation)).toBe(false);
+      expect((await nextWork).kind).toBe("success");
+      expect(await until(() => replacement.verify(replacement.identity.generation))).toBe(true);
+      expect(replacement.release(replacement.identity.generation)).toBe(true);
+      expect(lab.diagnostics()).toMatchObject({ occupied: 1, quarantined: 1, retiredWorkers: 1 });
+    } finally { await lab.shutdown(); await db.end(); }
+  }, 10000);
+
   it("does not let an older cancellation error release a newer active lease", async () => {
     const lab = await ExclusivePostgresLab.create({ cancelWriteDelayMs: 200 }); const db = await observer();
     try {
@@ -314,6 +372,22 @@ describe.skipIf(!enabled)("exclusive connection prototype on disposable direct P
       expect(lab.diagnostics()).toMatchObject({ occupied: 1, quarantined: 1, observerHealthy: false });
       await expect(lab.acquire()).rejects.toThrow("unavailable");
     } finally { await lab.shutdown(); }
+  }, 10000);
+
+  it("shuts down a retired worker with cancel delivery still pending without recovering its reservation", async () => {
+    const lab = await ExclusivePostgresLab.create({ cancelWriteDelayMs: 1000 }); const db = await observer();
+    try {
+      const lease = await lab.acquire(); const work = lease.start("sleep", 3);
+      expect(await until(() => active(db, lease.identity))).toBe(true);
+      const cancel = lease.cancel(lease.identity.generation);
+      expect(lease.retireConnection(lease.identity.generation)).toBe(true);
+      await lab.shutdown();
+      await work;
+      expect(await cancel).toBe(false); // shutdown destroyed unsent local cancel socket
+      expect(lease.release(lease.identity.generation)).toBe(false);
+      expect(lab.diagnostics()).toMatchObject({ closed: true, occupied: 1, quarantined: 1, retiredWorkers: 1, cancelSockets: 0 });
+      await expect(lab.acquire()).rejects.toThrow("unavailable");
+    } finally { await lab.shutdown(); await db.end(); }
   }, 10000);
 
   it("shuts down during acquisition without leaving a checked-out worker", async () => {

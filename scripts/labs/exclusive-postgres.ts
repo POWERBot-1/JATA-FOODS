@@ -60,6 +60,7 @@ export class ExclusivePostgresLab {
     const snapshots = [...this.#leases].map(lease => lease.diagnostic(INTERNAL));
     return { capacity: MAX_WORKERS, occupied: this.#reserved, quarantined: this.#failedReservations + snapshots.filter(item => item.phase === "QUARANTINED").length,
       oldestOperationAgeSeconds: Math.min(86400, Math.max(0, ...snapshots.map(item => item.operationAgeSeconds))),
+      retiredWorkers: snapshots.filter(item => item.retired).length,
       cancellation: { requested: snapshots.filter(item => item.cancellation !== "none").length, dispatchPending: snapshots.filter(item => item.cancellation === "pending").length, dispatchReturned: snapshots.filter(item => item.cancellation === "returned").length },
       verification: { confirmed: snapshots.filter(item => item.verification === "confirmed").length, pending: snapshots.filter(item => item.verification === "pending").length, unavailableOrRejected: snapshots.filter(item => item.verification === "rejected").length },
       workers: this.#pool.totalCount, idleWorkers: this.#pool.idleCount, waiting: this.#pool.waitingCount,
@@ -196,6 +197,7 @@ export class ExclusiveLease {
   #broken = false;
   #checking = false;
   #released = false;
+  #poolRetired = false;
   #startedAt?: number;
   #verification: "pending" | "confirmed" | "rejected" = "pending";
   readonly #onError = () => { this.#broken = true; if (!this.#released) { this.#verification = "rejected"; this.#phase = "QUARANTINED"; } };
@@ -207,7 +209,7 @@ export class ExclusiveLease {
   get phase(): Phase { return this.#phase; }
   diagnostic(permit: symbol) {
     if (permit !== INTERNAL) throw new Error("Internal diagnostic only");
-    return { phase: this.#phase, operationAgeSeconds: this.#startedAt === undefined ? 0 : Math.max(0, Math.floor((Date.now() - this.#startedAt) / 1000)),
+    return { phase: this.#phase, operationAgeSeconds: this.#startedAt === undefined ? 0 : Math.max(0, Math.floor((Date.now() - this.#startedAt) / 1000)), retired: this.#poolRetired,
       cancellation: !this.#cancel ? "none" : this.#cancelDone ? "returned" : "pending", verification: this.#verification };
   }
   start(kind: "sleep" | "error", seconds = 0): Promise<Outcome> {
@@ -276,7 +278,17 @@ export class ExclusiveLease {
     this.#worker.release();
     return true;
   }
+  // Disposable-only retirement experiment: discard the local pool client,
+  // but retain the reservation forever. This is NOT remote termination proof.
+  retireConnection(generation: string): boolean {
+    if (generation !== this.identity.generation || this.#released || this.#poolRetired || !this.#cancel) return false;
+    this.#broken = true; this.#verification = "rejected"; this.#phase = "QUARANTINED";
+    this.#poolRetired = true;
+    this.#worker.release(true);
+    this.#worker.removeListener("error", this.#onError);
+    return true;
+  }
   // Fault injection is available only in this hard-gated disposable lab.
-  breakConnection() { if (!this.#released) { this.#broken = true; this.#verification = "rejected"; this.#phase = "QUARANTINED"; this.#worker.connection.stream.destroy(); } }
-  shutdown(permit: symbol) { if (permit === INTERNAL && !this.#released) { this.#broken = true; this.#verification = "rejected"; this.#phase = "QUARANTINED"; this.#released = true; this.#worker.release(true); this.#worker.removeListener("error", this.#onError); } }
+  breakConnection() { if (!this.#released && !this.#poolRetired) { this.#broken = true; this.#verification = "rejected"; this.#phase = "QUARANTINED"; this.#worker.connection.stream.destroy(); } }
+  shutdown(permit: symbol) { if (permit === INTERNAL && !this.#released) { this.#broken = true; this.#verification = "rejected"; this.#phase = "QUARANTINED"; this.#released = true; if (!this.#poolRetired) { this.#poolRetired = true; this.#worker.release(true); this.#worker.removeListener("error", this.#onError); } } }
 }
