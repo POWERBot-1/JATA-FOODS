@@ -1,6 +1,14 @@
 # Delivery evidence and verification — design only
 
-**BLOCKED / NOT IMPLEMENTED.** No production issuer, evidence store, recipient identity verification, tenant boundary, append-only production audit or verifier is deployed. Current mock MAC attestations do not prove physical delivery, identity, possession or that an evidence object exists. A submitted reference is never independently verified proof. Nothing here authorizes infrastructure or schema changes.
+**PRODUCTION BLOCKED.** An internal, default-off mock-only evidence prototype now implements a subset of this design. It has no HTTP route, production issuer, persistent evidence store, independent verifier or recipient identity verification. Current mock MAC attestations and the prototype do not prove physical delivery, identity or possession. A submitted reference is never independently verified proof. Nothing here authorizes infrastructure or schema changes.
+
+## Implemented sandbox slice and boundaries
+
+`DeliveryEvidenceTenant` maps one buyer to a proof-specific scope, with explicit active staff memberships and submit/review capabilities. The service revalidates staff session, recent MFA, staff role, membership, buyer ownership and assignment linkage in each transaction. It generates opaque expiring references, stores only their hash, bounds bytes, hashes stored content, rejects duplicate digests per proof scope, and transitions `SUBMITTED` → `REVIEWED` → `INTEGRITY_VERIFIED` or `REJECTED`. A separate reviewer must perform review; transitions and audit writes are coupled. `INTEGRITY_VERIFIED` means only that mock-store bytes matched the recorded digest, not that a delivery occurred. The delivery state is untouched. This new internal service has no production integration and never connects to a storage provider.
+
+The in-memory `MockDeliveryEvidenceStore` is volatile and cannot be used for real evidence. It is not a secure production adapter; no independent verifier, malware scan, storage encryption, WORM, durable custody, access provisioning, reference rotation, or orphan reconciliation exists. A failed or ambiguous database transaction can leave a mock object behind; do not delete it based on an unknown commit outcome. Services accept a trusted internal clock and principal context, not untrusted HTTP body fields. Repeated submissions are rejected, not idempotently returned. Audit records are mutable without the separately reviewed database guard.
+
+Proof-scope isolation is application-level and applies only to these new functions. Buyer mapping is **not** a general tenant model: existing global staff/delivery APIs are not tenant-isolated, the database does not enforce proof-tenant/buyer consistency on all direct writes, and a privileged database writer can bypass these controls. No tenant or member provisioning interface is provided. Proof references expire after 24 hours; a production reissue/recovery policy has not been implemented. Schema changes are un-migrated; CI schema push is disposable only. This prototype must remain disabled until the broader tenant, audit, storage and review gates are met.
 
 ## Evidence and assertions
 

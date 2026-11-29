@@ -1,0 +1,16 @@
+// Sandbox-only object store. No network, credentials, disk persistence or public URL.
+// This is not secure production storage. Objects disappear when the process ends.
+export class MockDeliveryEvidenceStore {
+  readonly #objects = new Map<string, Uint8Array>();
+
+  async put(tenantId: string, objectKey: string, bytes: Uint8Array): Promise<void> {
+    const key = `${tenantId}:${objectKey}`;
+    if (this.#objects.has(key)) throw new Error("Object already exists");
+    this.#objects.set(key, Uint8Array.from(bytes));
+  }
+
+  async read(tenantId: string, objectKey: string): Promise<Uint8Array | null> {
+    const value = this.#objects.get(`${tenantId}:${objectKey}`);
+    return value ? Uint8Array.from(value) : null;
+  }
+}

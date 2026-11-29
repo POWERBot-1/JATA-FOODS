@@ -1,0 +1,131 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { PrismaClient } from "@/generated/prisma/client";
+import { createDbClient, db as applicationDb } from "../db";
+import { MockDeliveryEvidenceStore } from "./delivery-evidence-storage";
+import { DeliveryEvidenceRejectedError, readDeliveryEvidence, submitDeliveryEvidence, transitionDeliveryEvidence } from "./delivery-evidence";
+
+const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
+const db = createDbClient();
+const store = new MockDeliveryEvidenceStore();
+const tag = randomUUID();
+const now = new Date("2026-11-28T12:00:00.000Z");
+const later = (ms: number) => new Date(now.getTime() + ms);
+const saved = { ...process.env };
+const staffIds: string[] = [], buyerIds: string[] = [], siteIds: string[] = [], tenantIds: string[] = [], orderIds: string[] = [], deliveryIds: string[] = [], driverIds: string[] = [];
+type Actor = { actorStaffUserId: string; staffSessionId: string; mfaVerifiedAt: Date };
+type Fixture = { tenantId: string; deliveryId: string; assignmentId: string; submitter: Actor; reviewer: Actor };
+let a: Fixture, b: Fixture;
+
+async function makeActor(): Promise<Actor> {
+  const staff = await db.staffUser.create({ data: { email: `${randomUUID()}@example.invalid`, displayName: "Synthetic", role: "OPERATIONS", status: "ACTIVE", mfaEnforced: true,
+    mfaCredential: { create: { encryptedSecret: "test", encryptionKeyVersion: "test", verifiedAt: now, enabledAt: now } } } });
+  staffIds.push(staff.id);
+  const session = await db.staffSession.create({ data: { staffUserId: staff.id, tokenHash: randomBytes(32).toString("hex"), mfaVerifiedAt: now, expiresAt: later(3 * 86400000) } });
+  return { actorStaffUserId: staff.id, staffSessionId: session.id, mfaVerifiedAt: now };
+}
+async function fixture(): Promise<Fixture> {
+  const buyer = await db.buyer.create({ data: { legalName: "Synthetic buyer", businessType: "TEST", status: "ACTIVE" } }); buyerIds.push(buyer.id);
+  const site = await db.deliverySite.create({ data: { buyerId: buyer.id, label: "Test", county: "Nairobi", locality: "Test", addressText: "Synthetic" } }); siteIds.push(site.id);
+  const tenant = await db.deliveryEvidenceTenant.create({ data: { buyerId: buyer.id } }); tenantIds.push(tenant.id);
+  const submitter = await makeActor(), reviewer = await makeActor();
+  await db.deliveryEvidenceMembership.createMany({ data: [
+    { tenantId: tenant.id, staffId: submitter.actorStaffUserId, active: true, canSubmit: true },
+    { tenantId: tenant.id, staffId: reviewer.actorStaffUserId, active: true, canReview: true },
+  ] });
+  const order = await db.customerOrder.create({ data: { orderNumber: `EVID-${randomUUID()}`, buyerId: buyer.id, deliverySiteId: site.id, status: "DISPATCHED", subtotal: "1", total: "1" } }); orderIds.push(order.id);
+  const driver = await db.deliveryDriver.create({ data: { fullName: "Synthetic driver", phoneE164: `+254${randomBytes(6).toString("hex")}`, county: "Nairobi", locality: "Test", status: "APPROVED", vehicleType: "VAN", vehicleRegistration: randomUUID(), capacityKg: "10", availabilityStatus: "BUSY" } }); driverIds.push(driver.id);
+  const delivery = await db.delivery.create({ data: { orderId: order.id, status: "IN_TRANSIT", driverReference: driver.id } }); deliveryIds.push(delivery.id);
+  const assignment = await db.deliveryAssignment.create({ data: { deliveryId: delivery.id, driverId: driver.id, status: "ACCEPTED", expiresAt: later(300000) } });
+  return { tenantId: tenant.id, deliveryId: delivery.id, assignmentId: assignment.id, submitter, reviewer };
+}
+const context = (f: Fixture, actor: Actor) => ({ tenantId: f.tenantId, deliveryId: f.deliveryId, ...actor, now, correlationId: randomUUID() });
+const submit = (f: Fixture, content: string) => submitDeliveryEvidence(db, store, { ...context(f, f.submitter), assignmentId: f.assignmentId, kind: "HANDOVER_STATEMENT", bytes: Buffer.from(content) });
+
+describe.skipIf(!enabled)("sandbox evidence scoped PostgreSQL workflow", () => {
+  beforeAll(async () => {
+    Object.assign(process.env, { ENABLE_DELIVERY_EVIDENCE_SANDBOX: "true", DELIVERY_PROVIDER: "mock", JATA_FOODS_ENV: "test" });
+    a = await fixture(); b = await fixture();
+  });
+  afterAll(async () => {
+    const evidence = await db.deliveryEvidence.findMany({ where: { tenantId: { in: tenantIds } }, select: { id: true } });
+    await db.auditEvent.deleteMany({ where: { entityType: "DeliveryEvidence", entityId: { in: evidence.map((row) => row.id) } } });
+    await db.deliveryEvidence.deleteMany({ where: { tenantId: { in: tenantIds } } });
+    await db.deliveryAssignment.deleteMany({ where: { deliveryId: { in: deliveryIds } } });
+    await db.delivery.deleteMany({ where: { id: { in: deliveryIds } } });
+    await db.customerOrder.deleteMany({ where: { id: { in: orderIds } } });
+    await db.deliveryDriver.deleteMany({ where: { id: { in: driverIds } } });
+    await db.deliveryEvidenceMembership.deleteMany({ where: { tenantId: { in: tenantIds } } });
+    await db.deliveryEvidenceTenant.deleteMany({ where: { id: { in: tenantIds } } });
+    await db.deliverySite.deleteMany({ where: { id: { in: siteIds } } });
+    await db.buyer.deleteMany({ where: { id: { in: buyerIds } } });
+    await db.staffUser.deleteMany({ where: { id: { in: staffIds } } });
+    await db.$disconnect(); await applicationDb.$disconnect();
+    for (const name of ["ENABLE_DELIVERY_EVIDENCE_SANDBOX", "DELIVERY_PROVIDER", "JATA_FOODS_ENV"]) {
+      if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name];
+    }
+  });
+
+  it("separates submission, review and object-integrity verification from delivery completion", async () => {
+    const result = await submit(a, `bytes-${tag}`);
+    const reader = { ...context(a, a.reviewer), reference: result.reference };
+    expect((await readDeliveryEvidence(db, store, reader)).state).toBe("SUBMITTED");
+    await db.deliveryEvidenceMembership.update({ where: { tenantId_staffId: { tenantId: a.tenantId, staffId: a.submitter.actorStaffUserId } }, data: { canReview: true } });
+    await expect(transitionDeliveryEvidence(db, store, { ...context(a, a.submitter), reference: result.reference, action: "REVIEW" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    await expect(transitionDeliveryEvidence(db, store, { ...reader, action: "VERIFY_INTEGRITY" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    expect((await transitionDeliveryEvidence(db, store, { ...reader, action: "REVIEW" })).state).toBe("REVIEWED");
+    await expect(transitionDeliveryEvidence(db, new MockDeliveryEvidenceStore(), { ...reader, action: "VERIFY_INTEGRITY" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    expect((await transitionDeliveryEvidence(db, store, { ...reader, action: "VERIFY_INTEGRITY" })).state).toBe("INTEGRITY_VERIFIED");
+    await expect(transitionDeliveryEvidence(db, store, { ...reader, action: "VERIFY_INTEGRITY" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    expect((await db.delivery.findUniqueOrThrow({ where: { id: a.deliveryId } })).status).toBe("IN_TRANSIT");
+    const row = await db.deliveryEvidence.findFirstOrThrow({ where: { tenantId: a.tenantId, deliveryId: a.deliveryId, state: "INTEGRITY_VERIFIED" } });
+    const events = await db.auditEvent.findMany({ where: { entityType: "DeliveryEvidence", entityId: row.id } });
+    expect(events.map((event) => event.action).sort()).toEqual(["DELIVERY_EVIDENCE_INTEGRITY_VERIFIED", "DELIVERY_EVIDENCE_READ", "DELIVERY_EVIDENCE_REVIEWED", "DELIVERY_EVIDENCE_SUBMITTED"].sort());
+    expect(JSON.stringify({ row, events })).not.toContain(result.reference);
+  });
+
+  it("rejects cross-buyer access, substituted deliveries, forged references, unauthorized actors and duplicate bytes", async () => {
+    const result = await submit(a, `isolated-${tag}`);
+    await expect(submit(a, `isolated-${tag}`)).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    await expect(submitDeliveryEvidence(db, store, { ...context(b, b.submitter), deliveryId: a.deliveryId, assignmentId: a.assignmentId, kind: "PHOTO", bytes: Buffer.from("wrong-buyer") })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    await expect(readDeliveryEvidence(db, store, { ...context(b, b.reviewer), deliveryId: a.deliveryId, reference: result.reference })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    await expect(readDeliveryEvidence(db, store, { ...context(a, b.reviewer), reference: result.reference })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    await expect(readDeliveryEvidence(db, store, { ...context(a, a.reviewer), deliveryId: b.deliveryId, reference: result.reference })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    await expect(readDeliveryEvidence(db, store, { ...context(a, a.reviewer), reference: "x".repeat(43) })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    await expect(readDeliveryEvidence(db, store, { ...context(a, a.reviewer), staffSessionId: "invalid", reference: result.reference })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    const future = later(86400000);
+    const session = await db.staffSession.create({ data: { staffUserId: a.reviewer.actorStaffUserId, tokenHash: randomBytes(32).toString("hex"), mfaVerifiedAt: future, expiresAt: later(2 * 86400000) } });
+    await expect(readDeliveryEvidence(db, store, { ...context(a, a.reviewer), staffSessionId: session.id, mfaVerifiedAt: future, now: future, reference: result.reference })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    process.env.JATA_FOODS_ENV = "production";
+    try { await expect(readDeliveryEvidence(db, store, { ...context(a, a.reviewer), reference: result.reference })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError); }
+    finally { process.env.JATA_FOODS_ENV = "test"; }
+  });
+
+  it("rolls back a rejection when its audit fails", async () => {
+    const result = await submit(a, `rollback-${tag}`);
+    const failingDb = db.$extends({ query: { auditEvent: { async create({ args, query }) {
+      if (args.data.action === "DELIVERY_EVIDENCE_REJECTED") throw new Error("synthetic audit outage");
+      return query(args);
+    } } } }) as unknown as PrismaClient;
+    const action = { ...context(a, a.reviewer), reference: result.reference, action: "REJECT" as const };
+    await expect(transitionDeliveryEvidence(failingDb, store, action)).rejects.toThrow("synthetic audit outage");
+    expect((await readDeliveryEvidence(db, store, action)).state).toBe("SUBMITTED");
+    expect((await transitionDeliveryEvidence(db, store, action)).state).toBe("REJECTED");
+  });
+
+  it("serializes competing integrity acceptance and rejection", async () => {
+    for (let iteration = 0; iteration < 4; iteration++) {
+      const result = await submit(a, `race-${tag}-${iteration}`);
+      const base = { ...context(a, a.reviewer), reference: result.reference };
+      await transitionDeliveryEvidence(db, store, { ...base, action: "REVIEW" });
+      const outcomes = await Promise.allSettled([
+        transitionDeliveryEvidence(db, store, { ...base, action: "REJECT" }),
+        transitionDeliveryEvidence(db, store, { ...base, action: "VERIFY_INTEGRITY" }),
+      ]);
+      expect(outcomes.filter((item) => item.status === "fulfilled")).toHaveLength(1);
+      const row = await db.deliveryEvidence.findFirstOrThrow({ where: { tenantId: a.tenantId, digest: (await import("node:crypto")).createHash("sha256").update(`race-${tag}-${iteration}`).digest("hex") } });
+      expect(["REJECTED", "INTEGRITY_VERIFIED"]).toContain(row.state);
+      expect(await db.auditEvent.count({ where: { entityId: row.id, action: { in: ["DELIVERY_EVIDENCE_REJECTED", "DELIVERY_EVIDENCE_INTEGRITY_VERIFIED"] } } })).toBe(1);
+    }
+  });
+});

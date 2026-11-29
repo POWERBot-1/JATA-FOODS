@@ -150,6 +150,18 @@ enum PaymentStatus {
   REFUND_PENDING
   REFUNDED
 }
+// Sandbox evidence workflow; integrity verification is not delivery verification.
+enum DeliveryEvidenceState {
+  SUBMITTED
+  REVIEWED
+  INTEGRITY_VERIFIED
+  REJECTED
+}
+enum DeliveryEvidenceKind {
+  HANDOVER_STATEMENT
+  PHOTO
+}
+
 enum ConsentChannel {
   WHATSAPP
   SMS
@@ -178,6 +190,9 @@ model StaffUser {
   ownerBootstrapState OwnerBootstrapState?
   supplierReviews Supplier[] @relation("SupplierReviewer")
   approvedSuppliers Supplier[] @relation("SupplierApprover")
+  evidenceMemberships DeliveryEvidenceMembership[]
+  evidenceSubmissions DeliveryEvidence[] @relation("EvidenceSubmitter")
+  evidenceReviews DeliveryEvidence[] @relation("EvidenceReviewer")
   supplierReferralCodes SupplierReferralCode[]
   deliveryPartnerReviews DeliveryPartner[] @relation("DeliveryPartnerReviewer")
   deliveryPartnerApprovals DeliveryPartner[] @relation("DeliveryPartnerApprover")
@@ -228,6 +243,7 @@ model Buyer {
   consents      MessagingConsent[]
   productPrices ProductPrice[]
   whatsappConversations WhatsAppConversation[]
+  evidenceTenant DeliveryEvidenceTenant?
 }
 
 model BuyerContact {
@@ -547,6 +563,7 @@ model Delivery {
   order            CustomerOrder  @relation(fields: [orderId], references: [id])
   assignments      DeliveryAssignment[]
   trackingEvents   DeliveryTrackingEvent[]
+  evidence         DeliveryEvidence[]
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
   @@index([status, createdAt])
@@ -664,8 +681,57 @@ model DeliveryAssignment {
   delivery    Delivery                @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
   driver      DeliveryDriver          @relation(fields: [driverId], references: [id])
   trackingEvents DeliveryTrackingEvent[]
+  evidence DeliveryEvidence[]
+  @@unique([id, deliveryId])
   @@index([deliveryId, status])
   @@index([driverId, status, expiresAt])
+}
+
+// This tenant is scoped to one Buyer for the new sandbox evidence service only.
+// It does not make the existing global delivery APIs multi-tenant.
+model DeliveryEvidenceTenant {
+  id          String @id @default(cuid())
+  buyerId     String @unique
+  buyer       Buyer @relation(fields: [buyerId], references: [id])
+  memberships DeliveryEvidenceMembership[]
+  evidence    DeliveryEvidence[]
+}
+
+model DeliveryEvidenceMembership {
+  tenantId    String
+  staffId     String
+  canSubmit   Boolean @default(false)
+  canReview   Boolean @default(false)
+  active      Boolean @default(false)
+  tenant      DeliveryEvidenceTenant @relation(fields: [tenantId], references: [id])
+  staff       StaffUser @relation(fields: [staffId], references: [id])
+  @@id([tenantId, staffId])
+}
+
+model DeliveryEvidence {
+  id            String @id @default(cuid())
+  tenantId      String
+  deliveryId    String
+  assignmentId  String
+  kind          DeliveryEvidenceKind
+  state         DeliveryEvidenceState @default(SUBMITTED)
+  referenceHash String @unique
+  referenceExpiresAt DateTime
+  objectKey     String @unique
+  digest        String
+  sizeBytes     Int
+  submittedById String
+  reviewedById  String?
+  submittedAt   DateTime @default(now())
+  reviewedAt    DateTime?
+  verifiedAt    DateTime?
+  tenant        DeliveryEvidenceTenant @relation(fields: [tenantId], references: [id])
+  delivery      Delivery @relation(fields: [deliveryId], references: [id])
+  assignment    DeliveryAssignment @relation(fields: [assignmentId, deliveryId], references: [id, deliveryId])
+  submittedBy   StaffUser @relation("EvidenceSubmitter", fields: [submittedById], references: [id])
+  reviewedBy    StaffUser? @relation("EvidenceReviewer", fields: [reviewedById], references: [id])
+  @@unique([tenantId, digest])
+  @@index([tenantId, deliveryId, state])
 }
 
 model DeliveryTrackingEvent {

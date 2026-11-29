@@ -10,6 +10,8 @@ An expired OFFERED token can transition its own assignment to EXPIRED once, but 
 
 ## Status and remaining gates
 
+A separate default-off sandbox proof slice adds buyer-scoped staff memberships, evidence metadata, expiring opaque references, duplicate-digest rejection, independent staff review and mock byte-integrity checking without changing delivery status. See `DELIVERY_PROOF_ARCHITECTURE.md` for its substantial limitations; it does not provide a production verifier, secure storage, application-wide tenant isolation or independently established delivery. PostgreSQL and stress evidence must be checked on the exact head before reporting test results.
+
 The proposed evidence lifecycle is in `DELIVERY_PROOF_ARCHITECTURE.md`. A review-only SQL trigger and dedicated CI fixture test application ORM, nested and raw UPDATE/DELETE/TRUNCATE rejection, transactional rollback and concurrent audit appends on the disposable CI database. This is not a deployed database guard, production migration, protection from privileged owners, external tamper evidence or tenant isolation. These limited fixture tests passed on `23ba0b53ed2bca12ef6e04c3864fdd5c5720c4ac` in [push CI 46249348739](https://github.com/POWERBot-1/JATA-FOODS/actions/runs/46249348739) and [PR CI 46249353836](https://github.com/POWERBot-1/JATA-FOODS/actions/runs/46249353836); subsequent changes require their own exact-head checks.
 
 - **PASS (limited scope):** [Push CI 46243133181](https://github.com/POWERBot-1/JATA-FOODS/actions/runs/46243133181) passed the full test suite with disposable PostgreSQL, typecheck, lint and build on exact commit `e17d7b98fd6e424f172136ae6b72af286c7521e1`. Local sandbox cannot download the Prisma engine or run PostgreSQL. This does not establish all Phase 25 invariants.
