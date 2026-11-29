@@ -1,5 +1,7 @@
 # Phase 24 — Delivery partner network and fulfilment
 
+**Phase 25 restriction:** Driver approval now fails closed pending independent document verification. The legacy `VERIFY_DOCUMENTS` action records staff attestation of references, not verification. Existing approved records are not evidence of independent checks. Selected delivery APIs also require explicit buyer, staff, driver and partner grants; see `PHASE_25_DELIVERY_HARDENING.md`.
+
 ## Boundaries
 - This phase stays in `POWERBot-1/JATA-FOODS`; no JATA AFTERCALL changes.
 - Driver/partner applications remain APPLIED until OWNER/OPERATIONS verification and approval.

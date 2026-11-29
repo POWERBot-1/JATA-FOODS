@@ -167,6 +167,28 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     }
   });
 
+  it("rejects unknown driver-review actions and reason codes without changing state or audit", async () => {
+    const driverId = await driver();
+    const badAction = { driverId, ...actor(), action: "UNKNOWN" } as unknown as Parameters<typeof reviewDeliveryDriver>[1];
+    const badReason = { driverId, ...actor(), action: "SUSPEND", reasonCode: "UNCONTROLLED_TEXT" } as unknown as Parameters<typeof reviewDeliveryDriver>[1];
+    await expect(reviewDeliveryDriver(db, badAction)).rejects.toBeInstanceOf(DeliveryDriverReviewRejectedError);
+    await expect(reviewDeliveryDriver(db, badReason)).rejects.toBeInstanceOf(DeliveryDriverReviewRejectedError);
+    expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).status).toBe("APPROVED");
+    expect(await db.auditEvent.count({ where: { entityType: "DeliveryDriver", entityId: driverId } })).toBe(0);
+  });
+
+  it("does not approve a driver solely from staff-submitted document references", async () => {
+    const driverId = await driver();
+    await db.deliveryDriver.update({ where: { id: driverId }, data: { status: "UNDER_REVIEW" } });
+    await reviewDeliveryDriver(db, { driverId, ...actor(), action: "VERIFY_DOCUMENTS", licenceEvidenceRef: "docs/licence-123",
+      licenceValidUntil: later(86400000), insuranceEvidenceRef: "docs/insurance-123", insuranceValidUntil: later(86400000),
+      foodHandlingEvidenceRef: "docs/food-123", foodHandlingValidUntil: later(86400000) });
+    expect(await db.auditEvent.count({ where: { entityId: driverId, action: "DELIVERY_DRIVER_DOCUMENTS_STAFF_ATTESTED" } })).toBe(1);
+    await expect(reviewDeliveryDriver(db, { driverId, ...actor(), action: "APPROVE" })).rejects.toBeInstanceOf(DeliveryDriverReviewRejectedError);
+    expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).status).toBe("UNDER_REVIEW");
+    expect(await db.auditEvent.count({ where: { entityId: driverId, action: { in: ["DELIVERY_DRIVER_APPROVED", "DELIVERY_DRIVER_DOCUMENTS_VERIFIED"] } } })).toBe(0);
+  });
+
   it("denies staff and bearer replays after scope revocation without altering assignments", async () => {
     const deliveryId = await job(), driverId = await driver(), issued = await offer(deliveryId, driverId);
     const driverKey = { tenantId_driverId: { tenantId, driverId } };

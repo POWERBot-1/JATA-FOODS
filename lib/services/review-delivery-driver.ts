@@ -48,8 +48,12 @@ export async function reviewDeliveryDriver(
 ): Promise<{ driverId: string; status: "UNDER_REVIEW" | "APPROVED" | "REJECTED" | "SUSPENDED" }> {
   const now = input.now ?? new Date();
   if (!isDeliveryTenantId(input.tenantId) || !input.driverId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
-      !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now)) {
-    throw new DeliveryDriverReviewRejectedError("Valid driver, active staff session and recent MFA are required");
+      !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now) ||
+      !["START_REVIEW", "VERIFY_DOCUMENTS", "APPROVE", "REJECT", "SUSPEND"].includes(input.action) ||
+      ((input.action === "REJECT" || input.action === "SUSPEND") && !["DOCUMENTS_INCOMPLETE", "INSURANCE_INVALID", "LICENCE_INVALID", "FOOD_HANDLING_NON_COMPLIANT", "DUPLICATE_APPLICATION", "FRAUD_RISK", "OTHER"].includes(input.reasonCode)) ||
+      (input.action === "VERIFY_DOCUMENTS" && (typeof input.licenceEvidenceRef !== "string" || typeof input.insuranceEvidenceRef !== "string" ||
+        typeof input.foodHandlingEvidenceRef !== "string" || !(input.licenceValidUntil instanceof Date) || !(input.insuranceValidUntil instanceof Date) || !(input.foodHandlingValidUntil instanceof Date)))) {
+    throw new DeliveryDriverReviewRejectedError("Valid driver, action, active staff session and recent MFA are required");
   }
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -120,7 +124,8 @@ export async function reviewDeliveryDriver(
                 !Number.isFinite(input.foodHandlingValidUntil.getTime()) || input.foodHandlingValidUntil <= now) {
               throw new DeliveryDriverReviewRejectedError("Current licence, insurance and food-handling evidence are required");
             }
-            auditAction = "DELIVERY_DRIVER_DOCUMENTS_VERIFIED";
+            // These are operator-supplied references, not independently verified documents.
+            auditAction = "DELIVERY_DRIVER_DOCUMENTS_STAFF_ATTESTED";
             auditMetadata = {
               licenceEvidenceHash: createHash("sha256").update(refs[0]).digest("hex"),
               insuranceEvidenceHash: createHash("sha256").update(refs[1]).digest("hex"),
@@ -129,26 +134,9 @@ export async function reviewDeliveryDriver(
             break;
           }
           case "APPROVE":
-            if (driver.status !== "UNDER_REVIEW" ||
-                !driver.licenceEvidenceRef || !driver.licenceValidUntil || driver.licenceValidUntil <= now ||
-                !driver.insuranceEvidenceRef || !driver.insuranceValidUntil || driver.insuranceValidUntil <= now ||
-                !driver.foodHandlingEvidenceRef || !driver.foodHandlingValidUntil || driver.foodHandlingValidUntil <= now ||
-                Number(driver.capacityKg) <= 0 || !driver.vehicleType.trim() || !driver.vehicleRegistration.trim()) {
-              throw new DeliveryDriverReviewRejectedError("Current identity, licence, insurance and food-handling evidence are required");
-            }
-            if (driver.partnerId) {
-              const partner = await tx.deliveryPartner.findUnique({
-                where: { id: driver.partnerId },
-                select: { status: true, foodHandlingVerified: true, foodHandlingValidUntil: true },
-              });
-              if (!partner || partner.status !== "APPROVED" || !partner.foodHandlingVerified ||
-                  !partner.foodHandlingValidUntil || partner.foodHandlingValidUntil <= now) {
-                throw new DeliveryDriverReviewRejectedError("Driver's delivery partner is not approved with current food-handling evidence");
-              }
-            }
-            nextStatus = "APPROVED";
-            auditAction = "DELIVERY_DRIVER_APPROVED";
-            break;
+            // A staff-submitted reference cannot establish document authenticity.
+            // No independent driver-document verifier or approved issuer is integrated.
+            throw new DeliveryDriverReviewRejectedError("Independent driver document verification is not implemented");
           case "REJECT":
             if (driver.status !== "APPLIED" && driver.status !== "UNDER_REVIEW") throw new DeliveryDriverReviewRejectedError();
             nextStatus = "REJECTED";
@@ -175,10 +163,6 @@ export async function reviewDeliveryDriver(
           updateData.insuranceValidUntil = input.insuranceValidUntil;
           updateData.foodHandlingEvidenceRef = input.foodHandlingEvidenceRef.trim();
           updateData.foodHandlingValidUntil = input.foodHandlingValidUntil;
-        }
-        if (input.action === "APPROVE") {
-          updateData.approvedAt = now;
-          updateData.approvedBy = { connect: { id: actor.id } };
         }
         if (input.action === "REJECT" || input.action === "SUSPEND") {
           updateData.reviewNotes = input.reasonCode;
