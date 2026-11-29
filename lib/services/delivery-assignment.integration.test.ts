@@ -6,6 +6,8 @@ import { offerDeliveryAssignment } from "./offer-delivery-assignment";
 import { DeliveryAssignmentResponseRejectedError, respondToDeliveryAssignment } from "./respond-to-delivery-assignment";
 import { DeliveryTransitionRejectedError, transitionDelivery } from "./transition-delivery";
 import { sweepExpiredDeliveryAssignments } from "./expire-delivery-assignments";
+import { confirmDeliveryAvailability, DeliveryAvailabilityRejectedError } from "./confirm-delivery-availability";
+import type { PrismaClient } from "@/generated/prisma/client";
 
 const db = createDbClient();
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
@@ -45,7 +47,9 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     await db.auditEvent.deleteMany({ where: { OR: [
       { entityType: "Delivery", entityId: { in: deliveryIds } },
       { entityType: "DeliveryAssignment", entityId: { in: assignments.map((a) => a.id) } },
+      { entityType: "DeliveryDriver", entityId: { in: drivers } },
     ] } });
+    await db.idempotencyRecord.deleteMany({ where: { scope: { in: drivers.map((id) => `delivery-availability:${id}`) } } });
     await db.deliveryTrackingEvent.deleteMany({ where: { deliveryId: { in: deliveryIds } } });
     await db.deliveryAssignment.deleteMany({ where: { deliveryId: { in: deliveryIds } } });
     await db.delivery.deleteMany({ where: { id: { in: deliveryIds } } });
@@ -266,6 +270,37 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     await offer(deliveryId, await driver());
     expect((await transitionDelivery(db, cancellation)).replayed).toBe(true);
     expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe("ASSIGNED");
+  });
+
+  it("reconfirms an eligible driver's availability exactly once after cancellation", async () => {
+    const deliveryId = await job(), driverId = await driver(), issued = await offer(deliveryId, driverId);
+    await respond(issued.assignmentId, issued.responseToken, "ACCEPT");
+    const input = { driverId, ...actor(), driverConfirmed: true as const, idempotencyKey: randomUUID() };
+    await expect(confirmDeliveryAvailability(db, input)).rejects.toBeInstanceOf(DeliveryAvailabilityRejectedError);
+    await transitionDelivery(db, { deliveryId, assignmentId: issued.assignmentId, ...actor(), action: "CANCEL", reasonCode: "OTHER" });
+    const [a, b] = await Promise.all([confirmDeliveryAvailability(db, input), confirmDeliveryAvailability(db, input)]);
+    expect([a, b].filter((r) => !r.replayed)).toHaveLength(1);
+    expect(await db.auditEvent.count({ where: { entityId: driverId, action: "DELIVERY_AVAILABILITY_CONFIRMED" } })).toBe(1);
+    expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("AVAILABLE");
+    await db.deliveryDriver.update({ where: { id: driverId }, data: { status: "SUSPENDED", availabilityStatus: "UNAVAILABLE" } });
+    await expect(confirmDeliveryAvailability(db, { ...input, idempotencyKey: randomUUID() })).rejects.toBeInstanceOf(DeliveryAvailabilityRejectedError);
+    expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("UNAVAILABLE");
+  });
+
+  it("rolls back assignment, delivery, driver and tracking changes if the audit write fails", async () => {
+    const deliveryId = await job(), driverId = await driver(), issued = await offer(deliveryId, driverId);
+    await respond(issued.assignmentId, issued.responseToken, "ACCEPT");
+    const failingDb = db.$extends({ query: { auditEvent: { async create({ args, query }) {
+      if (args.data.entityId === issued.assignmentId && args.data.action === "DELIVERY_CANCEL") throw new Error("synthetic audit outage");
+      return query(args);
+    } } } }) as unknown as PrismaClient;
+    await expect(transitionDelivery(failingDb, { deliveryId, assignmentId: issued.assignmentId, ...actor(), action: "CANCEL", reasonCode: "OTHER" })).rejects.toThrow("synthetic audit outage");
+    expect((await db.deliveryAssignment.findUniqueOrThrow({ where: { id: issued.assignmentId } })).status).toBe("ACCEPTED");
+    expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe("ACCEPTED");
+    expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("BUSY");
+    expect(await db.deliveryTrackingEvent.count({ where: { assignmentId: issued.assignmentId, noteCode: "STAFF_CANCEL" } })).toBe(0);
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_CANCEL" } })).toBe(0);
+    expect((await transitionDelivery(db, { deliveryId, assignmentId: issued.assignmentId, ...actor(), action: "CANCEL", reasonCode: "OTHER" })).replayed).toBe(false);
   });
 
   it("serializes a competing acceptance and cancellation without a duplicate active assignment", async () => {
