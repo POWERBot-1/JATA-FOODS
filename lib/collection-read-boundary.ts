@@ -9,8 +9,9 @@ export async function boundedCollectionRead<T>(read: (databaseStarted: () => voi
   const lease = acquireCollectionRead();
   if (!lease) throw new CollectionReadBusy("Collection read capacity exhausted");
 
-  // A database-started rejection is ambiguous: quarantine rather than reuse.
-  // A successful read or an error before database work started can release.
+  // Failures and late successes after database work starts are ambiguous:
+  // quarantine rather than reuse. Timely successes retain the legacy release
+  // behavior; they are not independently verified against PostgreSQL.
   const work = Promise.resolve().then(() => read(lease.databaseStarted)).then(
     result => { lease.finish(true); return result; },
     error => { lease.finish(false); throw error; },

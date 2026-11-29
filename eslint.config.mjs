@@ -17,7 +17,7 @@ export default [
   },
   // The pages router strips getServerSideProps-only imports; app-router code uses the server-only wrapper.
   {
-    files: ["pages/collections/*.tsx", "lib/collection-data.ts", "lib/collection-data-node.ts", "lib/collection-db-timeout.integration.test.ts", "lib/collection-termination.integration.test.ts"],
+    files: ["pages/collections/*.tsx", "lib/collection-data.ts", "lib/collection-data-node.ts", "lib/collection-db-timeout.integration.test.ts", "lib/collection-termination.integration.test.ts", "lib/collection-late-termination.integration.test.ts"],
     rules: { "no-restricted-imports": "off" },
   },
 ];

@@ -27,6 +27,14 @@ describe("ambiguous database failure containment", () => {
       expect(log.mock.calls.length).toBeLessThanOrEqual(4);
       expect(JSON.stringify(log.mock.calls)).not.toContain("private data");
       expect(collectionReadDiagnostics().occupied).toBe(2); // no production reset/unquarantine API
+      // A late success is also only a promise settlement, not independent proof.
+      let resolve!: (value: number) => void;
+      const late = new Promise<number>(yes => { resolve = yes; });
+      const lateResult = boundedCollectionRead(mark => { mark(); return late; }).catch(error => error);
+      await vi.advanceTimersByTimeAsync(COLLECTION_READ_WAIT_MS);
+      expect(await lateResult).toBeInstanceOf(CollectionReadTimeout);
+      resolve(1); await vi.advanceTimersByTimeAsync(0);
+      expect(collectionReadDiagnostics()).toMatchObject({ occupied: 3, quarantined: 3, verification: "not-available" });
     } finally { log.mockRestore(); vi.useRealTimers(); }
   });
 });

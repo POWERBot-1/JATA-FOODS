@@ -2,12 +2,17 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { Client } from 'pg';
 
 const url = 'postgresql://ci:ci@127.0.0.1:5432/jata_foods_ci?schema=public';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 export async function collectionNetworkHangSmoke() {
   if (process.env.GITHUB_ACTIONS !== 'true' || process.env.DATABASE_URL !== url) throw new Error('Disposable CI database required');
   let mode = 'hang', maximum = 0;
+  const app = `jata_proxy_${randomUUID().replaceAll('-', '')}`;
+  const observer = new Client({ connectionString: url });
+  await observer.connect();
   const sockets = new Set(), connections = new Set();
   const proxy = net.createServer(socket => {
     sockets.add(socket); maximum = Math.max(maximum, sockets.size);
@@ -31,7 +36,7 @@ export async function collectionNetworkHangSmoke() {
   let proc, exited;
   async function start() {
     proc = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-H', '127.0.0.1', '-p', String(port)], {
-      env: { ...process.env, NODE_ENV: 'production', DATABASE_URL: `postgresql://ci:ci@127.0.0.1:${proxy.address().port}/jata_foods_ci?schema=public` }, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, NODE_ENV: 'production', DATABASE_URL: `postgresql://ci:ci@127.0.0.1:${proxy.address().port}/jata_foods_ci?schema=public&application_name=${app}` }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let log = ''; proc.stdout.on('data', data => { log += data; }); proc.stderr.on('data', data => { log += data; });
     exited = once(proc, 'exit');
@@ -104,16 +109,26 @@ export async function collectionNetworkHangSmoke() {
     await checkBusy();
     mode = 'forward';
     for (const connection of connections) { connection.hold = false; for (const data of connection.buffered) connection.socket.write(data); connection.buffered = []; }
-    const untilRecovered = Date.now() + 6000; let final;
-    do { final = await fetch(`${base}/api/collections/eggs?page=1`, { signal: AbortSignal.timeout(5000) }); if (final.status !== 200) await delay(100); } while (final.status !== 200 && Date.now() < untilRecovered);
-    assert.equal(final.status, 200, 'capacity did not recover after withheld responses were delivered');
+    // Late promise settlement does not release capacity without an operation-
+    // specific independent proof, even if these responses eventually arrive.
+    await delay(1000);
+    await checkBusy();
+    await stop();
+    // Only in this disposable direct-PostgreSQL test, independently verify that
+    // all sessions for this isolated process are gone before starting another.
+    const noSessions = async () => (await observer.query('SELECT pid FROM pg_stat_activity WHERE application_name=$1', [app])).rows.length === 0;
+    const sessionsBy = Date.now() + 5000;
+    while (!(await noSessions()) && Date.now() < sessionsBy) await delay(50);
+    assert(await noSessions(), 'old test sessions survived process termination');
+    await start();
     const concurrent = await Promise.all(Array.from({ length: 8 }, () => fetch(`${base}/api/collections/eggs?page=1`, { signal: AbortSignal.timeout(10000) })));
     assert(concurrent.every(response => response.status === 200), `concurrent recovery statuses: ${concurrent.map(response => response.status)}`);
     assert(maximum <= 8, `pool exceeded 8 concurrent sockets: ${maximum}`);
-    console.log(`PASS: local DB proxy handshake failures quarantined until isolated restart; eight withheld responses survive four client disconnects and 15s stall; successful completion recovers capacity (max ${maximum} sockets)`);
+    console.log(`PASS: local proxy: handshakes and late responses retained capacity; independent old-session check plus isolated restart recovered eight reads (max ${maximum} sockets)`);
   } finally {
     await stop();
     for (const socket of sockets) socket.destroy();
     await new Promise(resolve => proxy.close(resolve));
+    await observer.end();
   }
 }
