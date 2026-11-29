@@ -114,6 +114,33 @@ enum DeliveryStatus {
   RETURNED
   CANCELLED
 }
+enum DeliveryPartnerStatus {
+  APPLIED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+enum DeliveryDriverStatus {
+  APPLIED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+enum DeliveryAssignmentStatus {
+  OFFERED
+  ACCEPTED
+  DECLINED
+  EXPIRED
+  CANCELLED
+  COMPLETED
+}
+enum DriverAvailabilityStatus {
+  UNAVAILABLE
+  AVAILABLE
+  BUSY
+}
 enum PaymentStatus {
   CREATED
   PENDING
@@ -152,6 +179,10 @@ model StaffUser {
   supplierReviews Supplier[] @relation("SupplierReviewer")
   approvedSuppliers Supplier[] @relation("SupplierApprover")
   supplierReferralCodes SupplierReferralCode[]
+  deliveryPartnerReviews DeliveryPartner[] @relation("DeliveryPartnerReviewer")
+  deliveryPartnerApprovals DeliveryPartner[] @relation("DeliveryPartnerApprover")
+  deliveryDriverReviews DeliveryDriver[] @relation("DeliveryDriverReviewer")
+  deliveryDriverApprovals DeliveryDriver[] @relation("DeliveryDriverApprover")
 }
 
 model StaffSession {
@@ -288,6 +319,7 @@ model Product {
   name            String
   description     String?
   baseUnit        String
+  unitWeightKg    Decimal?      @db.Decimal(10, 3)
   packDescription String?
   storageType     String
   requiresColdChain Boolean     @default(false)
@@ -502,8 +534,10 @@ model StockMovement {
 
 model Delivery {
   id               String         @id @default(cuid())
-  orderId          String
+  orderId          String         @unique
   status           DeliveryStatus @default(PENDING)
+  estimatedWeightKg Decimal?      @db.Decimal(10, 3)
+  requiresColdChain Boolean       @default(false)
   carrierName      String?
   driverReference  String?
   trackingReference String?       @unique
@@ -511,6 +545,8 @@ model Delivery {
   deliveredAt      DateTime?
   proofOfDeliveryRef String?
   order            CustomerOrder  @relation(fields: [orderId], references: [id])
+  assignments      DeliveryAssignment[]
+  trackingEvents   DeliveryTrackingEvent[]
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
   @@index([status, createdAt])
@@ -531,6 +567,124 @@ model Payment {
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
   @@index([orderId, status])
+}
+
+
+model DeliveryPartner {
+  id                    String                 @id @default(cuid())
+  legalName             String
+  tradingName           String?
+  phoneE164             String                 @unique
+  email                 String?
+  county                String
+  locality              String
+  status                DeliveryPartnerStatus  @default(APPLIED)
+  acquisitionSource     String                 @default("WEBSITE")
+  acquisitionRef        String?
+  foodHandlingVerified  Boolean                @default(false)
+  foodHandlingEvidenceRef String?
+  foodHandlingValidUntil DateTime?
+  reviewedAt            DateTime?
+  reviewedByStaffUserId String?
+  approvedAt            DateTime?
+  approvedByStaffUserId String?
+  reviewNotes           String?
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+  drivers               DeliveryDriver[]
+  reviewedBy            StaffUser?             @relation("DeliveryPartnerReviewer", fields: [reviewedByStaffUserId], references: [id])
+  approvedBy            StaffUser?             @relation("DeliveryPartnerApprover", fields: [approvedByStaffUserId], references: [id])
+  @@index([status, county])
+}
+
+model DeliveryDriver {
+  id                    String                  @id @default(cuid())
+  partnerId             String?
+  fullName              String
+  phoneE164             String                  @unique
+  email                 String?
+  county                String
+  locality              String
+  status                DeliveryDriverStatus    @default(APPLIED)
+  vehicleType           String
+  vehicleRegistration   String
+  capacityKg            Decimal                 @db.Decimal(10, 2)
+  coldChainCapable      Boolean                 @default(false)
+  licenceEvidenceRef    String?
+  licenceValidUntil     DateTime?
+  insuranceEvidenceRef  String?
+  insuranceValidUntil   DateTime?
+  foodHandlingEvidenceRef String?
+  foodHandlingValidUntil DateTime?
+  availabilityStatus    DriverAvailabilityStatus @default(UNAVAILABLE)
+  availabilityConfirmedAt DateTime?
+  reviewedAt            DateTime?
+  reviewedByStaffUserId String?
+  approvedAt            DateTime?
+  approvedByStaffUserId String?
+  reviewNotes           String?
+  createdAt             DateTime                @default(now())
+  updatedAt             DateTime                @updatedAt
+  partner               DeliveryPartner?        @relation(fields: [partnerId], references: [id])
+  serviceAreas          DeliveryServiceArea[]
+  assignments           DeliveryAssignment[]
+  trackingEvents        DeliveryTrackingEvent[]
+  reviewedBy            StaffUser?              @relation("DeliveryDriverReviewer", fields: [reviewedByStaffUserId], references: [id])
+  approvedBy            StaffUser?              @relation("DeliveryDriverApprover", fields: [approvedByStaffUserId], references: [id])
+  @@index([status, county, locality])
+  @@index([availabilityStatus, availabilityConfirmedAt])
+}
+
+model DeliveryServiceArea {
+  id         String         @id @default(cuid())
+  driverId   String
+  county     String
+  locality   String
+  isActive   Boolean        @default(true)
+  createdAt  DateTime       @default(now())
+  driver     DeliveryDriver @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  @@unique([driverId, county, locality])
+  @@index([county, locality, isActive])
+}
+
+model DeliveryAssignment {
+  id          String                  @id @default(cuid())
+  deliveryId  String
+  driverId    String
+  status      DeliveryAssignmentStatus @default(OFFERED)
+  responseTokenHash String? @unique
+  responseTokenExpiresAt DateTime?
+  offeredAt   DateTime                @default(now())
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  respondedAt DateTime?
+  completedAt DateTime?
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
+  delivery    Delivery                @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  driver      DeliveryDriver          @relation(fields: [driverId], references: [id])
+  trackingEvents DeliveryTrackingEvent[]
+  @@index([deliveryId, status])
+  @@index([driverId, status, expiresAt])
+}
+
+model DeliveryTrackingEvent {
+  id             String         @id @default(cuid())
+  deliveryId     String
+  assignmentId   String?
+  driverId       String?
+  status         DeliveryStatus
+  locality       String?
+  noteCode       String?
+  proofOfDeliveryRef String?
+  recipientAcknowledged Boolean @default(false)
+  occurredAt     DateTime
+  recordedAt     DateTime       @default(now())
+  delivery       Delivery       @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  assignment     DeliveryAssignment? @relation(fields: [assignmentId], references: [id], onDelete: SetNull)
+  driver         DeliveryDriver? @relation(fields: [driverId], references: [id], onDelete: SetNull)
+  @@index([deliveryId, occurredAt])
+  @@index([driverId, occurredAt])
 }
 
 model MessagingConsent {
