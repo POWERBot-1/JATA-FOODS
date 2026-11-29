@@ -158,6 +158,15 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     expect((await sweepExpiredDeliveryAssignments(db, { limit: 50, now: issued.expiresAt })).expired).toBe(0);
   });
 
+  it("recovers a delayed expiry after a worker interruption without duplicating events", async () => {
+    const deliveryId = await job(), issued = await offer(deliveryId, await driver());
+    await sweepExpiredDeliveryAssignments(db, { limit: 50, now: later(600000) });
+    await sweepExpiredDeliveryAssignments(db, { limit: 50, now: later(600001) });
+    expect((await db.deliveryAssignment.findUniqueOrThrow({ where: { id: issued.assignmentId } })).status).toBe("EXPIRED");
+    expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe("PENDING");
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_ASSIGNMENT_EXPIRED" } })).toBe(1);
+  });
+
   it("rolls back a failed expiry audit and recovers on the next sweep", async () => {
     const deliveryId = await job(), issued = await offer(deliveryId, await driver());
     const failingDb = db.$extends({ query: { auditEvent: { async create({ args, query }) {
@@ -328,6 +337,42 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_COMPLETE" } })).toBe(1);
     expect(await db.deliveryTrackingEvent.count({ where: { assignmentId: issued.assignmentId, noteCode: "STAFF_COMPLETE" } })).toBe(1);
     expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("UNAVAILABLE");
+  });
+
+  it("rolls back proof consumption, order, delivery and driver when completion audit fails", async () => {
+    const deliveryId = await job(), driverId = await driver(), issued = await offer(deliveryId, driverId);
+    await respond(issued.assignmentId, issued.responseToken, "ACCEPT");
+    const common = { deliveryId, assignmentId: issued.assignmentId, ...actor() };
+    await transitionDelivery(db, { ...common, action: "PICK_UP" });
+    await transitionDelivery(db, { ...common, action: "IN_TRANSIT" });
+    const nonce = randomBytes(24).toString("base64url");
+    const complete = { ...common, action: "COMPLETE" as const, proofOfDeliveryRef: mockProof(deliveryId, issued.assignmentId, buyerId, nonce), recipientAcknowledged: true as const };
+    const failingDb = db.$extends({ query: { auditEvent: { async create({ args, query }) {
+      if (args.data.entityId === issued.assignmentId && args.data.action === "DELIVERY_COMPLETE") throw new Error("synthetic completion audit outage");
+      return query(args);
+    } } } }) as unknown as PrismaClient;
+    await expect(transitionDelivery(failingDb, complete)).rejects.toThrow("synthetic completion audit outage");
+    const delivery = await db.delivery.findUniqueOrThrow({ where: { id: deliveryId }, include: { order: true } });
+    expect(delivery.status).toBe("IN_TRANSIT"); expect(delivery.order.status).toBe("DISPATCHED");
+    expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("BUSY");
+    expect(await db.idempotencyRecord.count({ where: { scope: "delivery-proof-attestation", key: nonce } })).toBe(0);
+    expect(await db.deliveryTrackingEvent.count({ where: { assignmentId: issued.assignmentId, noteCode: "STAFF_COMPLETE" } })).toBe(0);
+    expect((await transitionDelivery(db, complete)).status).toBe("DELIVERED");
+  });
+
+  it("serializes transit and failure updates without releasing the driver", async () => {
+    const deliveryId = await job(), driverId = await driver(), issued = await offer(deliveryId, driverId);
+    await respond(issued.assignmentId, issued.responseToken, "ACCEPT");
+    const common = { deliveryId, assignmentId: issued.assignmentId, ...actor() };
+    await transitionDelivery(db, { ...common, action: "PICK_UP" });
+    const results = await Promise.allSettled([
+      transitionDelivery(db, { ...common, action: "IN_TRANSIT" }),
+      transitionDelivery(db, { ...common, action: "FAIL", reasonCode: "OTHER" }),
+    ]);
+    expect(results.some((item) => item.status === "fulfilled")).toBe(true);
+    expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe("FAILED");
+    expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("BUSY");
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_FAIL" } })).toBe(1);
   });
 
   it("rolls back pickup and order changes if tracking persistence fails", async () => {

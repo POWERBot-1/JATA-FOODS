@@ -20,12 +20,25 @@ function authorized(request: NextRequest) {
 export async function GET(request: NextRequest) {
   if (!authorized(request)) return json({ error: "Not found" }, 404);
   const now = new Date();
+  const countThreshold = Number(process.env.DELIVERY_EXPIRY_ALERT_COUNT ?? "50");
+  const ageThreshold = Number(process.env.DELIVERY_EXPIRY_ALERT_AGE_SECONDS ?? "300");
+  if (!Number.isSafeInteger(countThreshold) || countThreshold < 1 || countThreshold > 100000 ||
+      !Number.isSafeInteger(ageThreshold) || ageThreshold < 1 || ageThreshold > 604800) {
+    return json({ error: "Worker monitoring configuration invalid" }, 503);
+  }
   try {
-    const [expiredOffers, expiredProofs] = await Promise.all([
+    const [expiredOffers, expiredProofs, offerExpiry, tokenExpiry, terminalExpiry] = await Promise.all([
       db.deliveryAssignment.count({ where: { status: "OFFERED", OR: [{ expiresAt: { lte: now } }, { responseTokenExpiresAt: { lte: now } }] } }),
       db.deliveryAssignment.count({ where: { status: { not: "OFFERED" }, responseTokenHash: { not: null }, responseTokenExpiresAt: { lte: now } } }),
+      db.deliveryAssignment.findFirst({ where: { status: "OFFERED", expiresAt: { lte: now } }, orderBy: { expiresAt: "asc" }, select: { expiresAt: true } }),
+      db.deliveryAssignment.findFirst({ where: { status: "OFFERED", responseTokenExpiresAt: { lte: now } }, orderBy: { responseTokenExpiresAt: "asc" }, select: { responseTokenExpiresAt: true } }),
+      db.deliveryAssignment.findFirst({ where: { status: { not: "OFFERED" }, responseTokenHash: { not: null }, responseTokenExpiresAt: { lte: now } }, orderBy: { responseTokenExpiresAt: "asc" }, select: { responseTokenExpiresAt: true } }),
     ]);
-    return json({ checkedAt: now.toISOString(), expiredOffers, expiredProofs }, 200);
+    const times = [offerExpiry?.expiresAt, tokenExpiry?.responseTokenExpiresAt, terminalExpiry?.responseTokenExpiresAt]
+      .filter((date): date is Date => date instanceof Date).map((date) => date.getTime());
+    const oldestAgeSeconds = times.length ? Math.max(0, Math.floor((now.getTime() - Math.min(...times)) / 1000)) : 0;
+    const alert = expiredOffers + expiredProofs >= countThreshold || oldestAgeSeconds >= ageThreshold;
+    return json({ checkedAt: now.toISOString(), expiredOffers, expiredProofs, oldestAgeSeconds, alert }, alert ? 503 : 200);
   } catch { return json({ error: "Worker temporarily unavailable" }, 503); }
 }
 
