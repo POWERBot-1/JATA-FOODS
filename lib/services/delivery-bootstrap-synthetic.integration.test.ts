@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient, db as applicationDb } from "../db";
-import { approveSyntheticBootstrap, requestSyntheticBootstrap, reviewSyntheticBootstrap, revokeSyntheticBootstrapRequest, SyntheticBootstrapRejectedError } from "./delivery-bootstrap-synthetic";
+import { approveSyntheticBootstrap, requestSyntheticBootstrap, reviewSyntheticBootstrap, revokeSyntheticBootstrapRequest, revokeSyntheticReviewAuthority, SyntheticBootstrapRejectedError } from "./delivery-bootstrap-synthetic";
 import { provisionDeliveryGrant, DeliveryGrantRejectedError } from "./provision-delivery-grant";
 
 const db = createDbClient();
@@ -31,7 +31,7 @@ async function fixture() {
 function claims(buyerId: string, newDelegatorId: string) {
   return { version: 1, purpose: "INITIAL", buyerId, tenantId: null as string | null, oldDelegatorId: null as string | null,
     expectedOldVersion: null as number | null, newDelegatorId: newDelegatorId as string | null, grantExpiresAt: later(86400000).getTime() as number | null,
-    representativeHash: "a".repeat(64), requestEvidenceHash: "b".repeat(64), delegationEvidenceHash: "c".repeat(64),
+    representativeHash: "a".repeat(64), requesterPrincipalId: "synthetic-buyer-representative", requestEvidenceHash: "b".repeat(64), delegationEvidenceHash: "c".repeat(64),
     nonce: randomBytes(32).toString("base64url"), expiresAt: later(600000).getTime() };
 }
 function token(payload: object, secret = key) {
@@ -50,7 +50,7 @@ describe.skipIf(!enabled)("synthetic two-party buyer bootstrap on disposable Pos
   afterAll(async () => {
     const requests = await db.deliveryBootstrapRequest.findMany({ where: { buyerId: { in: buyerIds } }, select: { id: true } });
     const tenants = await db.deliveryEvidenceTenant.findMany({ where: { buyerId: { in: buyerIds } }, select: { id: true } });
-    await db.auditEvent.deleteMany({ where: { OR: [ { entityType: "DeliveryBootstrapRequest", entityId: { in: requests.map((r) => r.id) } }, { entityType: "DeliveryGrant", actorId: { in: staffIds } } ] } });
+    await db.auditEvent.deleteMany({ where: { OR: [ { entityType: "DeliveryBootstrapRequest", entityId: { in: requests.map((r) => r.id) } }, { entityType: "DeliveryGrant", actorId: { in: staffIds } }, { entityType: "DeliveryBootstrapAuthority", actorId: { in: staffIds } } ] } });
     await db.deliveryBootstrapRequest.deleteMany({ where: { buyerId: { in: buyerIds } } });
     await db.deliveryBootstrapAuthority.deleteMany({ where: { buyerId: { in: buyerIds } } });
     await db.deliveryEvidenceMembership.deleteMany({ where: { tenantId: { in: tenants.map((t) => t.id) } } });
@@ -102,6 +102,44 @@ describe.skipIf(!enabled)("synthetic two-party buyer bootstrap on disposable Pos
     expect(await db.deliveryEvidenceTenant.count({ where: { buyerId: f.buyer.id } })).toBe(1);
     expect(await db.auditEvent.count({ where: { entityId: request.requestId, action: "SYNTHETIC_BOOTSTRAP_APPROVED" } })).toBe(1);
     await expect(requestSyntheticBootstrap(token(c), now)).rejects.toThrow();
+  });
+
+  it("enforces requester separation and invalidates old reviews after authority revocation and reactivation", async () => {
+    const f = await fixture();
+    const badReview = await requestSyntheticBootstrap(token({ ...claims(f.buyer.id, f.delegator.actorStaffUserId), requesterPrincipalId: f.security.actorStaffUserId }), now);
+    await expect(reviewSyntheticBootstrap(badReview.requestId, f.security)).rejects.toBeInstanceOf(SyntheticBootstrapRejectedError);
+    await revokeSyntheticBootstrapRequest(badReview.requestId, f.security);
+    const badApproval = await requestSyntheticBootstrap(token({ ...claims(f.buyer.id, f.delegator.actorStaffUserId), requesterPrincipalId: f.approver.actorStaffUserId }), now);
+    await reviewSyntheticBootstrap(badApproval.requestId, f.security);
+    await expect(approveSyntheticBootstrap(badApproval.requestId, f.approver)).rejects.toBeInstanceOf(SyntheticBootstrapRejectedError);
+    await revokeSyntheticBootstrapRequest(badApproval.requestId, f.security);
+    const request = await requestSyntheticBootstrap(token(claims(f.buyer.id, f.delegator.actorStaffUserId)), now);
+    await reviewSyntheticBootstrap(request.requestId, f.security);
+    await expect(revokeSyntheticReviewAuthority(f.buyer.id, f.security.actorStaffUserId, 0, f.security)).rejects.toBeInstanceOf(SyntheticBootstrapRejectedError);
+    expect(await revokeSyntheticReviewAuthority(f.buyer.id, f.security.actorStaffUserId, 0, f.approver)).toEqual({ revoked: true, version: 1 });
+    await expect(approveSyntheticBootstrap(request.requestId, f.approver)).rejects.toBeInstanceOf(SyntheticBootstrapRejectedError);
+    // Synthetic fixture only: a future authorized reactivation preserves the incremented version.
+    await db.deliveryBootstrapAuthority.update({ where: { buyerId_staffId: { buyerId: f.buyer.id, staffId: f.security.actorStaffUserId } }, data: { active: true } });
+    await expect(approveSyntheticBootstrap(request.requestId, f.approver)).rejects.toBeInstanceOf(SyntheticBootstrapRejectedError);
+    expect(await db.deliveryEvidenceTenant.count({ where: { buyerId: f.buyer.id } })).toBe(0);
+    expect(await db.auditEvent.count({ where: { actorId: f.approver.actorStaffUserId, entityType: "DeliveryBootstrapAuthority", action: "SYNTHETIC_REVIEW_AUTHORITY_REVOKED" } })).toBe(1);
+  });
+
+  it("serializes reviewer authority revocation against approval and denies later replays", async () => {
+    const f = await fixture();
+    const request = await requestSyntheticBootstrap(token(claims(f.buyer.id, f.delegator.actorStaffUserId)), now);
+    await reviewSyntheticBootstrap(request.requestId, f.security);
+    const results = await Promise.allSettled([
+      approveSyntheticBootstrap(request.requestId, f.approver),
+      revokeSyntheticReviewAuthority(f.buyer.id, f.security.actorStaffUserId, 0, f.approver),
+    ]);
+    expect(results.some((result) => result.status === "fulfilled")).toBe(true);
+    const approvalCount = await db.auditEvent.count({ where: { entityId: request.requestId, action: "SYNTHETIC_BOOTSTRAP_APPROVED" } });
+    expect(approvalCount).toBe(results[0].status === "fulfilled" ? 1 : 0);
+    expect(await db.deliveryEvidenceTenant.count({ where: { buyerId: f.buyer.id } })).toBe(approvalCount);
+    if (results[1].status === "fulfilled") {
+      await expect(approveSyntheticBootstrap(request.requestId, f.approver)).rejects.toBeInstanceOf(SyntheticBootstrapRejectedError);
+    }
   });
 
   it("requires separate active scoped reviewers, fresh sessions and rollback on target revocation", async () => {

@@ -978,6 +978,7 @@ model DeliveryBootstrapAuthority {
   canReview Boolean @default(false)
   canApprove Boolean @default(false)
   expiresAt DateTime?
+  version Int @default(0)
   @@id([buyerId, staffId])
 }
 
@@ -994,12 +995,14 @@ model DeliveryBootstrapRequest {
   newDelegatorId String?
   grantExpiresAt DateTime?
   representativeHash String
+  requesterPrincipalId String
   requestEvidenceHash String
   delegationEvidenceHash String
   challengeExpiresAt DateTime
   reviewerId String?
   reviewerSessionId String?
   reviewerMfaAt DateTime?
+  reviewerAuthorityVersion Int?
   approverId String?
   createdAt DateTime @default(now())
   reviewedAt DateTime?

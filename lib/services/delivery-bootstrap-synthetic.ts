@@ -27,7 +27,7 @@ async function withDb<T>(run: (db: PrismaClient) => Promise<T>): Promise<T> {
 
 type Claims = { purpose: "INITIAL" | "REPLACE" | "REVOKE"; buyerId: string; tenantId: string | null;
   oldDelegatorId: string | null; expectedOldVersion: number | null; newDelegatorId: string | null;
-  grantExpiresAt: number | null; representativeHash: string; requestEvidenceHash: string; delegationEvidenceHash: string;
+  grantExpiresAt: number | null; representativeHash: string; requesterPrincipalId: string; requestEvidenceHash: string; delegationEvidenceHash: string;
   nonce: string; expiresAt: number };
 type Principal = { actorStaffUserId: string; staffSessionId: string; mfaVerifiedAt: Date; now?: Date };
 
@@ -41,10 +41,10 @@ function parseClaim(token: string, now: Date, key: string): Claims {
   try { object = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8")); } catch { return reject(); }
   if (!object || typeof object !== "object" || Array.isArray(object)) return reject();
   const c = object as Record<string, unknown>;
-  const fields = ["version", "purpose", "buyerId", "tenantId", "oldDelegatorId", "expectedOldVersion", "newDelegatorId", "grantExpiresAt", "representativeHash", "requestEvidenceHash", "delegationEvidenceHash", "nonce", "expiresAt"];
+  const fields = ["version", "purpose", "buyerId", "tenantId", "oldDelegatorId", "expectedOldVersion", "newDelegatorId", "grantExpiresAt", "representativeHash", "requesterPrincipalId", "requestEvidenceHash", "delegationEvidenceHash", "nonce", "expiresAt"];
   if (Object.keys(c).length !== fields.length || Object.keys(c).some((k) => !fields.includes(k)) || c.version !== 1 ||
       !["INITIAL", "REPLACE", "REVOKE"].includes(String(c.purpose)) || !id(c.buyerId) ||
-      !hashFormat(c.representativeHash) || !hashFormat(c.requestEvidenceHash) || !hashFormat(c.delegationEvidenceHash) ||
+      !hashFormat(c.representativeHash) || !id(c.requesterPrincipalId) || !hashFormat(c.requestEvidenceHash) || !hashFormat(c.delegationEvidenceHash) ||
       c.requestEvidenceHash === c.delegationEvidenceHash || typeof c.nonce !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(c.nonce) ||
       Buffer.from(c.nonce, "base64url").toString("base64url") !== c.nonce || typeof c.expiresAt !== "number" || !Number.isSafeInteger(c.expiresAt) ||
       c.expiresAt <= now.getTime() || c.expiresAt > now.getTime() + 15 * 60000) return reject();
@@ -71,6 +71,7 @@ async function authorized(tx: Prisma.TransactionClient, buyerId: string, princip
       !user.mfaEnforced || !user.mfaCredential?.verifiedAt || !user.mfaCredential.enabledAt ||
       principal.mfaVerifiedAt < user.mfaCredential.verifiedAt || principal.mfaVerifiedAt < user.mfaCredential.enabledAt ||
       !authority?.active || !authority[capability] || !authority.expiresAt || authority.expiresAt <= now) return reject();
+  return authority.version;
 }
 
 async function audit(tx: Prisma.TransactionClient, requestId: string, actorId: string | null, action: string, metadata: Prisma.InputJsonValue, now: Date) {
@@ -95,9 +96,9 @@ export async function requestSyntheticBootstrap(token: string, now = new Date())
     const slot = c.purpose === "INITIAL" ? `INITIAL:${c.buyerId}` : `DELEGATOR:${c.tenantId}:${c.oldDelegatorId}`;
     const request = await tx.deliveryBootstrapRequest.create({ data: { purpose: c.purpose, activeKey: slot, challengeHash: digest(c.nonce), buyerId: c.buyerId,
       tenantId: c.tenantId, oldDelegatorId: c.oldDelegatorId, expectedOldVersion: c.expectedOldVersion, newDelegatorId: c.newDelegatorId,
-      grantExpiresAt: c.grantExpiresAt === null ? null : new Date(c.grantExpiresAt), representativeHash: c.representativeHash,
+      grantExpiresAt: c.grantExpiresAt === null ? null : new Date(c.grantExpiresAt), representativeHash: c.representativeHash, requesterPrincipalId: c.requesterPrincipalId,
       requestEvidenceHash: c.requestEvidenceHash, delegationEvidenceHash: c.delegationEvidenceHash, challengeExpiresAt: new Date(c.expiresAt), createdAt: now } });
-    await audit(tx, request.id, null, "SYNTHETIC_BOOTSTRAP_REQUESTED", { buyerId: c.buyerId, purpose: c.purpose, representativeHash: c.representativeHash,
+    await audit(tx, request.id, null, "SYNTHETIC_BOOTSTRAP_REQUESTED", { buyerId: c.buyerId, purpose: c.purpose, representativeHash: c.representativeHash, requesterPrincipalId: c.requesterPrincipalId,
       requestEvidenceHash: c.requestEvidenceHash, delegationEvidenceHash: c.delegationEvidenceHash }, now);
     return { requestId: request.id };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }));
@@ -109,12 +110,12 @@ export async function reviewSyntheticBootstrap(requestId: string, principal: Pri
   if (!id(requestId)) return reject();
   return withDb((db) => db.$transaction(async (tx) => {
     const r = await tx.deliveryBootstrapRequest.findUnique({ where: { id: requestId } });
-    if (!r || r.status !== "PENDING" || r.challengeExpiresAt <= now || r.newDelegatorId === principal.actorStaffUserId || r.oldDelegatorId === principal.actorStaffUserId) return reject();
-    await authorized(tx, r.buyerId, principal, "SECURITY", "canReview", now);
+    if (!r || r.status !== "PENDING" || r.challengeExpiresAt <= now || r.requesterPrincipalId === principal.actorStaffUserId || r.newDelegatorId === principal.actorStaffUserId || r.oldDelegatorId === principal.actorStaffUserId) return reject();
+    const reviewerAuthorityVersion = await authorized(tx, r.buyerId, principal, "SECURITY", "canReview", now);
     await tx.deliveryBootstrapRequest.update({ where: { id: r.id }, data: { status: "REVIEWED", reviewerId: principal.actorStaffUserId,
-      reviewerSessionId: principal.staffSessionId, reviewerMfaAt: principal.mfaVerifiedAt, reviewedAt: now } });
+      reviewerSessionId: principal.staffSessionId, reviewerMfaAt: principal.mfaVerifiedAt, reviewerAuthorityVersion, reviewedAt: now } });
     await audit(tx, r.id, principal.actorStaffUserId, "SYNTHETIC_BOOTSTRAP_REVIEWED", { buyerId: r.buyerId, purpose: r.purpose,
-      requestEvidenceHash: r.requestEvidenceHash, delegationEvidenceHash: r.delegationEvidenceHash }, now);
+      requestEvidenceHash: r.requestEvidenceHash, delegationEvidenceHash: r.delegationEvidenceHash, reviewerAuthorityVersion }, now);
     return { reviewed: true };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }));
 }
@@ -139,10 +140,11 @@ export async function approveSyntheticBootstrap(requestId: string, principal: Pr
   return withDb((db) => db.$transaction(async (tx) => {
     const r = await tx.deliveryBootstrapRequest.findUnique({ where: { id: requestId } });
     if (!r || r.status !== "REVIEWED" || r.challengeExpiresAt <= now || !r.reviewerId || !r.reviewerSessionId || !r.reviewerMfaAt ||
-        r.reviewerId === principal.actorStaffUserId || r.newDelegatorId === principal.actorStaffUserId || r.oldDelegatorId === principal.actorStaffUserId ||
+        r.reviewerId === principal.actorStaffUserId || r.requesterPrincipalId === principal.actorStaffUserId || r.reviewerAuthorityVersion === null || r.newDelegatorId === principal.actorStaffUserId || r.oldDelegatorId === principal.actorStaffUserId ||
         (r.grantExpiresAt && r.grantExpiresAt <= now)) return reject();
     await authorized(tx, r.buyerId, principal, "OWNER", "canApprove", now);
-    await authorized(tx, r.buyerId, { actorStaffUserId: r.reviewerId, staffSessionId: r.reviewerSessionId, mfaVerifiedAt: r.reviewerMfaAt }, "SECURITY", "canReview", now);
+    const currentReviewVersion = await authorized(tx, r.buyerId, { actorStaffUserId: r.reviewerId, staffSessionId: r.reviewerSessionId, mfaVerifiedAt: r.reviewerMfaAt }, "SECURITY", "canReview", now);
+    if (currentReviewVersion !== r.reviewerAuthorityVersion) return reject();
     const buyer = await tx.buyer.findUnique({ where: { id: r.buyerId }, include: { evidenceTenant: true } });
     if (!buyer || buyer.status !== "ACTIVE" || (r.purpose === "INITIAL" ? !!buyer.evidenceTenant : buyer.evidenceTenant?.id !== r.tenantId)) return reject();
     if (r.newDelegatorId) {
@@ -170,5 +172,20 @@ export async function approveSyntheticBootstrap(requestId: string, principal: Pr
     await tx.deliveryBootstrapRequest.update({ where: { id: r.id }, data: { status: "APPROVED", tenantId: tenant.id, activeKey: null, approverId: principal.actorStaffUserId, completedAt: now } });
     await audit(tx, r.id, principal.actorStaffUserId, "SYNTHETIC_BOOTSTRAP_APPROVED", { buyerId: r.buyerId, tenantId: tenant.id, purpose: r.purpose, reviewerId: r.reviewerId }, now);
     return { tenantId: tenant.id };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }));
+}
+
+/** Synthetic fixture authority revocation; reactivation never restores earlier reviews. */
+export async function revokeSyntheticReviewAuthority(buyerId: string, reviewerId: string, expectedVersion: number, principal: Principal) {
+  const now = principal.now ?? new Date(); gate(now);
+  if (!id(buyerId) || !id(reviewerId) || reviewerId === principal.actorStaffUserId || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) return reject();
+  return withDb((db) => db.$transaction(async (tx) => {
+    await authorized(tx, buyerId, principal, "OWNER", "canApprove", now);
+    const authority = await tx.deliveryBootstrapAuthority.findUnique({ where: { buyerId_staffId: { buyerId, staffId: reviewerId } } });
+    if (!authority || !authority.active || !authority.canReview || authority.version !== expectedVersion) return reject();
+    await tx.deliveryBootstrapAuthority.update({ where: { buyerId_staffId: { buyerId, staffId: reviewerId } }, data: { active: false, version: { increment: 1 } } });
+    await tx.auditEvent.create({ data: { actorId: principal.actorStaffUserId, entityType: "DeliveryBootstrapAuthority", entityId: reviewerId,
+      action: "SYNTHETIC_REVIEW_AUTHORITY_REVOKED", metadata: { buyerId, reviewerId, oldVersion: expectedVersion, version: expectedVersion + 1 }, createdAt: now } });
+    return { revoked: true, version: expectedVersion + 1 };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }));
 }
