@@ -68,9 +68,9 @@ describe.skipIf(!enabled)("synthetic two-party buyer bootstrap on disposable Pos
     process.env.ENABLE_DELIVERY_BOOTSTRAP_SYNTHETIC = "false";
     try { await expect(requestSyntheticBootstrap(token(c), now)).rejects.toBeInstanceOf(SyntheticBootstrapRejectedError); }
     finally { process.env.ENABLE_DELIVERY_BOOTSTRAP_SYNTHETIC = "true"; }
-    process.env.NODE_ENV = "production";
+    Object.assign(process.env, { NODE_ENV: "production" });
     try { await expect(requestSyntheticBootstrap(token(c), now)).rejects.toBeInstanceOf(SyntheticBootstrapRejectedError); }
-    finally { process.env.NODE_ENV = "test"; }
+    finally { Object.assign(process.env, { NODE_ENV: "test" }); }
     expect(await db.deliveryBootstrapRequest.count({ where: { buyerId: f.buyer.id } })).toBe(0);
   });
 
@@ -127,6 +127,29 @@ describe.skipIf(!enabled)("synthetic two-party buyer bootstrap on disposable Pos
     await expect(approveSyntheticBootstrap(request.requestId, { ...f.approver, now: later(6 * 60000) })).rejects.toBeInstanceOf(SyntheticBootstrapRejectedError);
     await revokeSyntheticBootstrapRequest(request.requestId, f.security);
     await expect(approveSyntheticBootstrap(request.requestId, f.approver)).rejects.toBeInstanceOf(SyntheticBootstrapRejectedError);
+  });
+
+  it("rolls back buyer binding and grant when transactional audit fails, then recovers", async () => {
+    if (process.env.DATABASE_URL !== "postgresql://ci:ci@127.0.0.1:5432/jata_foods_ci?schema=public") throw new Error("Disposable CI database required");
+    const f = await fixture();
+    const request = await requestSyntheticBootstrap(token(claims(f.buyer.id, f.delegator.actorStaffUserId)), now);
+    await reviewSyntheticBootstrap(request.requestId, f.security);
+    if (!/^[A-Za-z0-9_-]+$/.test(request.requestId)) throw new Error("Invalid synthetic id");
+    const suffix = randomBytes(8).toString("hex"), fn = `bootstrap_failure_${suffix}`, trigger = `bootstrap_failure_trigger_${suffix}`;
+    try {
+      // Trigger targets this synthetic request only and is installed on the fixed disposable CI DB.
+      await db.$executeRawUnsafe(`CREATE FUNCTION "${fn}"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW."entityId" = '${request.requestId}' AND NEW."action" = 'SYNTHETIC_DELEGATOR_GRANTED' THEN RAISE EXCEPTION 'synthetic audit failure'; END IF; RETURN NEW; END $$`);
+      await db.$executeRawUnsafe(`CREATE TRIGGER "${trigger}" BEFORE INSERT ON "AuditEvent" FOR EACH ROW EXECUTE FUNCTION "${fn}"()`);
+      await expect(approveSyntheticBootstrap(request.requestId, f.approver)).rejects.toThrow();
+      expect(await db.deliveryEvidenceTenant.count({ where: { buyerId: f.buyer.id } })).toBe(0);
+      expect((await db.deliveryBootstrapRequest.findUniqueOrThrow({ where: { id: request.requestId } })).status).toBe("REVIEWED");
+      expect(await db.auditEvent.count({ where: { entityId: request.requestId, action: { in: ["SYNTHETIC_BOOTSTRAP_APPROVED", "SYNTHETIC_DELEGATOR_GRANTED"] } } })).toBe(0);
+    } finally {
+      await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${trigger}" ON "AuditEvent"`);
+      await db.$executeRawUnsafe(`DROP FUNCTION IF EXISTS "${fn}"()`);
+    }
+    expect((await approveSyntheticBootstrap(request.requestId, f.approver)).tenantId).toBeTruthy();
+    expect(await db.auditEvent.count({ where: { entityId: request.requestId, action: "SYNTHETIC_DELEGATOR_GRANTED" } })).toBe(1);
   });
 
   it("replaces and revokes delegation only after buyer-scoped two-party review and prevents stale recovery", async () => {
