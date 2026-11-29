@@ -35,7 +35,21 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      cart_postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: cart_ci
+          POSTGRES_PASSWORD: cart_ci
+          POSTGRES_DB: jata_cart_test
+        ports:
+          - 5434:5432
+        options: >-
+          --health-cmd "pg_isready -U cart_ci -d jata_cart_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     env:
+      TEST_CART_DATABASE_URL: postgresql://cart_ci:cart_ci@127.0.0.1:5434/jata_cart_test
       SYNTHETIC_NOTIFICATION_DATABASE_URL: postgresql://synthetic_ci:synthetic_ci@127.0.0.1:5433/jata_notification_test
       DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/jata_foods_ci?schema=public
       JATA_FOODS_INTEGRATION: "1"
@@ -109,6 +123,10 @@ jobs:
             for iteration in {1..3}; do
               echo "Supplier referral idempotency stress iteration $iteration"
               npm test -- lib/services/supplier-referral.integration.test.ts -t "serializes competing retries" || exit $?
+            done
+            for iteration in {1..3}; do
+              echo "Disposable test cart replay and stock conflict stress iteration $iteration"
+              npm test -- lib/services/test-cart.integration.test.ts || exit $?
             done
             # Apply only to the exact throwaway CI database, after normal test cleanup.
             node scripts/ci/install-audit-guard.mjs || exit $?
