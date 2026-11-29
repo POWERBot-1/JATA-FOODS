@@ -26,3 +26,12 @@ it("binds claim and completion to the fixed webhook purpose", async () => {
   expect(mocks.claim).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ scope }));
   expect(mocks.complete).toHaveBeenCalledWith(expect.anything(), { id: event.id, leaseToken: event.leaseToken, scope });
 });
+it("binds failure handling to the same fixed purpose", async () => {
+  process.env.WHATSAPP_WORKER_ENABLED = "true"; process.env.WHATSAPP_WORKER_TOKEN = token;
+  const scope = { aggregateType: "WHATSAPP_WEBHOOK", eventType: "whatsapp.webhook.received" };
+  mocks.claim.mockResolvedValue([{ id: "event-1", leaseToken: "lease-1", ...scope }]);
+  mocks.dispatch.mockRejectedValueOnce(new Error("synthetic failure")); mocks.fail.mockResolvedValue("rescheduled");
+  expect((await POST(req(token))).status).toBe(200);
+  expect(mocks.fail).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: "event-1", leaseToken: "lease-1", scope }));
+  expect(mocks.complete).not.toHaveBeenCalled();
+});
