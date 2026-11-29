@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getVerifiedStaffPrincipal, hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
+import { hasStaffPermission } from "@/lib/domain/authorization";
 import {
   createSupplierReferralLink,
   SupplierReferralLinkRejectedError,
@@ -46,6 +47,7 @@ export async function POST(request: NextRequest) {
   if (!hasTrustedRequestOrigin(request)) return json({ created: false }, 403);
   const verified = await getVerifiedStaffPrincipal(request);
   if (!verified) return json({ created: false }, 401);
+  if (!hasStaffPermission(verified.principal, "supplier:review")) return json({ created: false }, 403);
   if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) {
     return json({ created: false }, 415);
   }
