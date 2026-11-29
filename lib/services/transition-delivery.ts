@@ -1,0 +1,136 @@
+import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { isRecentMfaVerification } from "./staff-sessions";
+
+type Action =
+  | { action: "PICK_UP" }
+  | { action: "IN_TRANSIT" }
+  | { action: "COMPLETE"; proofOfDeliveryRef: string; recipientAcknowledged: true }
+  | { action: "CANCEL"; reasonCode: "DRIVER_UNAVAILABLE" | "DISPATCH_ERROR" | "OTHER" };
+
+export class DeliveryTransitionRejectedError extends Error {
+  constructor() {
+    super("Delivery transition is not authorized or not valid in its current state");
+    this.name = "DeliveryTransitionRejectedError";
+  }
+}
+
+/** Staff-attested progress; no messages, payments, inventory or external dispatch occur here. */
+export async function transitionDelivery(db: PrismaClient, input: Action & {
+  assignmentId: string;
+  deliveryId: string;
+  actorStaffUserId: string;
+  staffSessionId: string;
+  mfaVerifiedAt: Date;
+  now?: Date;
+}): Promise<{ assignmentId: string; deliveryId: string; status: string; replayed: boolean }> {
+  const now = input.now ?? new Date();
+  if (!input.assignmentId.trim() || !input.deliveryId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
+      !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now) ||
+      !["PICK_UP", "IN_TRANSIT", "COMPLETE", "CANCEL"].includes(input.action)) {
+    throw new DeliveryTransitionRejectedError();
+  }
+  if (input.action === "COMPLETE" && (input.recipientAcknowledged !== true ||
+      typeof input.proofOfDeliveryRef !== "string" ||
+      !/^[A-Za-z0-9/_ .-]{8,512}$/.test(input.proofOfDeliveryRef) ||
+      input.proofOfDeliveryRef.trim() !== input.proofOfDeliveryRef)) throw new DeliveryTransitionRejectedError();
+  if (input.action === "CANCEL" && !["DRIVER_UNAVAILABLE", "DISPATCH_ERROR", "OTHER"].includes(input.reasonCode)) {
+    throw new DeliveryTransitionRejectedError();
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await db.$transaction(async (tx) => {
+        const session = await tx.staffSession.findUnique({ where: { id: input.staffSessionId }, select: {
+          staffUserId: true, mfaVerifiedAt: true, expiresAt: true, revokedAt: true,
+        } });
+        const actor = await tx.staffUser.findUnique({ where: { id: input.actorStaffUserId }, select: {
+          id: true, status: true, role: true, mfaEnforced: true,
+          mfaCredential: { select: { verifiedAt: true, enabledAt: true } },
+        } });
+        if (!session || session.staffUserId !== input.actorStaffUserId || session.revokedAt ||
+            session.expiresAt <= now || session.mfaVerifiedAt.getTime() !== input.mfaVerifiedAt.getTime() ||
+            !actor || actor.status !== "ACTIVE" || !["OWNER", "OPERATIONS"].includes(actor.role) || !actor.mfaEnforced ||
+            !actor.mfaCredential?.verifiedAt || !actor.mfaCredential.enabledAt ||
+            input.mfaVerifiedAt < actor.mfaCredential.verifiedAt || input.mfaVerifiedAt < actor.mfaCredential.enabledAt) {
+          throw new DeliveryTransitionRejectedError();
+        }
+        const assignment = await tx.deliveryAssignment.findUnique({ where: { id: input.assignmentId }, select: {
+          id: true, status: true, driverId: true, deliveryId: true,
+          delivery: { select: { id: true, status: true, driverReference: true, proofOfDeliveryRef: true, orderId: true, order: { select: { status: true } } } },
+        } });
+        if (!assignment || assignment.deliveryId !== input.deliveryId) throw new DeliveryTransitionRejectedError();
+        const delivery = assignment.delivery;
+        const result = (status: string, replayed: boolean) => ({ assignmentId: assignment.id, deliveryId: assignment.deliveryId, status, replayed });
+        // Replays do not touch a newer assignment or emit duplicate tracking/audit events.
+        if (input.action === "CANCEL" && assignment.status === "CANCELLED") {
+          const event = await tx.auditEvent.findFirst({ where: { entityType: "DeliveryAssignment", entityId: assignment.id, action: "DELIVERY_CANCEL" }, select: { metadata: true } });
+          const metadata = event?.metadata;
+          if (metadata && typeof metadata === "object" && !Array.isArray(metadata) && metadata.reasonCode === input.reasonCode) return result("CANCELLED", true);
+          throw new DeliveryTransitionRejectedError();
+        }
+        if (input.action === "COMPLETE" && assignment.status === "COMPLETED" && delivery.status === "DELIVERED" &&
+            delivery.proofOfDeliveryRef === input.proofOfDeliveryRef) return result("DELIVERED", true);
+        if (input.action === "PICK_UP" && assignment.status === "ACCEPTED" && delivery.status === "PICKED_UP") return result("PICKED_UP", true);
+        if (input.action === "IN_TRANSIT" && assignment.status === "ACCEPTED" && delivery.status === "IN_TRANSIT") return result("IN_TRANSIT", true);
+        if (delivery.driverReference !== assignment.driverId) throw new DeliveryTransitionRejectedError();
+
+        let next: "PENDING" | "PICKED_UP" | "IN_TRANSIT" | "DELIVERED";
+        if (input.action === "CANCEL") {
+          if (!((assignment.status === "OFFERED" && delivery.status === "ASSIGNED") ||
+                (assignment.status === "ACCEPTED" && delivery.status === "ACCEPTED")) ||
+              delivery.order.status !== "READY_FOR_DISPATCH") throw new DeliveryTransitionRejectedError();
+          next = "PENDING";
+        } else if (input.action === "PICK_UP") {
+          if (assignment.status !== "ACCEPTED" || delivery.status !== "ACCEPTED" || delivery.order.status !== "READY_FOR_DISPATCH") throw new DeliveryTransitionRejectedError();
+          next = "PICKED_UP";
+        } else if (input.action === "IN_TRANSIT") {
+          if (assignment.status !== "ACCEPTED" || delivery.status !== "PICKED_UP" || delivery.order.status !== "DISPATCHED") throw new DeliveryTransitionRejectedError();
+          next = "IN_TRANSIT";
+        } else {
+          if (assignment.status !== "ACCEPTED" || delivery.status !== "IN_TRANSIT" || delivery.order.status !== "DISPATCHED") throw new DeliveryTransitionRejectedError();
+          next = "DELIVERED";
+        }
+
+        if ((input.action === "CANCEL" && assignment.status === "ACCEPTED") || input.action === "COMPLETE") {
+          const other = await tx.deliveryAssignment.findFirst({ where: { id: { not: assignment.id }, driverId: assignment.driverId, status: "ACCEPTED" }, select: { id: true } });
+          if (other) throw new DeliveryTransitionRejectedError();
+          // A driver must explicitly reconfirm availability after a job; do not revive suspended drivers.
+          await tx.deliveryDriver.updateMany({ where: { id: assignment.driverId, availabilityStatus: "BUSY" }, data: { availabilityStatus: "UNAVAILABLE", availabilityConfirmedAt: null } });
+        }
+        if (input.action === "CANCEL" || input.action === "COMPLETE") {
+          await tx.deliveryAssignment.update({ where: { id: assignment.id }, data: {
+            status: input.action === "CANCEL" ? "CANCELLED" : "COMPLETED",
+            ...(input.action === "COMPLETE" ? { completedAt: now } : {}),
+            responseTokenHash: null, responseTokenExpiresAt: null,
+          } });
+        }
+        await tx.delivery.update({ where: { id: delivery.id }, data: {
+          status: next,
+          ...(input.action === "CANCEL" ? { driverReference: null } : {}),
+          ...(input.action === "PICK_UP" ? { dispatchedAt: now } : {}),
+          ...(input.action === "COMPLETE" ? { deliveredAt: now, proofOfDeliveryRef: input.proofOfDeliveryRef } : {}),
+        } });
+        if (input.action === "PICK_UP" || input.action === "COMPLETE") {
+          await tx.customerOrder.update({ where: { id: delivery.orderId }, data: { status: input.action === "PICK_UP" ? "DISPATCHED" : "DELIVERED" } });
+        }
+        await tx.deliveryTrackingEvent.create({ data: {
+          deliveryId: assignment.deliveryId, assignmentId: assignment.id, driverId: assignment.driverId, status: next,
+          noteCode: `STAFF_${input.action}`, occurredAt: now, recordedAt: now,
+          ...(input.action === "COMPLETE" ? { proofOfDeliveryRef: input.proofOfDeliveryRef, recipientAcknowledged: true } : {}),
+        } });
+        await tx.auditEvent.create({ data: {
+          actorId: actor.id, action: `DELIVERY_${input.action}`, entityType: "DeliveryAssignment", entityId: assignment.id,
+          metadata: { deliveryId: assignment.deliveryId, driverId: assignment.driverId, fromStatus: delivery.status, toStatus: next,
+            ...(input.action === "CANCEL" ? { reasonCode: input.reasonCode } : {}) }, createdAt: now,
+        } });
+        return result(next, false);
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new Error("Delivery transition retry limit exceeded");
+}

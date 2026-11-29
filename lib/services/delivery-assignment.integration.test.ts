@@ -48,6 +48,7 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     await db.delivery.deleteMany({ where: { id: { in: deliveryIds } } });
     await db.customerOrder.deleteMany({ where: { id: { in: orders } } });
     await db.deliveryDriver.deleteMany({ where: { id: { in: drivers } } });
+    await db.deliveryPartner.deleteMany({ where: { id: { in: partners } } });
     await db.product.deleteMany({ where: { id: productId } });
     await db.productCategory.deleteMany({ where: { id: categoryId } });
     await db.deliverySite.deleteMany({ where: { id: siteId } });
@@ -182,6 +183,73 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_ASSIGNMENT_ACCEPTED" } })).toBe(1);
     expect(await db.deliveryTrackingEvent.count({ where: { assignmentId: issued.assignmentId, noteCode: "DRIVER_ACCEPTED" } })).toBe(1);
     expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("BUSY");
+  });
+
+  it.each([
+    ["suspended", { status: "SUSPENDED" as const }],
+    ["verification revoked", { foodHandlingVerified: false }],
+    ["food handling expired", { foodHandlingValidUntil: now }],
+  ])("rejects acceptance when partner is %s after the offer", async (_label, change) => {
+    const partner = await db.deliveryPartner.create({ data: {
+      legalName: "Synthetic partner", phoneE164: `+254${randomBytes(6).toString("hex")}`,
+      county: "Nairobi", locality: "Westlands", status: "APPROVED", foodHandlingVerified: true, foodHandlingValidUntil: later(86400000),
+    } });
+    partners.push(partner.id);
+    const deliveryId = await job(), driverId = await driver();
+    await db.deliveryDriver.update({ where: { id: driverId }, data: { partnerId: partner.id } });
+    const issued = await offer(deliveryId, driverId);
+    await db.deliveryPartner.update({ where: { id: partner.id }, data: change });
+    await expect(respond(issued.assignmentId, issued.responseToken, "ACCEPT")).rejects.toBeInstanceOf(DeliveryAssignmentResponseRejectedError);
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_ASSIGNMENT_ACCEPTED" } })).toBe(0);
+    expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("AVAILABLE");
+  });
+
+  it("tracks pickup, transit and proof-backed completion exactly once and requires renewed availability", async () => {
+    const deliveryId = await job(), driverId = await driver();
+    const issued = await offer(deliveryId, driverId);
+    await respond(issued.assignmentId, issued.responseToken, "ACCEPT");
+    const common = { deliveryId, assignmentId: issued.assignmentId, ...actor() };
+    await expect(transitionDelivery(db, { ...common, action: "COMPLETE", proofOfDeliveryRef: "proof/test-123", recipientAcknowledged: true })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+    const pickup = await Promise.all([transitionDelivery(db, { ...common, action: "PICK_UP" }), transitionDelivery(db, { ...common, action: "PICK_UP" })]);
+    expect(pickup.filter((r) => !r.replayed)).toHaveLength(1);
+    await transitionDelivery(db, { ...common, action: "IN_TRANSIT" });
+    const complete = { ...common, action: "COMPLETE" as const, proofOfDeliveryRef: "proof/test-123", recipientAcknowledged: true as const };
+    expect((await transitionDelivery(db, complete)).status).toBe("DELIVERED");
+    expect((await transitionDelivery(db, complete)).replayed).toBe(true);
+    await expect(transitionDelivery(db, { ...complete, proofOfDeliveryRef: "proof/other-123" })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+    const delivery = await db.delivery.findUniqueOrThrow({ where: { id: deliveryId }, include: { order: true } });
+    expect(delivery.status).toBe("DELIVERED");
+    expect(delivery.order.status).toBe("DELIVERED");
+    expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("UNAVAILABLE");
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_COMPLETE" } })).toBe(1);
+    expect(await db.deliveryTrackingEvent.count({ where: { assignmentId: issued.assignmentId, noteCode: "STAFF_COMPLETE", recipientAcknowledged: true } })).toBe(1);
+  });
+
+  it("cancels an accepted assignment atomically and permits a different driver to be offered the job", async () => {
+    const deliveryId = await job(), driverId = await driver();
+    const issued = await offer(deliveryId, driverId);
+    await respond(issued.assignmentId, issued.responseToken, "ACCEPT");
+    const cancellation = { deliveryId, assignmentId: issued.assignmentId, ...actor(), action: "CANCEL" as const, reasonCode: "DRIVER_UNAVAILABLE" as const };
+    const [a, b] = await Promise.all([transitionDelivery(db, cancellation), transitionDelivery(db, cancellation)]);
+    expect([a, b].filter((r) => !r.replayed)).toHaveLength(1);
+    await expect(transitionDelivery(db, { ...cancellation, reasonCode: "OTHER" })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+    expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("UNAVAILABLE");
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_CANCEL" } })).toBe(1);
+    await expect(respond(issued.assignmentId, issued.responseToken, "ACCEPT")).rejects.toBeInstanceOf(DeliveryAssignmentResponseRejectedError);
+    await offer(deliveryId, await driver());
+    expect((await transitionDelivery(db, cancellation)).replayed).toBe(true);
+    expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe("ASSIGNED");
+  });
+
+  it("rejects unauthorized or post-pickup cancellation without side effects", async () => {
+    const deliveryId = await job(), driverId = await driver();
+    const issued = await offer(deliveryId, driverId);
+    await respond(issued.assignmentId, issued.responseToken, "ACCEPT");
+    const common = { deliveryId, assignmentId: issued.assignmentId, ...actor() };
+    await expect(transitionDelivery(db, { ...common, staffSessionId: "invalid", action: "PICK_UP" })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+    await transitionDelivery(db, { ...common, action: "PICK_UP" });
+    await expect(transitionDelivery(db, { ...common, action: "CANCEL", reasonCode: "OTHER" })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_CANCEL" } })).toBe(0);
   });
 
   it.each([
