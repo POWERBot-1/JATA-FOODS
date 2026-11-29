@@ -47,6 +47,10 @@ async function browserAcceptance(productId) {
       });
       const p = await context.newPage();
       async function capture(label) {
+        // Next may stream metadata after the destination heading during client navigation.
+        // Wait for navigation activity and its actual title before document-level checks.
+        await p.waitForLoadState('networkidle');
+        await p.waitForFunction(() => document.title.trim().length > 0);
         await p.evaluate(async () => {
           const images = Array.from(document.images);
           images.forEach((img) => { img.loading = 'eager'; });
