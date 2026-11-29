@@ -107,13 +107,16 @@ export function canAccessBuyerRecord(
   permission: "buyer:read" | "buyer:write",
   ownBuyerId?: string,
 ): boolean {
+  void ownBuyerId; // retained for compatibility; never used as proof of authority.
   if (!principal || principal.authenticated !== true || principal.status !== "ACTIVE") return false;
   if (!requestedBuyerId || !principal.mfaVerified) return false;
 
   // Staff access is governed by explicit staff permissions. Buyer principals are
   // not represented by StaffRole and must use a separate verified buyer session.
   if (principal.subject.startsWith("buyer:")) {
-    return permission === "buyer:read" && ownBuyerId === requestedBuyerId;
+    // There is no verified customer-session authority yet; a subject prefix
+    // and a caller-supplied buyer ID are not proof of buyer membership.
+    return false;
   }
   return hasStaffPermission(principal, permission);
 }

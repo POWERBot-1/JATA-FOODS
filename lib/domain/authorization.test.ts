@@ -56,9 +56,9 @@ describe("staff authorization policy", () => {
 });
 
 describe("buyer record scope policy", () => {
-  it("permits a buyer principal to read only its own buyer record", () => {
+  it("denies a claimed buyer principal until customer identity is authoritative", () => {
     const buyer = principal({ subject: "buyer:buyer_123", role: "SUPPORT" });
-    expect(canAccessBuyerRecord(buyer, "buyer_123", "buyer:read", "buyer_123")).toBe(true);
+    expect(canAccessBuyerRecord(buyer, "buyer_123", "buyer:read", "buyer_123")).toBe(false);
     expect(canAccessBuyerRecord(buyer, "buyer_456", "buyer:read", "buyer_123")).toBe(false);
     expect(canAccessBuyerRecord(buyer, "buyer_123", "buyer:write", "buyer_123")).toBe(false);
   });

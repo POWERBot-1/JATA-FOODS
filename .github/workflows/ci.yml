@@ -49,6 +49,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      BUYER_IDENTITY_LAB_DATABASE_URL: postgresql://buyer_identity_lab_runtime:buyer_identity_ci@127.0.0.1:5434/jata_cart_test
       INVENTORY_LAB_DATABASE_URL: postgresql://inventory_lab_reader:inventory_lab_ci@127.0.0.1:5434/jata_cart_test
       TEST_CART_DATABASE_URL: postgresql://cart_ci:cart_ci@127.0.0.1:5434/jata_cart_test
       SYNTHETIC_NOTIFICATION_DATABASE_URL: postgresql://synthetic_ci:synthetic_ci@127.0.0.1:5433/jata_notification_test
@@ -137,6 +138,10 @@ jobs:
               echo "Supplier qualification audit chronology stress iteration $iteration"
               npm test -- lib/services/review-supplier-application.integration.test.ts -t "requires food-safety evidence before approval" || exit $?
             done
+            for iteration in {1..3}; do
+              echo "Buyer identity revocation and replay stress iteration $iteration"
+              npm test -- lib/services/buyer-identity-lab.integration.test.ts || exit $?
+            done
             # Apply only to the exact throwaway CI database, after normal test cleanup.
             node scripts/ci/install-audit-guard.mjs || exit $?
             JATA_AUDIT_GUARD_INTEGRATION=1 npm test -- lib/services/audit-append-only.integration.test.ts || exit $?
@@ -158,12 +163,12 @@ jobs:
         shell: bash
         run: |
           set +e
-          npm test -- lib/services/inventory-boundary.integration.test.ts lib/services/test-cart.integration.test.ts --reporter=verbose --no-color > "$RUNNER_TEMP/inventory-boundary.log" 2>&1
+          npm test -- lib/services/inventory-boundary.integration.test.ts lib/services/test-cart.integration.test.ts lib/services/buyer-identity-lab.integration.test.ts --reporter=verbose --no-color > "$RUNNER_TEMP/inventory-boundary.log" 2>&1
           result=$?
           cat "$RUNNER_TEMP/inventory-boundary.log"
           node - "$RUNNER_TEMP/inventory-boundary.log" <<'NODE'
           const text = require('fs').readFileSync(process.argv[2], 'utf8').slice(-6500).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
-          console.log(`::notice title=Cart and inventory lab test diagnostic::${text}`);
+          console.log(`::notice title=Buyer identity, cart and inventory lab diagnostic::${text}`);
           NODE
           exit "$result"
       - name: Preserve synthetic CI test diagnostics

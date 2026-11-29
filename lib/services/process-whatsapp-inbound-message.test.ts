@@ -113,6 +113,20 @@ describe("WhatsApp buyer conversation identity and safety gates", () => {
     expect(db.whatsAppConversation.update).not.toHaveBeenCalled();
   });
 
+  it("does not authorize buyer commands from an approver contact and consent alone", async () => {
+    for (const text of ["CATALOG", "ADD TEST 1", "CART", "SITES", "QUOTE", "ACCEPT TEST-123 1"]) {
+      const { db, message } = setup({
+        buyerContact: { findMany: vi.fn().mockResolvedValue([{ id: "contact-1", buyerId: "buyer-1", isApprover: true }]) },
+        messagingConsent: { findMany: vi.fn().mockResolvedValue([{ buyerId: "buyer-1", status: "GRANTED" }]) },
+        whatsAppConversation: { upsert: vi.fn().mockResolvedValue({ state: "AUTOMATED", buyerId: "buyer-1", buyerContactId: "contact-1", basket: [] }), update: vi.fn() },
+      });
+      message.text = text;
+      await expect(processWhatsAppInboundMessage(db, { providerMessageId: "wamid.test-1" }))
+        .resolves.toEqual({ outcome: "handoff", reason: "BUYER_AUTHORITY_UNAVAILABLE" });
+      expect(db.whatsAppConversation.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ state: "HUMAN_HANDOFF", lastResponse: null }) }));
+    }
+  });
+
   it("ignores duplicate inbound processing", async () => {
     const { db } = setup();
     (db.whatsAppInboundMessage.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({

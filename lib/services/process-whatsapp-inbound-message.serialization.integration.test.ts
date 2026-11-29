@@ -3,7 +3,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient } from "../db";
 import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
 import { ingestVerifiedWhatsAppWebhook } from "./whatsapp-webhook-ingest";
-import { publishBuyerQuote } from "./publish-buyer-quote";
 
 const db = createDbClient();
 
@@ -18,7 +17,6 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
   let categoryId = "";
   let productId = "";
   let locationId = "";
-  let publisherId = "";
 
   beforeAll(async () => {
     const buyer = await db.buyer.create({
@@ -111,11 +109,6 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
       await db.idempotencyRecord.deleteMany({ where: { scope: { in: [`buyer-quote:${buyerId}`, `buyer-order:${buyerId}`] } } });
       await db.deliverySite.deleteMany({ where: { buyerId } });
     }
-    await db.auditEvent.deleteMany({ where: { actorId: publisherId } });
-    if (publisherId) {
-      await db.staffMfaCredential.deleteMany({ where: { staffUserId: publisherId } });
-      await db.staffUser.delete({ where: { id: publisherId } });
-    }
     await db.whatsAppInboundMessage.deleteMany({ where: { providerMessageId: { in: providerIds } } });
     await db.messagingConsent.deleteMany({ where: { buyerId, address: sender } });
     if (contactId) await db.buyerContact.delete({ where: { id: contactId } });
@@ -130,13 +123,13 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
     await db.$disconnect();
   });
 
-  it("preserves both distinct concurrent ADD messages for one sender", async () => {
+  it("hands off both concurrent ADD messages without buyer authority", async () => {
     const results = await Promise.all(providerIds.map((providerMessageId) =>
       processWhatsAppInboundMessage(db, { providerMessageId }),
     ));
 
     expect(results).toHaveLength(2);
-    expect(results.every((result) => result.outcome === "processed")).toBe(true);
+    expect(results.every((result) => result.outcome === "handoff" && result.reason === "BUYER_AUTHORITY_UNAVAILABLE")).toBe(true);
 
     const conversation = await db.whatsAppConversation.findUnique({
       where: { senderE164: sender },
@@ -144,9 +137,7 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
     });
     expect(conversation?.buyerId).toBe(buyerId);
     expect(conversation?.buyerContactId).toBe(contactId);
-    expect(conversation?.basket).toEqual([
-      expect.objectContaining({ productId, sku: `WASER-${stamp}`, quantityMilli: 3000 }),
-    ]);
+    expect(conversation?.basket).toEqual([]);
     expect(await db.whatsAppInboundMessage.count({
       where: { providerMessageId: { in: providerIds }, processedAt: { not: null } },
     })).toBe(2);
@@ -231,20 +222,11 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
         select: { state: true, basket: true, handoffReason: true },
       });
       expect(conversation).not.toBeNull();
-      if (processingResult.outcome === "processed") {
-        // ADD acquired the sender lock first; STOP then revoked consent.
-        expect(conversation?.state).toBe("AUTOMATED");
-        expect(conversation?.basket).toEqual([
-          expect.objectContaining({ productId, sku: `WASER-${stamp}`, quantityMilli: 1000 }),
-        ]);
-      } else {
-        // STOP acquired the sender lock first; ADD observed revoked consent.
-        expect(processingResult).toMatchObject({
-          outcome: "handoff",
-          reason: "WHATSAPP_CONSENT_NOT_GRANTED_OR_REVOKED",
-        });
-        expect(conversation).toMatchObject({ state: "HUMAN_HANDOFF", basket: [] });
+      expect(processingResult.outcome).toBe("handoff");
+      if (processingResult.outcome === "handoff") {
+        expect(["BUYER_AUTHORITY_UNAVAILABLE", "WHATSAPP_CONSENT_NOT_GRANTED_OR_REVOKED"]).toContain(processingResult.reason);
       }
+      expect(conversation).toMatchObject({ state: "HUMAN_HANDOFF", basket: [] });
     } finally {
       await db.whatsAppConversation.deleteMany({ where: { senderE164: raceSender } });
       await db.whatsAppInboundMessage.deleteMany({ where: { providerMessageId: { in: [addId, stopId] } } });
@@ -257,101 +239,23 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
   });
 
 
-  it("completes catalogue-to-approved-quote-to-explicit-order lifecycle without fulfilment side effects", async () => {
-    const lifecycleIds = ["catalogue", "add", "cart", "quote", "accept", "accept-replay"].map((part) => `wamid.lifecycle-${part}-${stamp}`);
-    await db.whatsAppConversation.update({
-      where: { senderE164: sender },
-      data: { basket: [], state: "AUTOMATED", handoffReason: null, lastAppliedInboundMessageId: null },
-    });
-    const commands = ["CATALOG tomatoes", `ADD WASER-${stamp} 3`, "CART", "QUOTE"];
-    await db.whatsAppInboundMessage.createMany({
-      data: commands.map((text, index) => ({
-        providerMessageId: lifecycleIds[index],
-        fromE164: sender,
-        kind: "text",
-        text,
-        providerTimestamp: new Date(Date.now() + index + 10),
-      })),
-    });
-
-    const catalogue = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[0] });
-    expect(catalogue).toMatchObject({ outcome: "processed" });
-    expect((catalogue as { response?: string }).response).toContain(`WASER-${stamp}`);
-
-    const add = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[1] });
-    expect(add).toMatchObject({ outcome: "processed" });
-
-    const cart = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[2] });
-    expect(cart).toMatchObject({ outcome: "processed" });
-    expect((cart as { response?: string }).response).toContain("3");
-
-    const quoteResult = await processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[3] });
-    expect(quoteResult).toMatchObject({ outcome: "processed" });
-    const quoteNumber = (quoteResult as { response?: string }).response?.match(/Quote ([A-Z0-9-]+) has been created/)?.[1];
-    expect(quoteNumber).toBeTruthy();
-
-    const conversation = await db.whatsAppConversation.findUnique({
-      where: { senderE164: sender },
-      select: { handoffReason: true, state: true },
-    });
-    expect(conversation?.state).toBe("HUMAN_HANDOFF");
-    const quoteId = conversation?.handoffReason?.split(":").at(-1);
-    expect(quoteId).toBeTruthy();
-    expect(await db.quote.findUnique({ where: { id: quoteId! }, select: { status: true } })).toEqual({ status: "DRAFT" });
-
-    const publisher = await db.staffUser.create({
-      data: {
-        email: `whatsapp-lifecycle-publisher-${stamp}@integration.invalid`,
-        displayName: "WhatsApp Lifecycle Publisher",
-        role: "OPERATIONS",
-        status: "ACTIVE",
-        mfaEnforced: true,
-        mfaCredential: {
-          create: {
-            encryptedSecret: "test-encrypted-secret",
-            encryptionKeyVersion: "test-key-v1",
-            verifiedAt: new Date(),
-            enabledAt: new Date(),
-          },
-        },
-      },
-      select: { id: true },
-    });
-    publisherId = publisher.id;
-
-    await publishBuyerQuote(db, { quoteId: quoteId!, actorStaffUserId: publisherId });
-    expect(await db.quote.findUnique({ where: { id: quoteId! }, select: { status: true } })).toEqual({ status: "SENT" });
-    expect(await db.whatsAppConversation.findUnique({
-      where: { senderE164: sender }, select: { state: true, handoffReason: true },
-    })).toEqual({ state: "AUTOMATED", handoffReason: null });
-
-    await db.whatsAppInboundMessage.createMany({
-      data: [4, 5].map((index) => ({
-        providerMessageId: lifecycleIds[index],
-        fromE164: sender,
-        kind: "text",
-        text: "ACCEPT " + quoteNumber + " 1",
-        providerTimestamp: new Date(Date.now() + 20 + index),
-      })),
-    });
-    const acceptResults = await Promise.all([4, 5].map((index) =>
-      processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[index] }),
-    ));
-    expect(acceptResults.every((result) => result.outcome === "processed")).toBe(true);
-    expect(acceptResults.filter((result) => result.outcome === "processed" && result.response?.includes("pending JATA operations approval"))).toHaveLength(1);
-    expect(acceptResults.filter((result) => result.outcome === "processed" && result.response?.includes("Quote or delivery site could not be verified"))).toHaveLength(1);
-    await expect(processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[4] })).resolves.toMatchObject({ outcome: "duplicate" });
-    await expect(processWhatsAppInboundMessage(db, { providerMessageId: lifecycleIds[5] })).resolves.toMatchObject({ outcome: "duplicate" });
-
-    const order = await db.customerOrder.findFirst({
-      where: { buyerId, lines: { some: { productId } } },
-      select: { id: true, status: true, payments: { select: { id: true } }, purchaseOrders: { select: { id: true } }, deliveries: { select: { id: true } } },
-    });
-    expect(order).toMatchObject({ status: "PENDING_APPROVAL", payments: [], purchaseOrders: [], deliveries: [] });
-    expect(await db.customerOrder.count({ where: { buyerId } })).toBe(1);
-    expect(await db.stockMovement.count({ where: { lot: { productId } } })).toBe(0);
-    expect(await db.quote.findUnique({ where: { id: quoteId! }, select: { status: true } })).toEqual({ status: "CONVERTED" });
-    await db.whatsAppInboundMessage.deleteMany({ where: { providerMessageId: { in: lifecycleIds } } });
+  it("rejects buyer commands even after a staff handoff reset, without quote or order side effects", async () => {
+    const commands = ["CATALOG tomatoes", `ADD WASER-${stamp} 3`, "CART", "SITES", "QUOTE", "ACCEPT JQ-TEST 1"];
+    const ids = commands.map((_, index) => `wamid.authority-denied-${stamp}-${index}`);
+    try {
+      await db.whatsAppInboundMessage.createMany({
+        data: commands.map((text, index) => ({ providerMessageId: ids[index], fromE164: sender, kind: "text", text, providerTimestamp: new Date() })),
+      });
+      for (const id of ids) {
+        await db.whatsAppConversation.update({ where: { senderE164: sender }, data: { state: "AUTOMATED", handoffReason: null } });
+        await expect(processWhatsAppInboundMessage(db, { providerMessageId: id })).resolves.toEqual({ outcome: "handoff", reason: "BUYER_AUTHORITY_UNAVAILABLE" });
+      }
+      await expect(processWhatsAppInboundMessage(db, { providerMessageId: ids[0] })).resolves.toMatchObject({ outcome: "duplicate" });
+      expect(await db.quote.count({ where: { buyerId } })).toBe(0);
+      expect(await db.customerOrder.count({ where: { buyerId } })).toBe(0);
+      expect(await db.stockMovement.count({ where: { lot: { productId } } })).toBe(0);
+      expect(await db.whatsAppConversation.findUnique({ where: { senderE164: sender }, select: { basket: true, state: true, lastResponse: true } }))
+        .toEqual({ basket: [], state: "HUMAN_HANDOFF", lastResponse: null });
+    } finally { await db.whatsAppInboundMessage.deleteMany({ where: { providerMessageId: { in: ids } } }); }
   });
-
 });

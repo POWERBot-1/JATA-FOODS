@@ -3,6 +3,7 @@ import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { listMarketplaceProducts } from "./marketplace-catalogue";
 import { persistBuyerQuote } from "./persist-buyer-quote";
 import { convertAcceptedQuoteToOrder } from "./convert-buyer-quote-to-order";
+import { BuyerIdentityUnavailableError, resolveBuyerIdentity } from "./buyer-identity";
 
 interface BasketLine {
   productId: string;
@@ -156,6 +157,20 @@ async function processWhatsAppInboundMessageUnlocked(
     }
     await markProcessed(db, message.id, now);
     return { outcome: "handoff", reason: conversation.handoffReason ?? "HUMAN_HANDOFF_ACTIVE" };
+  }
+
+  // A matched phone and consent do not authenticate a buyer or authorize any
+  // buyer-scoped catalogue, site, basket, quote, or order operation.
+  try {
+    await resolveBuyerIdentity();
+  } catch (error) {
+    if (!(error instanceof BuyerIdentityUnavailableError)) throw error;
+    await db.whatsAppConversation.update({
+      where: { senderE164: message.fromE164 },
+      data: { state: "HUMAN_HANDOFF", handoffReason: "BUYER_AUTHORITY_UNAVAILABLE", lastResponse: null },
+    });
+    await markProcessed(db, message.id, now);
+    return { outcome: "handoff", reason: "BUYER_AUTHORITY_UNAVAILABLE" };
   }
 
   const command = message.text.trim();
