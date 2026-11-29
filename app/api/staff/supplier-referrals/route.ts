@@ -48,7 +48,6 @@ export async function POST(request: NextRequest) {
   const verified = await getVerifiedStaffPrincipal(request);
   if (!verified) return NextResponse.json({ created: false }, { status: 401 });
   if (!hasStaffPermission(verified.principal, "supplier:review")) return NextResponse.json({ created: false }, { status: 403 });
-  if (!hasStaffPermission(verified.principal, "supplier:review")) return NextResponse.json({ created: false }, { status: 403 });
   let body: unknown;
   try {
     const raw = await readLimited(request);
