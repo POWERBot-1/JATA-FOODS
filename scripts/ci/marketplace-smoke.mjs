@@ -9,6 +9,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { collectionNavigationSmoke } from './collection-navigation-smoke.mjs';
 import { collectionStreamSmoke } from './collection-stream-smoke.mjs';
 import { marketplaceKeyboardSmoke } from './marketplace-keyboard-smoke.mjs';
+import { collectionServerBoundarySmoke } from './collection-server-boundary-smoke.mjs';
 
 const url = 'postgresql://ci:ci@127.0.0.1:5432/jata_foods_ci?schema=public';
 if (process.env.GITHUB_ACTIONS !== 'true' || process.env.DATABASE_URL !== url) throw new Error('CI database required');
@@ -44,7 +45,7 @@ async function browserAcceptance(productId) {
   const errors = [];
   try {
     for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['tablet', { width: 768, height: 1024 }], ['mobile', { width: 390, height: 844 }], ['mobile-wide', { width: 430, height: 932 }]]) {
-      const context = await browser.newContext({ viewport, deviceScaleFactor: 1 });
+      const context = await browser.newContext({ viewport, deviceScaleFactor: 1, reducedMotion: 'reduce' });
       await context.route('**/*', (route) => {
         const address = new URL(route.request().url());
         return address.hostname === '127.0.0.1' ? route.continue() : route.abort();
@@ -65,6 +66,17 @@ async function browserAcceptance(productId) {
           broken: Array.from(document.images).filter((img) => !img.complete || img.naturalWidth === 0).map((img) => img.currentSrc) }));
         if (dimensions.scroll > dimensions.width + 1) errors.push(`${name}-${label}: horizontal overflow ${dimensions.scroll}/${dimensions.width}`);
         if (dimensions.broken.length) errors.push(`${name}-${label}: broken images ${dimensions.broken.join(', ')}`);
+        const semantics = await p.evaluate(() => {
+          const mains = [...document.querySelectorAll('main')].filter(e => e.getClientRects().length);
+          const root = mains[0];
+          const levels = root ? [...root.querySelectorAll('h1,h2,h3,h4,h5,h6')].map(e => Number(e.tagName.slice(1))) : [];
+          return { mains: mains.length, h1: root?.querySelectorAll('h1').length ?? 0,
+            badHeadingOrder: levels.some((n, i) => i === 0 ? n !== 1 : n > levels[i - 1] + 1),
+            missingAlt: [...document.querySelectorAll('img')].filter(i => !i.hasAttribute('alt')).length,
+            wrongDecorative: [...document.querySelectorAll('.collection-image img, .product-image img')].filter(i => i.getAttribute('alt') !== '').length,
+            reduced: matchMedia('(prefers-reduced-motion: reduce)').matches };
+        });
+        if (semantics.mains !== 1 || semantics.h1 !== 1 || semantics.badHeadingOrder || semantics.missingAlt || semantics.wrongDecorative || !semantics.reduced) errors.push(`${name}-${label}: semantic or image alternative check ${JSON.stringify(semantics)}`);
         const ratios = await p.locator('.product-image').evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return r.width / r.height; }));
         if (ratios.some((ratio) => Math.abs(ratio - 4 / 3) > 0.03)) errors.push(`${name}-${label}: inconsistent product image ratio`);
         const accessibility = await new AxeBuilder({ page: p }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
@@ -72,6 +84,8 @@ async function browserAcceptance(productId) {
       }
       await p.goto('http://127.0.0.1:3190/', { waitUntil: 'networkidle' });
       await capture('home');
+      if (await p.locator('.collection-image img').first().evaluate(el => getComputedStyle(el).transitionDuration) !== '0s') errors.push(`${name}: reduced motion not applied`);
+      if (!(await p.locator('.hero-photo img').getAttribute('alt')) || !(await p.locator('.journey-image img').getAttribute('alt'))) errors.push(`${name}: meaningful editorial image description missing`);
       await p.keyboard.press('Tab');
       const focus = await p.evaluate(() => { const el = document.activeElement; return !!el && el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'; });
       if (!focus) errors.push(`${name}: keyboard focus not visible`);
@@ -84,6 +98,9 @@ async function browserAcceptance(productId) {
       await p.waitForURL('**/#collection=fresh-produce');
       if (!(await p.getByRole('heading', { name: /Fresh produce/ }).isVisible())) errors.push(`${name}: collection heading missing`);
       await capture('collection');
+      await p.goto('http://127.0.0.1:3190/collections/fresh-produce?page=10000', { waitUntil: 'networkidle' });
+      if (!(await p.getByRole('status').filter({ hasText: 'No listings on this page.' }).count())) errors.push(`${name}: empty collection status missing`);
+      await capture('empty-collection');
       await p.goto('http://127.0.0.1:3190/?q=synthetic#catalogue', { waitUntil: 'networkidle' });
       if (!(await p.getByText('Synthetic tomato smoke test').first().isVisible())) errors.push(`${name}: synthetic product not visible`);
       await capture('search-product-card');
@@ -145,6 +162,7 @@ try {
   await marketplaceKeyboardSmoke('http://127.0.0.1:3190/', process.env.CHROMIUM_PATH);
   await collectionNavigationSmoke('http://127.0.0.1:3190/', `${process.env.RUNNER_TEMP}/marketplace-screenshots`, process.env.CHROMIUM_PATH);
   await collectionStreamSmoke('http://127.0.0.1:3190/', process.env.CHROMIUM_PATH);
+  await collectionServerBoundarySmoke('http://127.0.0.1:3190', process.env.CHROMIUM_PATH);
   await stop();
   await runServer(false);
   const unavailable = await page('/');
