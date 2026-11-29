@@ -1,38 +1,68 @@
-const pillars = [
-  ["BUYER NETWORK", "WhatsApp orders, recurring kitchen lists, bulk quotes and purchase-order workflows."],
-  ["SUPPLY NETWORK", "Verified producers, cooperatives, wholesalers, processors and distributors."],
-  ["SUPPLY LINK", "Demand pooling, supplier RFQs, landed-cost comparison and controlled procurement."],
-  ["FULFILMENT", "JATA stock, supplier-direct orders and cross-dock consolidation."],
-  ["DELIVERY NETWORK", "Eligible carriers, route-aware dispatch, proof of delivery and cold-chain controls."],
-  ["QUALITY & TRACEABILITY", "Supplier provenance, lot tracking, receiving checks, quarantine and recall readiness."],
+import Image from "next/image";
+import Link from "next/link";
+import type { MarketplaceProductCard } from "@/lib/services/marketplace-catalogue";
+
+export const dynamic = "force-dynamic";
+
+const collections = [
+  { name: "Fresh produce", detail: "A little colour for every kitchen", term: "vegetable", image: "/images/tomatoes.jpg", alt: "Ripe red tomatoes" },
+  { name: "Poultry", detail: "The centre of a good meal", term: "chicken", image: "/images/chicken.jpg", alt: "Raw chicken with rosemary" },
+  { name: "Eggs", detail: "Everyday kitchen essentials", term: "egg", image: "/images/eggs.jpg", alt: "Brown eggs in a tray" },
+  { name: "Pantry staples", detail: "The things you reach for most", term: "rice", image: "/images/rice.jpg", alt: "Rice on a wooden spoon" },
+  { name: "Root vegetables", detail: "For the meals made to share", term: "potato", image: "/images/potatoes.jpg", alt: "A pile of potatoes" },
 ];
 
-export default function Home() {
+function catalogueUrl(q: string, page = 1) {
+  const params = new URLSearchParams();
+  if (q) params.set("q", q);
+  if (page > 1) params.set("page", String(page));
+  return `/?${params.toString()}#catalogue`;
+}
+function illustration(product: MarketplaceProductCard) {
+  const name = product.name.toLowerCase();
+  if (/tomato/.test(name)) return collections[0];
+  if (/chicken/.test(name)) return collections[1];
+  if (/\beggs?\b/.test(name)) return collections[2];
+  if (/\brice\b/.test(name)) return collections[3];
+  if (/potato/.test(name)) return collections[4];
+  return null;
+}
+
+export default async function Home({ searchParams }: { searchParams: Promise<{ q?: string | string[]; page?: string | string[] }> }) {
+  const params = await searchParams;
+  const q = typeof params.q === "string" ? params.q.trim().slice(0, 100) : "";
+  const rawPage = typeof params.page === "string" ? Number(params.page) : 1;
+  const page = Number.isSafeInteger(rawPage) && rawPage >= 1 && rawPage <= 10000 ? rawPage : 1;
+  let catalogue: { items: MarketplaceProductCard[]; hasMore: boolean } | null = null;
+  if (process.env.DATABASE_URL) {
+    try {
+      const [{ db }, { listMarketplaceProducts }] = await Promise.all([import("@/lib/db"), import("@/lib/services/marketplace-catalogue")]);
+      catalogue = await listMarketplaceProducts(db, { search: q, page, pageSize: 12 });
+    } catch { /* No fallback prices or stock claims when the catalogue is unavailable. */ }
+  }
   return (
-    <main className="shell">
-      <header className="topbar">
-        <div className="wordmark"><span className="mark">J</span> JATA FOODS</div>
-        <div className="top-actions"><a className="supplier-link" href="/suppliers/apply">Become a supplier</a><span className="status">ENGINEERING PREVIEW · SANDBOX ONLY</span></div>
+    <main className="market">
+      <div className="announcement">A BETTER WAY TO STOCK YOUR KITCHEN <span>✳</span> KENYA</div>
+      <header className="site-header wrap">
+        <Link className="brand" href="/" aria-label="JATA FOODS home"><span className="brand-mark">j<span>.</span></span><span>JATA <b>FOODS</b><small>GOOD FOOD, GOOD BUSINESS.</small></span></Link>
+        <nav className="main-nav" aria-label="Main navigation"><a href="#collections">Explore</a><a href="#business">For business</a><a href="#suppliers">For suppliers</a></nav>
+        <a className="header-cta" href="#catalogue">Explore the catalogue <span>↗</span></a>
       </header>
-      <section className="hero">
-        <p className="eyebrow">YOUR KITCHEN. OUR SUPPLY.</p>
-        <h1>The kitchen<br /><em>never runs out.</em></h1>
-        <p className="intro">A demand-led food procurement and distribution network connecting kitchens to dependable supply — from poultry and eggs to pantry essentials and hospitality operations.</p>
-        <div className="channels"><span>WHATSAPP-FIRST COMMERCE</span><span>SUPPLIER NETWORK</span><span>SMART FULFILMENT</span></div>
+      <section className="hero wrap" aria-labelledby="hero-heading">
+        <div className="hero-copy"><div className="overline"><span className="dot" /> YOUR KITCHEN. OUR SUPPLY.</div><h1 id="hero-heading">Good food.<br /><em>Better business.</em></h1><p>From everyday essentials to the ingredients that keep kitchens moving. Discover a more thoughtful way to source food.</p><div className="hero-actions"><a className="button light" href="#collections">Explore the market <span>↗</span></a><a className="text-link" href="#business">Shopping for a business? <span>→</span></a></div><div className="hero-note"><span>✳</span> Made for the way Kenya eats & works</div></div>
+        <div className="hero-photo"><Image src="/images/market.jpg" alt="A colourful display of vegetables at a market" fill priority sizes="(max-width: 760px) 100vw, 55vw" /><div className="photo-badge"><span>THE JATA WAY</span><strong>Food worth<br />gathering around.</strong><i>✳</i></div></div>
       </section>
-      <section className="grid" aria-label="Operating network">
-        {pillars.map(([title, detail], i) => (
-          <article className="tile" key={title}>
-            <span className="number">0{i + 1}</span>
-            <h2>{title}</h2>
-            <p>{detail}</p>
-          </article>
-        ))}
+      <div className="benefit-strip wrap"><div><b>01</b><span>Everyday essentials<small>Explore by category</small></span></div><div><b>02</b><span>Built for business<small>Discover wholesale sourcing</small></span></div><div><b>03</b><span>WhatsApp first<small>Ordering is not yet enabled</small></span></div><div><b>04</b><span>Thoughtful delivery<small>Details confirmed before ordering</small></span></div></div>
+      <section className="section wrap" id="collections"><div className="section-head"><div><div className="overline green">THE GOOD STUFF</div><h2>Find your favourites<span>.</span></h2><p>Explore the ingredients that make a kitchen feel like yours.</p></div><a className="subtle-link" href="#catalogue">See the catalogue <span>↗</span></a></div>
+        <div className="collection-grid">{collections.map((c, i) => <a key={c.name} className={`collection collection-${i}`} href={catalogueUrl(c.term)}><div className="collection-image"><Image src={c.image} alt={c.alt} fill sizes="(max-width: 640px) 48vw, 20vw" /><span className="image-arrow">↗</span></div><span className="collection-no">0{i + 1} / EXPLORE</span><h3>{c.name}</h3><p>{c.detail}</p></a>)}</div><p className="photo-disclaimer">Photography is illustrative and does not represent specific products or suppliers.</p>
       </section>
-      <footer>
-        <span>JATA FOODS · KENYA</span>
-        <span>Customer ordering will be enabled through verified WhatsApp onboarding.</span>
-      </footer>
+      <section className="catalogue-section" id="catalogue"><div className="wrap"><div className="section-head"><div><div className="overline green">THE MARKETPLACE</div><h2>Discover what&apos;s listed<span>.</span></h2><p>Search the published catalogue. Prices and availability can change.</p></div></div><form className="search-form" action="/#catalogue" method="get"><label htmlFor="search">Search the catalogue</label><div className="search-row"><span aria-hidden="true">⌕</span><input id="search" type="search" name="q" maxLength={100} defaultValue={q} placeholder="Try chicken, rice or eggs" /><button type="submit">Search <span>→</span></button></div></form>
+        {!catalogue ? <div className="empty"><span className="empty-star">✳</span><div><h3>The catalogue isn&apos;t available right now.</h3><p>No product, price or availability information is being invented here. Please check back later.</p></div></div> : catalogue.items.length === 0 ? <div className="empty"><span className="empty-star">✳</span><div><h3>No listings found{q ? ` for “${q}”` : " yet"}.</h3><p>Try another search or explore all published listings.</p><Link href="/#catalogue">Clear search →</Link></div></div> : <><div className="results-heading"><span>{q ? `Results for “${q}”` : "Published listings"}</span><span>Page {page}</span></div><div className="product-grid">{catalogue.items.map((p) => { const photo = illustration(p); return <article className="product" key={p.id}>{photo ? <div className="product-image"><Image src={photo.image} alt="" fill sizes="(max-width: 640px) 50vw, 25vw" /><span>Illustrative photo</span></div> : <div className="product-image no-photo"><span>Product photo not available</span></div>}<div className="product-body"><div className="product-category">{p.category.name}</div><h3>{p.name}</h3><p>{p.packDescription || `Per ${p.baseUnit}`}</p><strong>{p.price.currency} {p.price.unitPrice}</strong><small>Minimum {p.price.minimumQty} {p.baseUnit} · Availability to be confirmed</small><div className="product-action">Ordering not yet enabled</div></div></article>; })}</div><nav className="pagination" aria-label="Catalogue pages">{page > 1 && <a href={catalogueUrl(q, page - 1)}>← Previous</a>}{catalogue.hasMore && <a href={catalogueUrl(q, page + 1)}>Next →</a>}</nav></>}
+        <p className="catalogue-note">Published standard prices only. Buyer-specific pricing and checkout are not available here. No order is placed by browsing.</p></div></section>
+      <section className="journeys wrap" id="business"><div className="journey-copy"><div className="overline">FOR BUSINESSES & BIG IDEAS</div><h2>Big kitchen energy<span>.</span></h2><p>From hospitality teams to neighbourhood businesses, better meals start with a better plan. Explore the catalogue as we build a wholesale experience around your needs.</p><a href="#catalogue" className="button dark">Explore wholesale <span>↗</span></a><small>Quotes and ordering are not yet enabled.</small></div><div className="journey-image"><Image src="/images/eggs.jpg" alt="An overhead view of eggs arranged in a tray" fill sizes="(max-width: 760px) 100vw, 50vw" /></div></section>
+      <section className="retail wrap"><div><div className="overline green">FOR YOUR EVERYDAY</div><h2>For home, too<span>.</span></h2><p>Find inspiration for your table and explore everyday ingredients in the catalogue.</p></div><a href="#collections" className="outline-button">Explore everyday food <span>↗</span></a></section>
+      <section className="supplier-section wrap" id="suppliers"><div><span className="overline">GROW WITH JATA</span><h2>Good food starts<br />with good people<span>.</span></h2><p>Are you a producer, wholesaler or food supplier? Tell us about your business through our supplier application.</p><a href="/suppliers/apply" className="button light">Apply to be a supplier <span>↗</span></a></div><div className="supplier-side"><span>✳</span><p>Let&apos;s build something<br /><em>good together.</em></p><small>Applications are reviewed; submission does not imply approval or a purchase commitment.</small></div></section>
+      <footer className="site-footer wrap"><div><Link className="footer-brand" href="/">JATA <span>FOODS</span></Link><p>Your kitchen. Our supply.</p></div><div><b>EXPLORE</b><a href="#collections">Categories</a><a href="#catalogue">Catalogue</a><a href="#business">For business</a></div><div><b>PARTNER</b><a href="/suppliers/apply">Supplier application</a><a href="#suppliers">Our network</a></div><div><b>PLEASE NOTE</b><p>Engineering preview. Ordering, delivery and payments are not enabled here.</p><p>Editorial photography: Pexels contributors. <a href="/image-credits">Photo credits</a></p></div><div className="footer-bottom">© JATA FOODS <span>KENYA · BUILT WITH CARE</span></div></footer>
     </main>
   );
 }
