@@ -59,7 +59,7 @@ jobs:
         run: |
           set +e
           (
-            npm test || exit $?
+            npm test -- --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-results.json" || exit $?
             for iteration in {1..10}; do
               echo "Competing-offer stress iteration $iteration"
               npm test -- lib/services/delivery-assignment.integration.test.ts -t "permits only one competing offer per delivery and one per driver" || exit $?
@@ -78,4 +78,14 @@ jobs:
           NODE
           fi
           exit "$test_status"
+      - name: Preserve synthetic CI test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/vitest-output.log
+            ${{ runner.temp }}/vitest-results.json
+          if-no-files-found: warn
+          retention-days: 7
       - run: npm run build

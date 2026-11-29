@@ -20,12 +20,21 @@ const later = (ms: number) => new Date(now.getTime() + ms);
 const orders: string[] = [];
 const drivers: string[] = [];
 const partners: string[] = [];
+const proofNonces: string[] = [];
+const proofKey = "synthetic_sandbox_proof_key_12345678901234567890";
+function mockProof(deliveryId: string, assignmentId: string, buyerId: string, nonce = randomBytes(24).toString("base64url")) {
+  proofNonces.push(nonce);
+  const payload = Buffer.from(JSON.stringify({ version: 1, deliveryId, assignmentId, buyerId, nonce, evidenceDigest: "a".repeat(64), expiresAt: later(60000).getTime() })).toString("base64url");
+  return `${payload}.${createHmac("sha256", proofKey).update(payload).digest("base64url")}`;
+}
 let buyerId = "", siteId = "", productId = "", categoryId = "", staffId = "", sessionId = "";
+const savedProofEnv = { ...process.env };
 
 // These tests require a disposable PostgreSQL database. They create only namespaced synthetic records.
 describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", () => {
   const actor = () => ({ actorStaffUserId: staffId, staffSessionId: sessionId, mfaVerifiedAt: now, now });
   beforeAll(async () => {
+    Object.assign(process.env, { ENABLE_DELIVERY_PROOF_SANDBOX: "true", DELIVERY_PROOF_SANDBOX_KEY: proofKey, DELIVERY_PROVIDER: "mock", JATA_FOODS_ENV: "test" });
     const staff = await db.staffUser.create({ data: {
       email: `delivery-${tag}@example.invalid`, displayName: "Test operator", role: "OPERATIONS", status: "ACTIVE", mfaEnforced: true,
       mfaCredential: { create: { encryptedSecret: "test", encryptionKeyVersion: "test", verifiedAt: now, enabledAt: now } },
@@ -52,7 +61,10 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
       { entityType: "DeliveryAssignment", entityId: { in: assignments.map((a) => a.id) } },
       { entityType: "DeliveryDriver", entityId: { in: drivers } },
     ] } });
-    await db.idempotencyRecord.deleteMany({ where: { scope: { in: drivers.map((id) => `delivery-availability:${id}`) } } });
+    await db.idempotencyRecord.deleteMany({ where: { OR: [
+      { scope: { in: drivers.map((id) => `delivery-availability:${id}`) } },
+      { scope: "delivery-proof-attestation", key: { in: proofNonces } },
+    ] } });
     await db.deliveryTrackingEvent.deleteMany({ where: { deliveryId: { in: deliveryIds } } });
     await db.deliveryAssignment.deleteMany({ where: { deliveryId: { in: deliveryIds } } });
     await db.delivery.deleteMany({ where: { id: { in: deliveryIds } } });
@@ -66,6 +78,9 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     await db.staffUser.deleteMany({ where: { id: staffId } });
     await db.$disconnect();
     await applicationDb.$disconnect();
+    for (const name of ["ENABLE_DELIVERY_PROOF_SANDBOX", "DELIVERY_PROOF_SANDBOX_KEY", "DELIVERY_PROVIDER", "JATA_FOODS_ENV"]) {
+      if (savedProofEnv[name] === undefined) delete process.env[name]; else process.env[name] = savedProofEnv[name];
+    }
   });
 
   async function order() {
@@ -271,16 +286,64 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     const pickup = await Promise.all([transitionDelivery(db, { ...common, action: "PICK_UP" }), transitionDelivery(db, { ...common, action: "PICK_UP" })]);
     expect(pickup.filter((r) => !r.replayed)).toHaveLength(1);
     await transitionDelivery(db, { ...common, action: "IN_TRANSIT" });
-    const complete = { ...common, action: "COMPLETE" as const, proofOfDeliveryRef: "proof/test-123", recipientAcknowledged: true as const };
+    const nonce = randomBytes(24).toString("base64url");
+    const complete = { ...common, action: "COMPLETE" as const, proofOfDeliveryRef: mockProof(deliveryId, issued.assignmentId, buyerId, nonce), recipientAcknowledged: true as const };
+    await expect(transitionDelivery(db, { ...complete, proofOfDeliveryRef: "proof/test-123" })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+    await expect(transitionDelivery(db, { ...complete, proofOfDeliveryRef: mockProof(deliveryId, issued.assignmentId, "other-buyer") })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+    await expect(transitionDelivery(db, { ...complete, proofOfDeliveryRef: `${complete.proofOfDeliveryRef}X` })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+    await expect(transitionDelivery(db, { ...complete, staffSessionId: "invalid" })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+    process.env.JATA_FOODS_ENV = "production";
+    try { await expect(transitionDelivery(db, complete)).rejects.toBeInstanceOf(DeliveryTransitionRejectedError); }
+    finally { process.env.JATA_FOODS_ENV = "test"; }
     expect((await transitionDelivery(db, complete)).status).toBe("DELIVERED");
     expect((await transitionDelivery(db, complete)).replayed).toBe(true);
-    await expect(transitionDelivery(db, { ...complete, proofOfDeliveryRef: "proof/other-123" })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+    await expect(transitionDelivery(db, { ...complete, proofOfDeliveryRef: mockProof(deliveryId, issued.assignmentId, buyerId) })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+    const secondDelivery = await job(), secondDriver = await driver(), second = await offer(secondDelivery, secondDriver);
+    await respond(second.assignmentId, second.responseToken, "ACCEPT");
+    const secondCommon = { deliveryId: secondDelivery, assignmentId: second.assignmentId, ...actor() };
+    await transitionDelivery(db, { ...secondCommon, action: "PICK_UP" });
+    await transitionDelivery(db, { ...secondCommon, action: "IN_TRANSIT" });
+    await expect(transitionDelivery(db, { ...secondCommon, action: "COMPLETE", proofOfDeliveryRef: complete.proofOfDeliveryRef, recipientAcknowledged: true })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+    await expect(transitionDelivery(db, { ...secondCommon, action: "COMPLETE", proofOfDeliveryRef: mockProof(secondDelivery, second.assignmentId, buyerId, nonce), recipientAcknowledged: true })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+    expect((await db.delivery.findUniqueOrThrow({ where: { id: secondDelivery } })).status).toBe("IN_TRANSIT");
     const delivery = await db.delivery.findUniqueOrThrow({ where: { id: deliveryId }, include: { order: true } });
     expect(delivery.status).toBe("DELIVERED");
     expect(delivery.order.status).toBe("DELIVERED");
     expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("UNAVAILABLE");
     expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_COMPLETE" } })).toBe(1);
-    expect(await db.deliveryTrackingEvent.count({ where: { assignmentId: issued.assignmentId, noteCode: "STAFF_COMPLETE", recipientAcknowledged: true } })).toBe(1);
+    expect(await db.deliveryTrackingEvent.count({ where: { assignmentId: issued.assignmentId, noteCode: "STAFF_COMPLETE", recipientAcknowledged: false } })).toBe(1);
+  });
+
+  it("serializes conflicting completion proofs and commits only one transition", async () => {
+    const deliveryId = await job(), driverId = await driver(), issued = await offer(deliveryId, driverId);
+    await respond(issued.assignmentId, issued.responseToken, "ACCEPT");
+    const common = { deliveryId, assignmentId: issued.assignmentId, ...actor() };
+    await transitionDelivery(db, { ...common, action: "PICK_UP" });
+    await transitionDelivery(db, { ...common, action: "IN_TRANSIT" });
+    const results = await Promise.allSettled([
+      transitionDelivery(db, { ...common, action: "COMPLETE", proofOfDeliveryRef: mockProof(deliveryId, issued.assignmentId, buyerId), recipientAcknowledged: true }),
+      transitionDelivery(db, { ...common, action: "COMPLETE", proofOfDeliveryRef: mockProof(deliveryId, issued.assignmentId, buyerId), recipientAcknowledged: true }),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_COMPLETE" } })).toBe(1);
+    expect(await db.deliveryTrackingEvent.count({ where: { assignmentId: issued.assignmentId, noteCode: "STAFF_COMPLETE" } })).toBe(1);
+    expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("UNAVAILABLE");
+  });
+
+  it("rolls back pickup and order changes if tracking persistence fails", async () => {
+    const deliveryId = await job(), driverId = await driver(), issued = await offer(deliveryId, driverId);
+    await respond(issued.assignmentId, issued.responseToken, "ACCEPT");
+    const failingDb = db.$extends({ query: { deliveryTrackingEvent: { async create({ args, query }) {
+      if (args.data.assignmentId === issued.assignmentId && args.data.noteCode === "STAFF_PICK_UP") throw new Error("synthetic tracking outage");
+      return query(args);
+    } } } }) as unknown as PrismaClient;
+    const common = { deliveryId, assignmentId: issued.assignmentId, ...actor() };
+    await expect(transitionDelivery(failingDb, { ...common, action: "PICK_UP" })).rejects.toThrow("synthetic tracking outage");
+    const delivery = await db.delivery.findUniqueOrThrow({ where: { id: deliveryId }, include: { order: true } });
+    expect(delivery.status).toBe("ACCEPTED"); expect(delivery.order.status).toBe("READY_FOR_DISPATCH");
+    expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("BUSY");
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_PICK_UP" } })).toBe(0);
+    expect((await transitionDelivery(db, { ...common, action: "PICK_UP" })).replayed).toBe(false);
   });
 
   it("cancels an accepted assignment atomically and permits a different driver to be offered the job", async () => {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
+import { verifyDeliveryProofAttestation } from "./delivery-proof-attestation";
 import { isRecentMfaVerification } from "./staff-sessions";
 
 type Action =
@@ -33,10 +34,11 @@ export async function transitionDelivery(db: PrismaClient, input: Action & {
       !["PICK_UP", "IN_TRANSIT", "COMPLETE", "CANCEL", "FAIL", "RETURN"].includes(input.action)) {
     throw new DeliveryTransitionRejectedError();
   }
-  if (input.action === "COMPLETE" && (input.recipientAcknowledged !== true ||
-      typeof input.proofOfDeliveryRef !== "string" ||
-      !/^[A-Za-z0-9/_ .-]{8,512}$/.test(input.proofOfDeliveryRef) ||
-      input.proofOfDeliveryRef.trim() !== input.proofOfDeliveryRef)) throw new DeliveryTransitionRejectedError();
+  const proof = input.action === "COMPLETE" && input.recipientAcknowledged === true
+    ? verifyDeliveryProofAttestation(input.proofOfDeliveryRef, now) : null;
+  if (input.action === "COMPLETE" && (!proof || proof.deliveryId !== input.deliveryId || proof.assignmentId !== input.assignmentId)) {
+    throw new DeliveryTransitionRejectedError();
+  }
   if ((input.action === "CANCEL" && !["DRIVER_UNAVAILABLE", "DISPATCH_ERROR", "OTHER"].includes(input.reasonCode)) ||
       (input.action === "FAIL" && !["CUSTOMER_UNAVAILABLE", "DAMAGED", "OTHER"].includes(input.reasonCode))) {
     throw new DeliveryTransitionRejectedError();
@@ -63,10 +65,11 @@ export async function transitionDelivery(db: PrismaClient, input: Action & {
         }
         const assignment = await tx.deliveryAssignment.findUnique({ where: { id: input.assignmentId }, select: {
           id: true, status: true, driverId: true, deliveryId: true,
-          delivery: { select: { id: true, status: true, driverReference: true, proofOfDeliveryRef: true, orderId: true, order: { select: { status: true } } } },
+          delivery: { select: { id: true, status: true, driverReference: true, proofOfDeliveryRef: true, orderId: true, order: { select: { status: true, buyerId: true } } } },
         } });
         if (!assignment || assignment.deliveryId !== input.deliveryId) throw new DeliveryTransitionRejectedError();
         const delivery = assignment.delivery;
+        if (input.action === "COMPLETE" && (!proof || proof.buyerId !== delivery.order.buyerId)) throw new DeliveryTransitionRejectedError();
         const result = (status: string, replayed: boolean) => ({ assignmentId: assignment.id, deliveryId: assignment.deliveryId, status, replayed });
         // Replays do not touch a newer assignment or emit duplicate tracking/audit events.
         if (input.action === "CANCEL" && assignment.status === "CANCELLED") {
@@ -75,8 +78,8 @@ export async function transitionDelivery(db: PrismaClient, input: Action & {
           if (metadata && typeof metadata === "object" && !Array.isArray(metadata) && metadata.reasonCode === input.reasonCode) return result("CANCELLED", true);
           throw new DeliveryTransitionRejectedError();
         }
-        if (input.action === "COMPLETE" && assignment.status === "COMPLETED" && delivery.status === "DELIVERED" &&
-            delivery.proofOfDeliveryRef === input.proofOfDeliveryRef) return result("DELIVERED", true);
+        if (input.action === "COMPLETE" && proof && assignment.status === "COMPLETED" && delivery.status === "DELIVERED" &&
+            delivery.proofOfDeliveryRef === `mock-attestation:${proof.tokenDigest}`) return result("DELIVERED", true);
         if (input.action === "PICK_UP" && assignment.status === "ACCEPTED" && delivery.status === "PICKED_UP") return result("PICKED_UP", true);
         if (input.action === "IN_TRANSIT" && assignment.status === "ACCEPTED" && delivery.status === "IN_TRANSIT") return result("IN_TRANSIT", true);
         if (input.action === "FAIL" && assignment.status === "ACCEPTED" && delivery.status === "FAILED") {
@@ -115,6 +118,13 @@ export async function transitionDelivery(db: PrismaClient, input: Action & {
           next = "RETURNED";
         }
 
+        if (input.action === "COMPLETE" && proof) {
+          const existingProof = await tx.idempotencyRecord.findUnique({ where: { scope_key: { scope: "delivery-proof-attestation", key: proof.nonce } }, select: { id: true } });
+          if (existingProof) throw new DeliveryTransitionRejectedError();
+          await tx.idempotencyRecord.create({ data: { scope: "delivery-proof-attestation", key: proof.nonce,
+            requestHash: proof.tokenDigest, expiresAt: new Date(proof.expiresAt),
+            response: { deliveryId: assignment.deliveryId, assignmentId: assignment.id, buyerId: proof.buyerId, evidenceDigest: proof.evidenceDigest } } });
+        }
         if ((input.action === "CANCEL" && assignment.status === "ACCEPTED") || input.action === "COMPLETE" || input.action === "RETURN") {
           const other = await tx.deliveryAssignment.findFirst({ where: { id: { not: assignment.id }, driverId: assignment.driverId, status: "ACCEPTED" }, select: { id: true } });
           if (other) throw new DeliveryTransitionRejectedError();
@@ -132,7 +142,7 @@ export async function transitionDelivery(db: PrismaClient, input: Action & {
           status: next,
           ...(input.action === "CANCEL" ? { driverReference: null } : {}),
           ...(input.action === "PICK_UP" ? { dispatchedAt: now } : {}),
-          ...(input.action === "COMPLETE" ? { deliveredAt: now, proofOfDeliveryRef: input.proofOfDeliveryRef } : {}),
+          ...(input.action === "COMPLETE" && proof ? { deliveredAt: now, proofOfDeliveryRef: `mock-attestation:${proof.tokenDigest}` } : {}),
         } });
         if (input.action === "PICK_UP" || input.action === "COMPLETE") {
           await tx.customerOrder.update({ where: { id: delivery.orderId }, data: { status: input.action === "PICK_UP" ? "DISPATCHED" : "DELIVERED" } });
@@ -140,18 +150,20 @@ export async function transitionDelivery(db: PrismaClient, input: Action & {
         await tx.deliveryTrackingEvent.create({ data: {
           deliveryId: assignment.deliveryId, assignmentId: assignment.id, driverId: assignment.driverId, status: next,
           noteCode: `STAFF_${input.action}`, occurredAt: now, recordedAt: now,
-          ...(input.action === "COMPLETE" ? { proofOfDeliveryRef: input.proofOfDeliveryRef, recipientAcknowledged: true } : {}),
+          // A signed mock attestation is not an independently verified recipient acknowledgement.
+          ...(input.action === "COMPLETE" && proof ? { proofOfDeliveryRef: `mock-attestation:${proof.tokenDigest}`, recipientAcknowledged: false } : {}),
         } });
         await tx.auditEvent.create({ data: {
           actorId: actor.id, action: `DELIVERY_${input.action}`, entityType: "DeliveryAssignment", entityId: assignment.id,
           metadata: { deliveryId: assignment.deliveryId, driverId: assignment.driverId, fromStatus: delivery.status, toStatus: next,
             ...(input.action === "CANCEL" || input.action === "FAIL" ? { reasonCode: input.reasonCode } : {}),
-            ...(input.action === "RETURN" ? { returnEvidenceHash: createHash("sha256").update(input.returnEvidenceRef).digest("hex"), attestedReturned: true } : {}) }, createdAt: now,
+            ...(input.action === "RETURN" ? { returnEvidenceHash: createHash("sha256").update(input.returnEvidenceRef).digest("hex"), attestedReturned: true } : {}),
+            ...(input.action === "COMPLETE" && proof ? { proofKind: "MOCK_SIGNED_ATTESTATION", evidenceDigest: proof.evidenceDigest, proofDigest: proof.tokenDigest } : {}) }, createdAt: now,
         } });
         return result(next, false);
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
-      if (isDeliveryTransactionConflict(error) && attempt < 2) {
+      if ((isDeliveryTransactionConflict(error) || (input.action === "COMPLETE" && error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")) && attempt < 2) {
         await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
         continue;
       }
