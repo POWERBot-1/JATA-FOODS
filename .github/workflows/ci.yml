@@ -138,12 +138,26 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          node scripts/ci/marketplace-smoke.mjs 2>&1 | tee "$RUNNER_TEMP/marketplace-smoke.log"
+          node scripts/ci/marketplace-smoke.mjs 2>&1 | tee "$RUNNER_TEMP/marketplace-smoke.log" || {
+            node - "$RUNNER_TEMP/marketplace-smoke.log" <<'NODE'
+          const text = require('fs').readFileSync(process.argv[2], 'utf8').slice(-8000).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+          console.log(`::error title=Marketplace browser diagnostic::${text}`);
+          NODE
+            exit 1
+          }
       - name: Preserve marketplace smoke diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: marketplace-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/marketplace-smoke.log
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Preserve marketplace browser screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: marketplace-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/marketplace-screenshots/
           if-no-files-found: warn
           retention-days: 7

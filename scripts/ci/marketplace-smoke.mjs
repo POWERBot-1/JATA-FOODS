@@ -3,12 +3,16 @@ import { Client } from 'pg';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { mkdir } from 'node:fs/promises';
+import { chromium } from 'playwright-core';
+import AxeBuilder from '@axe-core/playwright';
 
 const url = 'postgresql://ci:ci@127.0.0.1:5432/jata_foods_ci?schema=public';
 if (process.env.GITHUB_ACTIONS !== 'true' || process.env.DATABASE_URL !== url) throw new Error('CI database required');
 const db = new Client({ connectionString: url });
 const id = randomUUID().replaceAll('-', '');
 const productId = `smoke_product_${id}`, draftId = `smoke_draft_${id}`, categoryId = `smoke_category_${id}`, locationId = `smoke_location_${id}`;
+const expiredId = `smoke_expired_${id}`, inactiveId = `smoke_inactive_${id}`, inactiveLocationId = `smoke_inactive_location_${id}`;
 let server;
 function assert(condition, message) { if (!condition) throw new Error(message); }
 async function runServer(database) {
@@ -28,36 +32,98 @@ async function runServer(database) {
 }
 async function stop() { if (server && server.exitCode === null) { server.kill(); await once(server, 'exit'); } server = undefined; }
 async function page(path) { const result = await fetch(`http://127.0.0.1:3190${path}`); assert(result.ok, `${path} HTTP ${result.status}`); return result.text(); }
+
+async function browserAcceptance(productId) {
+  const directory = `${process.env.RUNNER_TEMP}/marketplace-screenshots`;
+  await mkdir(directory, { recursive: true });
+  const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-sandbox'] });
+  const errors = [];
+  try {
+    for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
+      const context = await browser.newContext({ viewport, deviceScaleFactor: 1 });
+      await context.route('**/*', (route) => {
+        const address = new URL(route.request().url());
+        return address.hostname === '127.0.0.1' ? route.continue() : route.abort();
+      });
+      const p = await context.newPage();
+      async function capture(label) {
+        await p.evaluate(async () => {
+          const images = Array.from(document.images);
+          images.forEach((img) => { img.loading = 'eager'; });
+          await Promise.all(images.map((img) => img.decode().catch(() => {})));
+        });
+        await p.screenshot({ path: `${directory}/${name}-${label}.png`, fullPage: true });
+        const dimensions = await p.evaluate(() => ({ width: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth,
+          broken: Array.from(document.images).filter((img) => !img.complete || img.naturalWidth === 0).map((img) => img.currentSrc) }));
+        if (dimensions.scroll > dimensions.width + 1) errors.push(`${name}-${label}: horizontal overflow ${dimensions.scroll}/${dimensions.width}`);
+        if (dimensions.broken.length) errors.push(`${name}-${label}: broken images ${dimensions.broken.join(', ')}`);
+        const accessibility = await new AxeBuilder({ page: p }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+        for (const violation of accessibility.violations) errors.push(`${name}-${label}: ${violation.id} ${violation.nodes.map((n) => n.target.join(' ')).join(' | ')}`);
+      }
+      await p.goto('http://127.0.0.1:3190/', { waitUntil: 'networkidle' });
+      await capture('home');
+      await p.keyboard.press('Tab');
+      const focus = await p.evaluate(() => { const el = document.activeElement; return !!el && el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'; });
+      if (!focus) errors.push(`${name}: keyboard focus not visible`);
+      await p.getByRole('link', { name: /Fresh produce/ }).click();
+      await p.waitForURL(/q=vegetable/);
+      await capture('category-empty');
+      await p.goto('http://127.0.0.1:3190/?q=synthetic#catalogue', { waitUntil: 'networkidle' });
+      if (!(await p.getByText('Synthetic tomato smoke test').first().isVisible())) errors.push(`${name}: synthetic product not visible`);
+      await capture('search-product-card');
+      await p.getByRole('link', { name: 'View product details' }).first().click();
+      await p.waitForURL(`**/products/${productId}`);
+      if (!(await p.getByRole('heading', { name: /Synthetic tomato smoke test/ }).isVisible())) errors.push(`${name}: product detail missing`);
+      if (!(await p.getByRole('button', { name: 'Ordering not yet enabled' }).isDisabled())) errors.push(`${name}: ordering unexpectedly enabled`);
+      await capture('product-detail');
+      await p.goto('http://127.0.0.1:3190/products/not-a-listed-product', { waitUntil: 'networkidle' });
+      await capture('not-found');
+      await context.close();
+    }
+  } finally { await browser.close(); }
+  if (errors.length) throw new Error(`Browser acceptance failures:\n${errors.join('\n')}`);
+  console.log('PASS: desktop/mobile real Chrome, screenshots, image loads, focus, overflow and automated WCAG checks');
+}
+
 await db.connect();
 try {
   await db.query('INSERT INTO "ProductCategory" (id,name,slug) VALUES ($1,$2,$3)', [categoryId, `CI category ${id}`, `ci-${id}`]);
   await db.query('INSERT INTO "InventoryLocation" (id,name,"locationType",county,"isActive") VALUES ($1,$2,$3,$4,true)', [locationId, 'CI only', 'TEST', 'TEST']);
-  for (const [pid, name, status] of [[productId, 'Synthetic tomato smoke test', 'ACTIVE'], [draftId, 'Secret draft smoke test', 'DRAFT']]) {
+  await db.query('INSERT INTO "InventoryLocation" (id,name,"locationType",county,"isActive") VALUES ($1,$2,$3,$4,false)', [inactiveLocationId, 'CI inactive', 'TEST', 'TEST']);
+  for (const [pid, name, status] of [[productId, 'Synthetic tomato smoke test', 'ACTIVE'], [draftId, 'Secret draft smoke test', 'DRAFT'], [expiredId, 'Synthetic expired smoke test', 'ACTIVE'], [inactiveId, 'Synthetic inactive smoke test', 'ACTIVE']]) {
     await db.query('INSERT INTO "Product" (id,"categoryId",sku,name,"baseUnit","storageType",status,"updatedAt") VALUES ($1,$2,$3,$4,$5,$6,$7,now())', [pid, categoryId, pid, name, 'kg', 'AMBIENT', status]);
     await db.query('INSERT INTO "ProductPrice" (id,"productId","unitPrice",currency,"minimumQty","isActive","updatedAt") VALUES ($1,$2,123.45,\'KES\',2,true,now())', [`price_${pid}`, pid]);
-    await db.query('INSERT INTO "StockLot" (id,"productId","locationId","lotCode","quantityReceived","quantityAvailable",status) VALUES ($1,$2,$3,$4,5,5,\'AVAILABLE\')', [`lot_${pid}`, pid, locationId, pid]);
+    await db.query('INSERT INTO "StockLot" (id,"productId","locationId","lotCode","quantityReceived","quantityAvailable",status) VALUES ($1,$2,$3,$4,5,5,\'AVAILABLE\')', [`lot_${pid}`, pid, pid === inactiveId ? inactiveLocationId : locationId, pid]);
+    if (pid === expiredId) await db.query("UPDATE \"StockLot\" SET \"expiryAt\"=now() - interval '1 day' WHERE id=$1", [`lot_${pid}`]);
   }
   await runServer(true);
   const html = await page('/?q=synthetic');
   assert(html.includes('Synthetic tomato smoke test'), 'Published product not rendered');
   assert(html.includes('123.45') && html.includes('KES'), 'Published standard price missing');
-  assert(html.includes('Illustrative photo') && html.includes('Ordering not yet enabled'), 'Disclosures missing');
+  assert(html.includes('Editorial photo') && html.includes('Ordering is not yet enabled'), 'Disclosures missing');
+  assert(!html.includes('Synthetic expired smoke test') && !html.includes('Synthetic inactive smoke test'), 'Ineligible stock listing exposed');
+  const detail = await page(`/products/${productId}`);
+  assert(detail.includes('Synthetic tomato smoke test') && detail.includes('123.45') && detail.includes('Not a photo of this product'), 'Detail missing catalogue data or photo disclosure');
+  assert((await fetch(`http://127.0.0.1:3190/products/${draftId}`)).status === 404, 'Draft detail exposed');
+  assert((await fetch(`http://127.0.0.1:3190/products/${expiredId}`)).status === 404, 'Expired stock detail exposed');
   assert(!html.includes('Secret draft smoke test'), 'Draft product exposed');
   const noResults = await page('/?q=zzzz-nothing');
   assert(noResults.includes('No listings found'), 'Search did not filter catalogue');
   assert((await fetch('http://127.0.0.1:3190/images/market.jpg')).ok, 'Local market image unavailable');
   assert((await page('/image-credits')).includes('Pexels License'), 'Image attribution unavailable');
+  await browserAcceptance(productId);
   await stop();
   await runServer(false);
   const unavailable = await page('/');
   assert(unavailable.includes('No product, price or availability information is being invented here'), 'Unavailable state missing');
+  assert((await page(`/products/${productId}`)).includes('We can'), 'Unavailable detail state missing');
   console.log('PASS: synthetic catalogue, search, draft exclusion, local image, credits and unavailable state');
 } finally {
   await stop();
-  await db.query('DELETE FROM "StockLot" WHERE "productId" IN ($1,$2)', [productId, draftId]);
-  await db.query('DELETE FROM "ProductPrice" WHERE "productId" IN ($1,$2)', [productId, draftId]);
-  await db.query('DELETE FROM "Product" WHERE id IN ($1,$2)', [productId, draftId]);
-  await db.query('DELETE FROM "InventoryLocation" WHERE id=$1', [locationId]);
+  await db.query('DELETE FROM "StockLot" WHERE "productId" = ANY($1)', [[productId, draftId, expiredId, inactiveId]]);
+  await db.query('DELETE FROM "ProductPrice" WHERE "productId" = ANY($1)', [[productId, draftId, expiredId, inactiveId]]);
+  await db.query('DELETE FROM "Product" WHERE id = ANY($1)', [[productId, draftId, expiredId, inactiveId]]);
+  await db.query('DELETE FROM "InventoryLocation" WHERE id = ANY($1)', [[locationId, inactiveLocationId]]);
   await db.query('DELETE FROM "ProductCategory" WHERE id=$1', [categoryId]);
   await db.end();
 }

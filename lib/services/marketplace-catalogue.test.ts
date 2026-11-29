@@ -93,4 +93,17 @@ describe("marketplace catalogue read service", () => {
     expect(result.items).toHaveLength(1);
     expect(result.hasMore).toBe(true);
   });
+
+  it("limits detail queries to one valid product and excludes inactive-location and expired lots", async () => {
+    const { db, findMany } = databaseReturning([productRow()]);
+    await listMarketplaceProducts(db, { productId: "product-1", pageSize: 1, now });
+    const query = findMany.mock.calls[0][0];
+    expect(query.where.id).toBe("product-1");
+    expect(query.where.OR[1].stockLots.some).toEqual({ status: "AVAILABLE", quantityAvailable: { gt: 0 },
+      location: { isActive: true }, OR: [{ expiryAt: null }, { expiryAt: { gt: now } }] });
+    expect(query.include.stockLots.where).toEqual(query.where.OR[1].stockLots.some);
+    await expect(listMarketplaceProducts(db, { productId: "../private", now })).rejects.toThrow("Invalid product ID");
+    expect(findMany).toHaveBeenCalledTimes(1);
+  });
+
 });

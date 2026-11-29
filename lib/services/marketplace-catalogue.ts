@@ -2,6 +2,7 @@ import { Prisma, PrismaClient } from "@/generated/prisma/client";
 
 export interface MarketplaceCatalogueInput {
   buyerId?: string | null;
+  productId?: string;
   search?: string;
   categorySlug?: string;
   page?: number;
@@ -53,6 +54,7 @@ export async function listMarketplaceProducts(
   input: MarketplaceCatalogueInput = {},
 ): Promise<MarketplaceCatalogueResult> {
   const now = input.now ?? new Date();
+  const productId = input.productId;
   const search = input.search?.trim() ?? "";
   const categorySlug = input.categorySlug?.trim() ?? "";
   const buyerId = input.buyerId?.trim() || null;
@@ -62,6 +64,7 @@ export async function listMarketplaceProducts(
   if (!Number.isFinite(now.getTime())) throw new Error("Invalid catalogue timestamp");
   if (search.length > 100) throw new Error("Search query is too long");
   if (categorySlug.length > 80) throw new Error("Category filter is too long");
+  if (productId !== undefined && (typeof productId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(productId))) throw new Error("Invalid product ID");
   if (buyerId && buyerId.length > 128) throw new Error("Invalid buyer scope");
   if (!Number.isSafeInteger(page) || page < 1 || page > 10000) {
     throw new Error("Invalid catalogue page");
@@ -74,6 +77,7 @@ export async function listMarketplaceProducts(
   const rows = await db.product.findMany({
     where: {
       status: "ACTIVE",
+      ...(productId ? { id: productId } : {}),
       prices: {
         some: {
           isActive: true,
@@ -96,7 +100,8 @@ export async function listMarketplaceProducts(
         },
         {
           stockLots: {
-            some: { status: "AVAILABLE", quantityAvailable: { gt: 0 } },
+            some: { status: "AVAILABLE", quantityAvailable: { gt: 0 }, location: { isActive: true },
+              OR: [{ expiryAt: null }, { expiryAt: { gt: now } }] },
           },
         },
       ],
@@ -140,7 +145,8 @@ export async function listMarketplaceProducts(
         },
       },
       stockLots: {
-        where: { status: "AVAILABLE", quantityAvailable: { gt: 0 } },
+        where: { status: "AVAILABLE", quantityAvailable: { gt: 0 }, location: { isActive: true },
+          OR: [{ expiryAt: null }, { expiryAt: { gt: now } }] },
         select: { id: true },
         take: 1,
       },
