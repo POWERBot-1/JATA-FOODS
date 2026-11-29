@@ -64,6 +64,9 @@ jobs:
               echo "Competing-offer stress iteration $iteration"
               npm test -- lib/services/delivery-assignment.integration.test.ts -t "permits only one competing offer per delivery and one per driver" || exit $?
             done
+            # Apply only to the exact throwaway CI database, after normal test cleanup.
+            node scripts/ci/install-audit-guard.mjs || exit $?
+            JATA_AUDIT_GUARD_INTEGRATION=1 npm test -- lib/services/audit-append-only.integration.test.ts || exit $?
           ) 2>&1 | tee "$RUNNER_TEMP/vitest-output.log"
           test_status=${PIPESTATUS[0]}
           set -e

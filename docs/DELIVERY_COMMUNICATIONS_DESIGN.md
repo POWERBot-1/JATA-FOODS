@@ -11,6 +11,10 @@
 - Claim a bounded lease, record attempts, use exponential backoff with jitter and a strict retry cap; retry only classified transient failures. Persist a safe error category, not provider secrets or personal content. Unknown outcomes after timeouts need reconciliation rather than blind resend: provider acceptance may have occurred without an acknowledgement. Dead-letter permanent/ambiguous failures and alert operators; replay requires authorization and a safe deduplication policy.
 - Store a provider message reference only after verified acceptance, and process signed, deduplicated delivery receipts. Distinguish queued, attempted, accepted, delivered, read, failed, unknown and suppressed; never mark `delivered` from a successful HTTP response alone. Delivery callbacks must not mutate financial, order or physical-delivery status.
 
+## Provider activation prerequisites — separate approval
+
+No outbound delivery adapter is implemented or active; mock mode is a design requirement, not a claim of a working delivery transport. Before implementing a live adapter, establish a verified official provider and sender, approved purpose-specific templates and recipient verification/consent for each channel, provider idempotency and signed callback semantics, scoped secrets, rate limits, privacy and retention policies, on-call ownership and independent security review. Staging and production activation each require explicit owner authorization. No tests may contact a real recipient.
+
 ## Required evidence before production design approval
 
 Disposable PostgreSQL tests for consent revoked before dispatch, shared or inactive recipient, duplicated intent, concurrent worker claims, timeout-after-acceptance, retry exhaustion, dead-letter replay and duplicate/out-of-order receipts; mock transport with zero network access; permission tests and no secrets in logs. Staging proof must separately verify scheduler/worker heartbeat, alerts, privacy and operational recovery. Live provider checks and real messages need explicit owner authorization, and remain **NOT TESTED**.

@@ -323,6 +323,31 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     expect(await db.deliveryTrackingEvent.count({ where: { assignmentId: issued.assignmentId, noteCode: "STAFF_COMPLETE", recipientAcknowledged: false } })).toBe(1);
   });
 
+  it("rejects concurrently forged, cross-buyer and unauthorized proof requests without token leakage", async () => {
+    const deliveryId = await job(), driverId = await driver(), issued = await offer(deliveryId, driverId);
+    await respond(issued.assignmentId, issued.responseToken, "ACCEPT");
+    const common = { deliveryId, assignmentId: issued.assignmentId, ...actor() };
+    await transitionDelivery(db, { ...common, action: "PICK_UP" });
+    await transitionDelivery(db, { ...common, action: "IN_TRANSIT" });
+    const token = mockProof(deliveryId, issued.assignmentId, buyerId);
+    const valid = { ...common, action: "COMPLETE" as const, proofOfDeliveryRef: token, recipientAcknowledged: true as const };
+    const results = await Promise.allSettled([
+      transitionDelivery(db, valid),
+      transitionDelivery(db, { ...valid, staffSessionId: "invalid" }),
+      transitionDelivery(db, { ...valid, proofOfDeliveryRef: mockProof(deliveryId, issued.assignmentId, "other-buyer") }),
+      transitionDelivery(db, { ...valid, proofOfDeliveryRef: `${token}X` }),
+    ]);
+    expect(results[0].status).toBe("fulfilled");
+    for (const result of results.slice(1)) expect(result.status).toBe("rejected");
+    const audit = await db.auditEvent.findMany({ where: { entityId: issued.assignmentId, action: "DELIVERY_COMPLETE" } });
+    const tracking = await db.deliveryTrackingEvent.findMany({ where: { assignmentId: issued.assignmentId } });
+    const stored = await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } });
+    expect(audit).toHaveLength(1);
+    expect(JSON.stringify({ audit, tracking, stored })).not.toContain(token);
+    expect(JSON.stringify({ audit, tracking, stored })).not.toContain(issued.responseToken);
+    expect(stored.status).toBe("DELIVERED");
+  });
+
   it("serializes conflicting completion proofs and commits only one transition", async () => {
     const deliveryId = await job(), driverId = await driver(), issued = await offer(deliveryId, driverId);
     await respond(issued.assignmentId, issued.responseToken, "ACCEPT");
