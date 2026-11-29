@@ -80,6 +80,8 @@ export async function upsertSupplierOffer(
           throw new SupplierOfferRejectedError();
         }
 
+        if (actor.role !== "OWNER" && actor.role !== "PROCUREMENT") throw new SupplierOfferRejectedError();
+
         const supplier = await tx.supplier.findUnique({
           where: { id: input.supplierId },
           select: { id: true, status: true, foodSafetyVerified: true, foodSafetyValidUntil: true },
