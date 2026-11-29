@@ -5,6 +5,7 @@ on:
     branches: [main, "build/**", "arena/**"]
 permissions:
   contents: read
+  actions: read
 jobs:
   quality:
     runs-on: ubuntu-latest
@@ -30,6 +31,26 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Investigate earlier synthetic CI failures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          for job in 141281014413 141284227153; do
+            if gh api "repos/${GITHUB_REPOSITORY}/actions/jobs/${job}/logs" > "$RUNNER_TEMP/job-${job}.log"; then
+              node - "$RUNNER_TEMP/job-${job}.log" "$job" <<'NODE'
+          const fs = require('node:fs');
+          const s = fs.readFileSync(process.argv[2], 'utf8').replace(/\x1b\[[0-9;]*m/g, '');
+          const lines = s.split('\n');
+          const start = lines.findIndex((line) => line.includes('Run npm test'));
+          const excerpt = (start < 0 ? 'Test step not located in job log' : lines.slice(start).join('\n').slice(-18000));
+          const safe = excerpt.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+          console.log(`::notice title=Historical CI job ${process.argv[3]}::${safe}`);
+          NODE
+            else
+              echo "::warning::Historical CI job $job log retrieval failed"
+            fi
+          done
       - run: npm ci
       - name: Report dependency audit findings
         run: |
