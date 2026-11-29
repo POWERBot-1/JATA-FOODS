@@ -721,6 +721,7 @@ model DeliveryEvidenceMembership {
   deliveryGrantExpiresAt DateTime?
   deliveryGrantVersion Int @default(0)
   canProvisionDelivery Boolean @default(false)
+  provisionGrantVersion Int @default(0)
   provisionExpiresAt DateTime?
   active      Boolean @default(false)
   tenant      DeliveryEvidenceTenant @relation(fields: [tenantId], references: [id])
@@ -967,4 +968,41 @@ model WhatsAppDeliveryStatusEvent {
   receivedAt        DateTime @default(now())
   @@unique([providerMessageId, state, providerTimestamp])
   @@index([providerMessageId, providerTimestamp])
+}
+
+// Synthetic bootstrap fixture only. Not an approved production trust root.
+model DeliveryBootstrapAuthority {
+  buyerId String
+  staffId String
+  active Boolean @default(false)
+  canReview Boolean @default(false)
+  canApprove Boolean @default(false)
+  expiresAt DateTime?
+  @@id([buyerId, staffId])
+}
+
+model DeliveryBootstrapRequest {
+  id String @id @default(cuid())
+  purpose String
+  status String @default("PENDING")
+  activeKey String? @unique
+  challengeHash String @unique
+  buyerId String
+  tenantId String?
+  oldDelegatorId String?
+  expectedOldVersion Int?
+  newDelegatorId String?
+  grantExpiresAt DateTime?
+  representativeHash String
+  requestEvidenceHash String
+  delegationEvidenceHash String
+  challengeExpiresAt DateTime
+  reviewerId String?
+  reviewerSessionId String?
+  reviewerMfaAt DateTime?
+  approverId String?
+  createdAt DateTime @default(now())
+  reviewedAt DateTime?
+  completedAt DateTime?
+  @@index([buyerId, status])
 }
