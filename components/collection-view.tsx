@@ -8,6 +8,7 @@ export function CollectionView({ slug, page, result }: { slug: string; page: num
   const collection = collections.find(item => item.slug === slug);
   if (!collection) return null;
   return <main className="detail-page collection-page">
+    <a className="skip-link" href="#collection-heading">Skip to main content</a>
     <div className="announcement">A BETTER WAY TO STOCK YOUR KITCHEN <span>✳</span> KENYA</div>
     <header className="site-header wrap"><Link className="brand" href="/" aria-label="JATA FOODS home"><span className="brand-mark">j<span>.</span></span><span>JATA <b>FOODS</b><small>GOOD FOOD, GOOD BUSINESS.</small></span></Link><Link href="/#collections" className="detail-back">← All collections</Link></header>
     <div className="wrap"><nav className="breadcrumbs" aria-label="Breadcrumb"><Link href="/">Home</Link><span>/</span><Link href="/#collections">Collections</Link><span>/</span><span aria-current="page">{collection.name}</span></nav>

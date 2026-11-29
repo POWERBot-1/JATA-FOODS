@@ -40,10 +40,13 @@ export async function collectionNavigationSmoke(base, screenshots, executablePat
       else await route.continue();
     });
     const start = Date.now(); await click('fresh-produce');
+    await page.getByRole('button', { name: 'Cancel loading' }).focus();
     await page.locator('.collection-progress [role=alert]').waitFor({ timeout: 16000 });
+    await page.waitForFunction(() => document.activeElement?.textContent === 'Try again');
     assert(Date.now() - start < 16000); assert.match(await page.locator('.collection-progress').innerText(), /taking too long/);
     await page.screenshot({ path: `${screenshots}/collection-timeout.png` });
-    await page.getByRole('button', { name: 'Try again' }).click(); await active('Fresh produce.');
+    await page.keyboard.press('Enter'); await active('Fresh produce.');
+    await page.waitForFunction(() => document.activeElement?.id === 'collection-heading');
     assert.equal(requests, 2, 'retry should make exactly one new request'); assert.equal(documents, 0);
     timeoutRelease(); await page.unrouteAll({ behavior: 'ignoreErrors' });
 

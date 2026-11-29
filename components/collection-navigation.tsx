@@ -66,6 +66,25 @@ export function CollectionNavigation({ children }: { children: ReactNode }) {
   const desired = useRef<string | null>(null);
   const originFocus = useRef<HTMLElement | null>(null);
   const lastLocation = useRef<string | null>(null);
+  const requestFocus = useRef<HTMLElement | null>(null);
+  const progressRoot = useRef<HTMLDivElement | null>(null);
+  const nextProgressFocus = useRef<"cancel" | "retry" | null>(null);
+
+  // Only relocate focus if a disappearing control currently owns it.
+  function focusProgressOnChange(next: "cancel" | "retry") {
+    if (progressRoot.current?.contains(document.activeElement)) nextProgressFocus.current = next;
+  }
+  function dismissProgress() {
+    const wasFocused = progressRoot.current?.contains(document.activeElement);
+    cancel(); setProgress(null);
+    if (wasFocused) requestAnimationFrame(() => requestFocus.current?.focus());
+  }
+  useEffect(() => {
+    if (!progress || !nextProgressFocus.current) return;
+    const target = nextProgressFocus.current;
+    nextProgressFocus.current = null;
+    progressRoot.current?.querySelector<HTMLButtonElement>(`[data-progress-focus="${target}"]`)?.focus();
+  }, [progress]);
 
   function cancel() {
     const request = current.current;
@@ -81,6 +100,7 @@ export function CollectionNavigation({ children }: { children: ReactNode }) {
       if (current.current?.controller !== controller) return;
       current.current = null;
       controller.abort();
+      focusProgressOnChange("retry");
       setProgress({ target, phase: "timeout" });
     }, DEADLINE_MS);
     current.current = { controller, timer };
@@ -92,7 +112,7 @@ export function CollectionNavigation({ children }: { children: ReactNode }) {
         if (current.current?.controller !== controller) return;
         if (!response.ok) {
           const phase = response.status === 404 ? "not-found" : "failed";
-          cancel(); setProgress({ target, phase }); return;
+          focusProgressOnChange("retry"); cancel(); setProgress({ target, phase }); return;
         }
         if (!response.headers.get("content-type")?.toLowerCase().startsWith("application/json")) throw new Error("Unexpected response type");
         const payload = await readPayload(response);
@@ -109,7 +129,7 @@ export function CollectionNavigation({ children }: { children: ReactNode }) {
         requestAnimationFrame(() => { window.scrollTo(0, 0); document.getElementById("collection-heading")?.focus(); });
       } catch {
         if (current.current?.controller !== controller) return;
-        cancel(); setProgress({ target, phase: "failed" });
+        focusProgressOnChange("retry"); cancel(); setProgress({ target, phase: "failed" });
       }
     })();
   }
@@ -145,9 +165,9 @@ export function CollectionNavigation({ children }: { children: ReactNode }) {
     if (!anchor || anchor.target || anchor.hasAttribute("download")) return;
     const url = new URL(anchor.href);
     if (url.origin !== location.origin) { cancel(); return; }
-    if (viewRef.current && url.pathname === location.pathname && url.hash === "#collection-listings") {
+    if (viewRef.current && url.pathname === location.pathname && (url.hash === "#collection-listings" || url.hash === "#collection-heading")) {
       event.preventDefault();
-      const listings = document.getElementById("collection-listings");
+      const listings = document.getElementById(url.hash.slice(1));
       listings?.scrollIntoView();
       listings?.focus({ preventScroll: true });
       return;
@@ -156,6 +176,7 @@ export function CollectionNavigation({ children }: { children: ReactNode }) {
     if (match && collections.some(item => item.slug === match[1])) {
       event.preventDefault();
       if (!viewRef.current) originFocus.current = anchor;
+      requestFocus.current = anchor;
       const raw = Number(url.searchParams.get("page") || 1);
       begin({ slug: match[1], page: Number.isSafeInteger(raw) && raw >= 1 && raw <= 10000 ? raw : 1 }, true);
     } else if (viewRef.current && url.pathname === "/" && (!url.search || url.search === location.search)) {
@@ -167,8 +188,8 @@ export function CollectionNavigation({ children }: { children: ReactNode }) {
     } else { cancel(); setProgress(null); }
   }
   return <div onClickCapture={onClick} onSubmitCapture={() => { cancel(); setProgress(null); }}>
-    <div className="collection-progress" aria-live="polite" aria-atomic="true">
-      {progress && (progress.phase === "loading" ? <div><span role="status">Loading collection… You can choose another collection while you wait.</span> <button type="button" onClick={() => { cancel(); setProgress(null); }}>Cancel loading</button></div> : <div role="alert"><strong>{progress.phase === "timeout" ? "That collection is taking too long." : progress.phase === "not-found" ? "That collection could not be found." : "We couldn't load that collection."}</strong> Please check your connection and <button type="button" onClick={() => begin(progress.target, location.hash !== hashFor(progress.target))}>Try again</button> <button type="button" onClick={() => { cancel(); setProgress(null); }}>Dismiss</button></div>)}
+    <div ref={progressRoot} className="collection-progress">
+      {progress && (progress.phase === "loading" ? <div><span role="status">Loading collection… You can choose another collection while you wait.</span> <button type="button" data-progress-focus="cancel" onClick={dismissProgress}>Cancel loading</button></div> : <div><span role="alert"><strong>{progress.phase === "timeout" ? "That collection is taking too long." : progress.phase === "not-found" ? "That collection could not be found." : "We couldn't load that collection."}</strong> Please check your connection and</span> <button type="button" data-progress-focus="retry" onClick={() => { focusProgressOnChange("cancel"); begin(progress.target, location.hash !== hashFor(progress.target)); }}>Try again</button> <button type="button" onClick={dismissProgress}>Dismiss</button></div>)}
     </div>
     <div hidden={!!view}>{children}</div>
     {view && <CollectionView slug={view.slug} page={view.page} result={view.result} />}

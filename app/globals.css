@@ -119,3 +119,11 @@ h2 > span { color:#96b866; }
 .collection-progress:not(:empty) { position:sticky; top:0; z-index:100; margin:0; }
 /* Catalogue text comes from suppliers; long unbroken names must not widen the page. */
 .product-body { overflow-wrap:anywhere; }
+
+/* Skip links are offscreen until focused; targets can receive programmatic focus. */
+.skip-link { position:fixed; top:8px; left:8px; z-index:200; padding:12px 16px; background:#fffdf3; color:#182e22; border:2px solid #254d35; transform:translateY(-160%); }
+.skip-link:focus { transform:translateY(0); }
+.sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+.hero-photo .editorial-label,.journey-image .editorial-label { position:absolute; left:12px; bottom:12px; z-index:1; max-width:calc(100% - 24px); padding:6px 8px; background:#fffdf3; color:#284e37; font-size:10px; line-height:1.4; }
+
+.hero-photo .editorial-label { top:12px; bottom:auto; }
