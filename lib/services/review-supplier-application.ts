@@ -125,6 +125,8 @@ export async function reviewSupplierApplication(
         break;
     }
 
+    if (input.action === "APPROVE" && actor.role !== "OWNER") throw new SupplierReviewRejectedError("Only OWNER may approve suppliers");
+
     const updateData: Prisma.SupplierUpdateInput = {
       status: nextStatus,
       reviewedAt: now,
