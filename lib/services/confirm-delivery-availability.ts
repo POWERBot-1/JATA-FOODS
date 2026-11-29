@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
 import { isRecentMfaVerification } from "./staff-sessions";
 
 export class DeliveryAvailabilityRejectedError extends Error {
@@ -83,7 +84,7 @@ export async function confirmDeliveryAvailability(db: PrismaClient, input: {
         return { ...response, replayed: false };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2034", "P2002"].includes(error.code) && attempt < 2) {
+      if ((isDeliveryTransactionConflict(error) || (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")) && attempt < 2) {
         await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
         continue;
       }

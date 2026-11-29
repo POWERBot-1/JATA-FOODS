@@ -181,8 +181,12 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     const race = await Promise.allSettled([offer(deliveryId, first), offer(deliveryId, second)]);
     expect(race.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(await db.deliveryAssignment.count({ where: { deliveryId, status: "OFFERED" } })).toBe(1);
-    const driverId = await driver(), [deliveryA, deliveryB] = await Promise.all([job(), job()]);
-    const secondRace = await Promise.allSettled([offer(deliveryA, driverId), offer(deliveryB, driverId)]);
+    const driverId = await driver();
+    // Await both fixture jobs even if one fails so teardown cannot race an in-flight creation.
+    const jobs = await Promise.allSettled([job(), job()]);
+    if (jobs[0].status === "rejected") throw jobs[0].reason;
+    if (jobs[1].status === "rejected") throw jobs[1].reason;
+    const secondRace = await Promise.allSettled([offer(jobs[0].value, driverId), offer(jobs[1].value, driverId)]);
     expect(secondRace.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(await db.deliveryAssignment.count({ where: { driverId, status: "OFFERED" } })).toBe(1);
   });
@@ -205,7 +209,11 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
   });
 
   it("does not accept incompatible simultaneous jobs for one driver", async () => {
-    const [deliveryA, deliveryB, driverId] = await Promise.all([job(), job(), driver()]);
+    const fixtures = await Promise.allSettled([job(), job(), driver()]);
+    if (fixtures[0].status === "rejected") throw fixtures[0].reason;
+    if (fixtures[1].status === "rejected") throw fixtures[1].reason;
+    if (fixtures[2].status === "rejected") throw fixtures[2].reason;
+    const [deliveryA, deliveryB, driverId] = fixtures.map((item) => item.status === "fulfilled" ? item.value : "");
     const first = await offer(deliveryA, driverId);
     const token = randomBytes(24).toString("base64url");
     const second = await db.deliveryAssignment.create({ data: {

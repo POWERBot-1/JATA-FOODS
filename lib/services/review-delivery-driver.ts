@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
 import { isRecentMfaVerification } from "./staff-sessions";
 
 export type DeliveryDriverReasonCode =
@@ -198,7 +199,7 @@ export async function reviewDeliveryDriver(
         return { driverId: driver.id, status: nextStatus };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && attempt < 2) {
+      if (isDeliveryTransactionConflict(error) && attempt < 2) {
         await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
         continue;
       }

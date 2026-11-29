@@ -1,4 +1,5 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
 
 /** Shared atomic expiry transition. Call only inside a serializable transaction. */
 export async function expireDeliveryAssignment(tx: Prisma.TransactionClient, assignmentId: string, now: Date): Promise<boolean> {
@@ -45,7 +46,7 @@ export async function sweepExpiredDeliveryAssignments(db: PrismaClient, input: {
         if (changed) expired++;
         break;
       } catch (error) {
-        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && attempt < 2) {
+        if (isDeliveryTransactionConflict(error) && attempt < 2) {
           await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
           continue;
         }
