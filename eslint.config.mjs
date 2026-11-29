@@ -13,11 +13,15 @@ export default [
   },
   {
     files: ["**/*.{ts,tsx,js,mjs}"],
-    rules: { "no-restricted-imports": ["error", { patterns: ["**/collection-data-node", "**/collection-data-node.*", "**/collection-db-node", "**/collection-db-node.*"] }] },
+    rules: { "no-restricted-imports": ["error", { patterns: ["**/collection-data-node", "**/collection-data-node.*", "**/collection-db-node", "**/collection-db-node.*", "**/scripts/labs/exclusive-postgres", "**/scripts/labs/exclusive-postgres.*"] }] },
   },
   // The pages router strips getServerSideProps-only imports; app-router code uses the server-only wrapper.
   {
     files: ["pages/collections/*.tsx", "lib/collection-data.ts", "lib/collection-data-node.ts", "lib/collection-db-timeout.integration.test.ts", "lib/collection-termination.integration.test.ts", "lib/collection-late-termination.integration.test.ts"],
-    rules: { "no-restricted-imports": "off" },
+    rules: { "no-restricted-imports": ["error", { patterns: ["**/scripts/labs/exclusive-postgres", "**/scripts/labs/exclusive-postgres.*"] }] },
+  },
+  {
+    files: ["lib/exclusive-postgres-lab.integration.test.ts"],
+    rules: { "no-restricted-imports": ["error", { patterns: ["**/collection-data-node", "**/collection-data-node.*", "**/collection-db-node", "**/collection-db-node.*"] }] },
   },
 ];
