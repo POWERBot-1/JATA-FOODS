@@ -40,6 +40,7 @@ describe("delivery expiry worker boundary", () => {
     expect((await GET(monitorRequest())).status).toBe(200);
     process.env.DELIVERY_EXPIRY_MONITOR_TOKEN = token;
     expect((await GET(request())).status).toBe(404);
+    expect((await POST(request())).status).toBe(404);
     delete process.env.DELIVERY_EXPIRY_MONITOR_TOKEN;
     expect((await GET(monitorRequest())).status).toBe(404);
     expect(mocks.sweep).not.toHaveBeenCalled();

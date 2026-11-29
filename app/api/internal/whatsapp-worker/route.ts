@@ -6,13 +6,14 @@ import { claimOutboxEvents, completeOutboxEvent, failOutboxEvent } from "@/lib/s
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+const scope = { aggregateType: "WHATSAPP_WEBHOOK", eventType: "whatsapp.webhook.received" } as const;
 
 function authorized(request: NextRequest): boolean {
   const expected = process.env.WHATSAPP_WORKER_TOKEN ?? "";
   const supplied = request.headers.get("authorization") ?? "";
   const match = /^Bearer ([A-Za-z0-9_-]{32,256})$/.exec(supplied);
   if (process.env.WHATSAPP_WORKER_ENABLED !== "true" ||
-      !/^[A-Za-z0-9_-]{32,256}$/.test(expected) ||
+      !/^[A-Za-z0-9_-]{32,256}$/.test(expected) || expected.startsWith("REPLACE_") ||
       !match || match[1].length !== expected.length) return false;
   return timingSafeEqual(Buffer.from(match[1]), Buffer.from(expected));
 }
@@ -29,7 +30,7 @@ export async function POST(request: NextRequest) {
 
   let events: Awaited<ReturnType<typeof claimOutboxEvents>>;
   try {
-    events = await claimOutboxEvents(db, { limit: rawLimit, leaseSeconds: 60, maxAttempts: 8 });
+    events = await claimOutboxEvents(db, { scope, limit: rawLimit, leaseSeconds: 60, maxAttempts: 8 });
   } catch {
     return NextResponse.json({ error: "Worker temporarily unavailable" }, { status: 503 });
   }
@@ -38,13 +39,14 @@ export async function POST(request: NextRequest) {
   for (const event of events) {
     try {
       await dispatchOutboxEvent(db, event);
-      const completed = await completeOutboxEvent(db, { id: event.id, leaseToken: event.leaseToken });
+      const completed = await completeOutboxEvent(db, { id: event.id, leaseToken: event.leaseToken, scope });
       if (completed) result.completed += 1;
       else result.leaseLost += 1;
     } catch (error) {
       const failure = await failOutboxEvent(db, {
         id: event.id,
         leaseToken: event.leaseToken,
+        scope,
         error,
         maxAttempts: 8,
       });

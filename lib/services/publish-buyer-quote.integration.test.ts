@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient } from "../db";
-import { publishBuyerQuote } from "./publish-buyer-quote";
+import { publishBuyerQuote, QuotePublicationRejectedError } from "./publish-buyer-quote";
 
 const db = createDbClient();
 
@@ -93,10 +93,9 @@ describe.skipIf(!enabled)("PostgreSQL buyer quote publication", () => {
     await db.$disconnect();
   });
 
-  it("publishes a draft quote and records the authorized staff action", async () => {
-    const result = await publishBuyerQuote(db, { quoteId, actorStaffUserId: staffId });
-    expect(result.status).toBe("SENT");
-    expect(await db.quote.findUnique({ where: { id: quoteId }, select: { status: true } })).toEqual({ status: "SENT" });
-    expect(await db.auditEvent.count({ where: { entityType: "Quote", entityId: quoteId, action: "BUYER_QUOTE_PUBLISHED" } })).toBe(1);
+  it("rejects an enrolled staff ID without a verified session and tenant grant", async () => {
+    await expect(publishBuyerQuote(db, { quoteId, actorStaffUserId: staffId })).rejects.toBeInstanceOf(QuotePublicationRejectedError);
+    expect(await db.quote.findUnique({ where: { id: quoteId }, select: { status: true } })).toEqual({ status: "DRAFT" });
+    expect(await db.auditEvent.count({ where: { entityType: "Quote", entityId: quoteId } })).toBe(0);
   });
 });

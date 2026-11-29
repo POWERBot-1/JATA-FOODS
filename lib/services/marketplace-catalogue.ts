@@ -44,8 +44,9 @@ export interface MarketplaceCatalogueResult {
 /**
  * Public-safe marketplace read model.
  *
- * Only ACTIVE products with a currently valid published buyer-specific or
- * standard price and at least one eligible fulfilment source are returned.
+ * Only ACTIVE products with a currently valid published standard price and
+ * at least one eligible fulfilment source are returned. Buyer-specific pricing
+ * is unavailable until a reviewed buyer identity and tenant boundary exists.
  * Supplier acquisition cost and private supplier contact/document fields are
  * deliberately excluded from the response.
  */
@@ -57,7 +58,9 @@ export async function listMarketplaceProducts(
   const productId = input.productId;
   const search = input.search?.trim() ?? "";
   const categorySlug = input.categorySlug?.trim() ?? "";
-  const buyerId = input.buyerId?.trim() || null;
+  if (input.buyerId !== undefined && input.buyerId !== null) {
+    throw new Error("Buyer-scoped catalogue is unavailable");
+  }
   const page = input.page ?? 1;
   const pageSize = input.pageSize ?? 20;
 
@@ -65,7 +68,6 @@ export async function listMarketplaceProducts(
   if (search.length > 100) throw new Error("Search query is too long");
   if (categorySlug.length > 80) throw new Error("Category filter is too long");
   if (productId !== undefined && (typeof productId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(productId))) throw new Error("Invalid product ID");
-  if (buyerId && buyerId.length > 128) throw new Error("Invalid buyer scope");
   if (!Number.isSafeInteger(page) || page < 1 || page > 10000) {
     throw new Error("Invalid catalogue page");
   }
@@ -73,7 +75,7 @@ export async function listMarketplaceProducts(
     throw new Error("Invalid catalogue page size");
   }
 
-  const applicableBuyerPrices = buyerId ? [{ buyerId: null }, { buyerId }] : [{ buyerId: null }];
+  const applicableBuyerPrices = [{ buyerId: null }];
   const rows = await db.product.findMany({
     where: {
       status: "ACTIVE",
@@ -159,11 +161,8 @@ export async function listMarketplaceProducts(
   const hasMore = rows.length > pageSize;
   const visibleRows = rows.slice(0, pageSize);
   const items = visibleRows.map((product) => {
-    const selectedPrice = [...product.prices].sort((a, b) => {
-      const aSpecific = buyerId !== null && a.buyerId === buyerId ? 1 : 0;
-      const bSpecific = buyerId !== null && b.buyerId === buyerId ? 1 : 0;
-      return bSpecific - aSpecific || b.validFrom.getTime() - a.validFrom.getTime();
-    })[0];
+    const selectedPrice = product.prices.filter((price) => price.buyerId === null)
+      .sort((a, b) => b.validFrom.getTime() - a.validFrom.getTime())[0];
 
     if (!selectedPrice) throw new Error("Catalogue query returned a product without a valid price");
 

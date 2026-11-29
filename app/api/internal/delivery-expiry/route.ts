@@ -16,7 +16,7 @@ function authorized(request: NextRequest, purpose: "monitor" | "worker") {
   const supplied = /^Bearer ([A-Za-z0-9_-]{32,256})$/.exec(request.headers.get("authorization") ?? "");
   // A monitor credential must not also authorize mutations, even through misconfiguration.
   return process.env.DELIVERY_EXPIRY_WORKER_ENABLED === "true" && /^[A-Za-z0-9_-]{32,256}$/.test(expected) &&
-    !expected.startsWith("REPLACE_") && (purpose !== "monitor" || monitorToken !== workerToken) &&
+    !expected.startsWith("REPLACE_") && monitorToken !== workerToken &&
     !!supplied && supplied[1].length === expected.length && timingSafeEqual(Buffer.from(supplied[1]), Buffer.from(expected));
 }
 

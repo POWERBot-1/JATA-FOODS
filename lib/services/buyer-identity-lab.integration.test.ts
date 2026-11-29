@@ -47,7 +47,7 @@ describe.skipIf(!enabled)("disposable buyer identity authorization lab", () => {
   });
   afterAll(async () => {
     const tenants = fixtures.map((f) => f.tenant), principals = fixtures.map((f) => f.principal);
-    for (const table of ["audit","operation","protected_record","session","membership","buyer","tenant"]) {
+    for (const table of ["audit","operation","assignment","delivery","customer_order","protected_record","session","membership","buyer","tenant"]) {
       await admin.query(`DELETE FROM buyer_identity_lab.${table} WHERE ${table === "tenant" ? "id" : "tenant_id"}=ANY($1)`, [tenants]);
     }
     await admin.query("DELETE FROM buyer_identity_lab.principal WHERE id=ANY($1)", [principals]);
@@ -85,6 +85,28 @@ describe.skipIf(!enabled)("disposable buyer identity authorization lab", () => {
     await expect(probeBuyerIdentityLab({ token:"f".repeat(64), key:hex(), expectedVersion:0 })).rejects.toBeInstanceOf(BuyerIdentityLabDenied);
     await expect(admin.query("UPDATE buyer_identity_lab.principal SET id=$2 WHERE id=$1",[a.principal,`principal_${hex()}`])).rejects.toThrow("immutable principal id");
     await expect(admin.query("UPDATE buyer_identity_lab.session SET buyer_id=$2 WHERE tenant_id=$1",[a.tenant,b.buyer])).rejects.toMatchObject({code:"23503"});
+  });
+  it("enforces scoped delivery to order joins and foreign keys under a restricted runtime role", async () => {
+    const a=await fixture(), b=await fixture();
+    const insert = async (f: typeof a) => {
+      const order=`order_${hex()}`, delivery=`delivery_${hex()}`, assignment=`assignment_${hex()}`;
+      await admin.query("INSERT INTO buyer_identity_lab.customer_order VALUES ($1,$2,$3)",[f.tenant,f.buyer,order]);
+      await admin.query("INSERT INTO buyer_identity_lab.delivery VALUES ($1,$2,$3,$4)",[f.tenant,f.buyer,delivery,order]);
+      await admin.query("INSERT INTO buyer_identity_lab.assignment VALUES ($1,$2,$3,$4)",[f.tenant,f.buyer,assignment,delivery]);
+      return { order, delivery, assignment };
+    };
+    const own=await insert(a), other=await insert(b);
+    const c=await runtime(a.token);
+    try {
+      const query=`SELECT d.id AS delivery_id,o.id AS order_id,a.id AS assignment_id
+        FROM buyer_identity_lab.delivery d JOIN buyer_identity_lab.customer_order o
+          ON o.tenant_id=d.tenant_id AND o.buyer_id=d.buyer_id AND o.id=d.order_id
+        JOIN buyer_identity_lab.assignment a ON a.tenant_id=d.tenant_id AND a.buyer_id=d.buyer_id AND a.delivery_id=d.id`;
+      expect((await c.query(query)).rows).toEqual([{delivery_id:own.delivery,order_id:own.order,assignment_id:own.assignment}]);
+      expect((await c.query(`${query} WHERE d.id=$1`,[other.delivery])).rowCount).toBe(0);
+      await expect(c.query("UPDATE buyer_identity_lab.delivery SET order_id=$1 WHERE id=$2",[other.order,own.delivery])).rejects.toMatchObject({code:"42501"});
+    } finally { await c.query("ROLLBACK"); await c.end(); }
+    await expect(admin.query("INSERT INTO buyer_identity_lab.delivery VALUES ($1,$2,$3,$4)",[a.tenant,a.buyer,`delivery_${hex()}`,other.order])).rejects.toMatchObject({code:"23503"});
   });
   it("fails closed on expired, revoked, pending, suspended, unapproved or inconsistent authority", async () => {
     const f=await fixture(), request=() => ({ token:f.token,key:hex(),expectedVersion:0 });

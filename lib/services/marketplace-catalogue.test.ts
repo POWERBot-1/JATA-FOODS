@@ -39,15 +39,15 @@ function databaseReturning(rows: unknown[]) {
 }
 
 describe("marketplace catalogue read service", () => {
-  it("returns active catalogue data with buyer-specific price precedence", async () => {
+  it("returns only standard price even if a database adapter returns a buyer-specific row", async () => {
     const { db, findMany } = databaseReturning([productRow()]);
-    const result = await listMarketplaceProducts(db, { buyerId: "buyer-1", now });
+    const result = await listMarketplaceProducts(db, { now });
 
     expect(result.items).toHaveLength(1);
     expect(result.items[0].price).toEqual({
-      unitPrice: "610.00",
+      unitPrice: "650.00",
       currency: "KES",
-      minimumQty: "5",
+      minimumQty: "1",
     });
     expect(result.items[0].fulfilmentSources).toEqual([
       { type: "JATA_STOCK" },
@@ -66,6 +66,14 @@ describe("marketplace catalogue read service", () => {
     }));
     expect(JSON.stringify(result)).not.toContain("unitCost");
     expect(JSON.stringify(result)).not.toContain("phoneE164");
+  });
+
+  it("denies caller-supplied buyer scope before querying, even if the ID is empty", async () => {
+    const { db, findMany } = databaseReturning([]);
+    for (const buyerId of ["buyer-1", "buyer-2", ""]) {
+      await expect(listMarketplaceProducts(db, { buyerId, now })).rejects.toThrow("Buyer-scoped catalogue is unavailable");
+    }
+    expect(findMany).not.toHaveBeenCalled();
   });
 
   it("uses the standard published price when no buyer scope is supplied", async () => {

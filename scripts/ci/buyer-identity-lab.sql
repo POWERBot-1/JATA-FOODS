@@ -47,6 +47,20 @@ CREATE OR REPLACE FUNCTION buyer_identity_lab.immutable_principal_id() RETURNS t
 BEGIN IF NEW.id IS DISTINCT FROM OLD.id THEN RAISE EXCEPTION 'immutable principal id'; END IF; RETURN NEW; END $$;
 DROP TRIGGER IF EXISTS immutable_principal_id ON buyer_identity_lab.principal;
 CREATE TRIGGER immutable_principal_id BEFORE UPDATE ON buyer_identity_lab.principal FOR EACH ROW EXECUTE FUNCTION buyer_identity_lab.immutable_principal_id();
+-- Disposable mirror of the application's Delivery -> CustomerOrder -> Buyer
+-- traversal, with explicit composite scopes absent from production models.
+CREATE TABLE IF NOT EXISTS buyer_identity_lab.customer_order (
+ tenant_id text NOT NULL, buyer_id text NOT NULL, id text NOT NULL,
+ PRIMARY KEY (tenant_id,buyer_id,id), FOREIGN KEY (tenant_id,buyer_id) REFERENCES buyer_identity_lab.buyer(tenant_id,id)
+);
+CREATE TABLE IF NOT EXISTS buyer_identity_lab.delivery (
+ tenant_id text NOT NULL, buyer_id text NOT NULL, id text NOT NULL, order_id text NOT NULL,
+ PRIMARY KEY (tenant_id,buyer_id,id), FOREIGN KEY (tenant_id,buyer_id,order_id) REFERENCES buyer_identity_lab.customer_order(tenant_id,buyer_id,id)
+);
+CREATE TABLE IF NOT EXISTS buyer_identity_lab.assignment (
+ tenant_id text NOT NULL, buyer_id text NOT NULL, id text NOT NULL, delivery_id text NOT NULL,
+ PRIMARY KEY (tenant_id,buyer_id,id), FOREIGN KEY (tenant_id,buyer_id,delivery_id) REFERENCES buyer_identity_lab.delivery(tenant_id,buyer_id,id)
+);
 REVOKE ALL ON ALL TABLES IN SCHEMA buyer_identity_lab FROM PUBLIC, buyer_identity_lab_runtime;
 CREATE OR REPLACE FUNCTION buyer_identity_lab.scope() RETURNS TABLE (tenant_id text,buyer_id text,principal_id text,version integer)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
@@ -69,6 +83,22 @@ DROP POLICY IF EXISTS scoped_read ON buyer_identity_lab.protected_record;
 CREATE POLICY scoped_read ON buyer_identity_lab.protected_record FOR SELECT TO buyer_identity_lab_runtime
  USING (EXISTS (SELECT 1 FROM buyer_identity_lab.scope() s WHERE s.tenant_id=protected_record.tenant_id AND s.buyer_id=protected_record.buyer_id));
 GRANT SELECT ON buyer_identity_lab.protected_record TO buyer_identity_lab_runtime;
+ALTER TABLE buyer_identity_lab.customer_order ENABLE ROW LEVEL SECURITY;
+ALTER TABLE buyer_identity_lab.customer_order FORCE ROW LEVEL SECURITY;
+ALTER TABLE buyer_identity_lab.delivery ENABLE ROW LEVEL SECURITY;
+ALTER TABLE buyer_identity_lab.delivery FORCE ROW LEVEL SECURITY;
+ALTER TABLE buyer_identity_lab.assignment ENABLE ROW LEVEL SECURITY;
+ALTER TABLE buyer_identity_lab.assignment FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS scoped_read ON buyer_identity_lab.customer_order;
+CREATE POLICY scoped_read ON buyer_identity_lab.customer_order FOR SELECT TO buyer_identity_lab_runtime
+ USING (EXISTS (SELECT 1 FROM buyer_identity_lab.scope() s WHERE s.tenant_id=customer_order.tenant_id AND s.buyer_id=customer_order.buyer_id));
+DROP POLICY IF EXISTS scoped_read ON buyer_identity_lab.delivery;
+CREATE POLICY scoped_read ON buyer_identity_lab.delivery FOR SELECT TO buyer_identity_lab_runtime
+ USING (EXISTS (SELECT 1 FROM buyer_identity_lab.scope() s WHERE s.tenant_id=delivery.tenant_id AND s.buyer_id=delivery.buyer_id));
+DROP POLICY IF EXISTS scoped_read ON buyer_identity_lab.assignment;
+CREATE POLICY scoped_read ON buyer_identity_lab.assignment FOR SELECT TO buyer_identity_lab_runtime
+ USING (EXISTS (SELECT 1 FROM buyer_identity_lab.scope() s WHERE s.tenant_id=assignment.tenant_id AND s.buyer_id=assignment.buyer_id));
+GRANT SELECT ON buyer_identity_lab.customer_order,buyer_identity_lab.delivery,buyer_identity_lab.assignment TO buyer_identity_lab_runtime;
 -- Definer owns tables in the disposable lab. Unlike RLS itself, this function
 -- must perform explicit checks and locking before its privileged writes.
 CREATE OR REPLACE FUNCTION buyer_identity_lab.record_probe(request_key text, expected_version integer) RETURNS void

@@ -33,9 +33,9 @@ describe("Meta WhatsApp Cloud API security helpers", () => {
     expect(verifyWhatsAppWebhookSignature(body, null, secret)).toBe(false);
   });
 
-  it("keeps live sends disabled unless both provider and explicit enable flag are set", async () => {
+  it("keeps live sends disabled even when provider and explicit enable flag are set", async () => {
     process.env.WHATSAPP_PROVIDER = "meta_cloud_api";
-    process.env.ENABLE_LIVE_WHATSAPP = "false";
+    process.env.ENABLE_LIVE_WHATSAPP = "true";
     await expect(import("./cloud-api").then(({ sendWhatsAppTemplate }) =>
       sendWhatsAppTemplate({
         to: "+254700000000",

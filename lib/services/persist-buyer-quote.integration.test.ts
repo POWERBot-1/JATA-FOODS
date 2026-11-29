@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient } from "../db";
 import {
-  IdempotencyConflictError,
   persistBuyerQuote,
 
 } from "./persist-buyer-quote";
+import { BuyerIdentityUnavailableError } from "./buyer-identity";
 
 const db = createDbClient();
 
@@ -74,80 +74,13 @@ describe.skipIf(!enabled)("PostgreSQL buyer quote persistence", () => {
     await db.$disconnect();
   });
 
-  it("commits quote, lines, audit event and idempotency response atomically", async () => {
-    const idempotencyKey = `commit-${Date.now()}`;
-    const quoteNumber = `Q-IT-${Date.now()}`;
-    const input = {
-      buyerId,
-      requestedLines: [{ productId, quantityMilli: 2000 }],
-      deliveryFeeMinor: 5000,
-      discountMinor: 0,
-      quoteNumber,
-      idempotencyKey,
-      now: new Date("2026-11-28T10:00:00.000Z"),
-    };
-
-    const result = await persistBuyerQuote(db, input);
-    expect(result.replayed).toBe(false);
-    expect(result.subtotalMinor).toBe(130000);
-    expect(result.totalMinor).toBe(135000);
-
-    const persisted = await db.quote.findUnique({
-      where: { id: result.quoteId },
-      include: { lines: true },
-    });
-    expect(persisted).not.toBeNull();
-    expect(persisted?.lines).toHaveLength(1);
-    expect(persisted?.discountTotal.toFixed(2)).toBe("0.00");
-    expect(await db.auditEvent.count({ where: { entityId: result.quoteId } })).toBe(1);
-    expect(await db.idempotencyRecord.count({
-      where: { scope: `buyer-quote:${buyerId}`, key: idempotencyKey },
-    })).toBe(1);
-  });
-
-  it("rolls back quote, audit and idempotency records when audit persistence fails", async () => {
-    const quoteNumber = `Q-ROLLBACK-${Date.now()}`;
-    const idempotencyKey = `rollback-${Date.now()}`;
-
-    await expect(persistBuyerQuote(db, {
-      buyerId,
-      requestedLines: [{ productId, quantityMilli: 1000 }],
-      deliveryFeeMinor: 0,
-      discountMinor: 0,
-      quoteNumber,
-      idempotencyKey,
-      actorId: "non-existent-staff-user",
-      now: new Date("2026-11-28T10:00:00.000Z"),
-    })).rejects.toThrow();
-
-    expect(await db.quote.count({ where: { quoteNumber } })).toBe(0);
-    expect(await db.idempotencyRecord.count({
-      where: { scope: `buyer-quote:${buyerId}`, key: idempotencyKey },
-    })).toBe(0);
-  });
-
-  it("replays the original result for a matching key and rejects a changed request", async () => {
-    const idempotencyKey = `replay-${Date.now()}`;
-    const quoteNumber = `Q-REPLAY-${Date.now()}`;
-    const input = {
-      buyerId,
-      requestedLines: [{ productId, quantityMilli: 1000 }],
-      deliveryFeeMinor: 0,
-      discountMinor: 0,
-      quoteNumber,
-      idempotencyKey,
-      now: new Date("2026-11-28T10:00:00.000Z"),
-    };
-
-    const first = await persistBuyerQuote(db, input);
-    const replay = await persistBuyerQuote(db, input);
-    expect(replay.replayed).toBe(true);
-    expect(replay.quoteId).toBe(first.quoteId);
-    expect(await db.quote.count({ where: { quoteNumber } })).toBe(1);
-
-    await expect(persistBuyerQuote(db, {
-      ...input,
-      requestedLines: [{ productId, quantityMilli: 2000 }],
-    })).rejects.toBeInstanceOf(IdempotencyConflictError);
+  it("denies forged buyer IDs, concurrent duplicates and replay without writes", async () => {
+    const idempotencyKey = `denied-${Date.now()}`, quoteNumber = `Q-DENIED-${Date.now()}`;
+    const input = { buyerId, requestedLines: [{ productId, quantityMilli: 2000 }], deliveryFeeMinor: 0, discountMinor: 0, quoteNumber, idempotencyKey };
+    const results = await Promise.allSettled([persistBuyerQuote(db, input), persistBuyerQuote(db, input), persistBuyerQuote(db, { ...input, buyerId: "forged-buyer" })]);
+    expect(results.every((r) => r.status === "rejected" && r.reason instanceof BuyerIdentityUnavailableError)).toBe(true);
+    await expect(persistBuyerQuote(db, input)).rejects.toBeInstanceOf(BuyerIdentityUnavailableError);
+    expect(await db.quote.count({ where: { buyerId } })).toBe(0);
+    expect(await db.idempotencyRecord.count({ where: { scope: `buyer-quote:${buyerId}` } })).toBe(0);
   });
 });

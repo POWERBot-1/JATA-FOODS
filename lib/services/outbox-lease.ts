@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 
 function safeOutboxErrorCode(error: unknown): string {
@@ -17,22 +16,30 @@ export interface ClaimedOutboxEvent {
   leaseToken: string;
 }
 
+export type OutboxScope = { aggregateType: string; eventType: string };
+function validateScope(scope: OutboxScope) {
+  if (!scope || typeof scope.aggregateType !== "string" || !/^[A-Z][A-Z0-9_]{0,79}$/.test(scope.aggregateType) ||
+      typeof scope.eventType !== "string" || !/^[a-z][a-z0-9._-]{0,119}$/.test(scope.eventType)) throw new Error("Outbox purpose is required");
+}
+
 export async function claimOutboxEvents(
   db: PrismaClient,
-  options: { limit?: number; leaseSeconds?: number; now?: Date; maxAttempts?: number } = {},
+  options: { scope: OutboxScope; limit?: number; leaseSeconds?: number; now?: Date; maxAttempts?: number },
 ): Promise<ClaimedOutboxEvent[]> {
+  validateScope(options.scope);
   const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 20)));
   const leaseSeconds = Math.max(15, Math.min(900, Math.floor(options.leaseSeconds ?? 60)));
   const maxAttempts = Math.max(1, Math.min(20, Math.floor(options.maxAttempts ?? 8)));
   const now = options.now ?? new Date();
   const leaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1000);
-  const leaseToken = randomUUID();
 
   return db.$transaction(async (tx) => {
     // A worker can disappear after its final claim. Once that lease expires,
     // no future claim can increment attempts; explicitly dead-letter it here.
     await tx.outboxEvent.updateMany({
       where: {
+        aggregateType: options.scope.aggregateType,
+        eventType: options.scope.eventType,
         processedAt: null,
         deadLetteredAt: null,
         attempts: { gte: maxAttempts },
@@ -51,7 +58,9 @@ export async function claimOutboxEvents(
     WITH candidates AS (
       SELECT "id"
       FROM "OutboxEvent"
-      WHERE "processedAt" IS NULL
+      WHERE "aggregateType" = ${options.scope.aggregateType}
+        AND "eventType" = ${options.scope.eventType}
+        AND "processedAt" IS NULL
         AND "deadLetteredAt" IS NULL
         AND "availableAt" <= ${now}
         AND ("leaseExpiresAt" IS NULL OR "leaseExpiresAt" <= ${now})
@@ -61,7 +70,7 @@ export async function claimOutboxEvents(
       LIMIT ${limit}
     )
     UPDATE "OutboxEvent" AS event
-    SET "leaseToken" = ${leaseToken},
+    SET "leaseToken" = gen_random_uuid()::text,
         "leaseExpiresAt" = ${leaseExpiresAt},
         "attempts" = event."attempts" + 1
     FROM candidates
@@ -74,12 +83,15 @@ export async function claimOutboxEvents(
 
 export async function completeOutboxEvent(
   db: PrismaClient,
-  input: { id: string; leaseToken: string; now?: Date },
+  input: { id: string; leaseToken: string; scope: OutboxScope; now?: Date },
 ): Promise<boolean> {
+  validateScope(input.scope);
   const now = input.now ?? new Date();
   const result = await db.outboxEvent.updateMany({
     where: {
       id: input.id,
+      aggregateType: input.scope.aggregateType,
+      eventType: input.scope.eventType,
       leaseToken: input.leaseToken,
       processedAt: null,
       leaseExpiresAt: { gt: now },
@@ -99,6 +111,7 @@ export async function failOutboxEvent(
   input: {
     id: string;
     leaseToken: string;
+    scope: OutboxScope;
     error: unknown;
     now?: Date;
     maxAttempts?: number;
@@ -106,6 +119,7 @@ export async function failOutboxEvent(
     maxDelaySeconds?: number;
   },
 ): Promise<"rescheduled" | "dead-lettered" | "lease-lost"> {
+  validateScope(input.scope);
   const now = input.now ?? new Date();
   const maxAttempts = Math.max(1, Math.min(20, Math.floor(input.maxAttempts ?? 8)));
   const baseDelay = Math.max(1, Math.floor(input.baseDelaySeconds ?? 5));
@@ -113,6 +127,8 @@ export async function failOutboxEvent(
   const current = await db.outboxEvent.findFirst({
     where: {
       id: input.id,
+      aggregateType: input.scope.aggregateType,
+      eventType: input.scope.eventType,
       leaseToken: input.leaseToken,
       processedAt: null,
       leaseExpiresAt: { gt: now },
@@ -126,6 +142,8 @@ export async function failOutboxEvent(
   const result = await db.outboxEvent.updateMany({
     where: {
       id: input.id,
+      aggregateType: input.scope.aggregateType,
+      eventType: input.scope.eventType,
       leaseToken: input.leaseToken,
       processedAt: null,
       leaseExpiresAt: { gt: now },
