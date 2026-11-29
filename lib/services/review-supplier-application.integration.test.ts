@@ -139,18 +139,49 @@ describe.skipIf(!enabled)("PostgreSQL supplier qualification workflow", () => {
 
   it("does not allow procurement to approve even with MFA and valid safety evidence", async () => {
     const supplierId = await createAppliedSupplier("procurement-approval-denied");
-    const common = { supplierId, actorStaffUserId: staffUserId, staffSessionId, mfaVerifiedAt: now, now };
-    await reviewSupplierApplication(db, { ...common, action: "START_REVIEW" });
-    await reviewSupplierApplication(db, {
-      ...common,
-      action: "VERIFY_FOOD_SAFETY",
-      evidenceRef: "r2/supplier-docs/procurement-cert.pdf",
-      validUntil: new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000),
+    const procurement = await db.staffUser.create({
+      data: {
+        email: `supplier-procurement-denied-${stamp}@example.invalid`,
+        displayName: "Procurement Reviewer",
+        role: "PROCUREMENT",
+        status: "ACTIVE",
+        mfaEnforced: true,
+        mfaCredential: { create: {
+          encryptedSecret: "integration-only-encrypted-secret",
+          encryptionKeyVersion: "integration-v1",
+          verifiedAt: now,
+          enabledAt: now,
+        } },
+      },
+      select: { id: true },
     });
-    await expect(reviewSupplierApplication(db, { ...common, action: "APPROVE" }))
-      .rejects.toBeInstanceOf(SupplierReviewRejectedError);
-    expect(await db.supplier.findUnique({ where: { id: supplierId }, select: { status: true } }))
-      .toMatchObject({ status: "UNDER_REVIEW" });
+    const session = await db.staffSession.create({
+      data: {
+        staffUserId: procurement.id,
+        tokenHash: (stamp + 9).toString(16).padStart(64, "0"),
+        mfaVerifiedAt: now,
+        expiresAt: new Date(now.getTime() + 60 * 60 * 1000),
+        lastSeenAt: now,
+      },
+      select: { id: true },
+    });
+    const common = { supplierId, actorStaffUserId: procurement.id, staffSessionId: session.id, mfaVerifiedAt: now, now };
+    try {
+      await reviewSupplierApplication(db, { ...common, action: "START_REVIEW" });
+      await reviewSupplierApplication(db, {
+        ...common,
+        action: "VERIFY_FOOD_SAFETY",
+        evidenceRef: "r2/supplier-docs/procurement-cert.pdf",
+        validUntil: new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000),
+      });
+      await expect(reviewSupplierApplication(db, { ...common, action: "APPROVE" }))
+        .rejects.toBeInstanceOf(SupplierReviewRejectedError);
+      expect(await db.supplier.findUnique({ where: { id: supplierId }, select: { status: true } }))
+        .toMatchObject({ status: "UNDER_REVIEW" });
+    } finally {
+      await db.staffSession.deleteMany({ where: { id: session.id } });
+      await db.staffUser.deleteMany({ where: { id: procurement.id } });
+    }
   });
 
   it("rejects expired food-safety evidence and unsupported state transitions", async () => {
