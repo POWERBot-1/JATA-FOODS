@@ -30,6 +30,21 @@ describe("sandbox delivery proof attestation", () => {
   });
   it("fails closed unless the mock-only feature and secret are configured", () => {
     const token = sign(claims());
+    const previous = process.env.NODE_ENV;
+    try {
+      for (const nodeEnv of ["production", "staging", "", "unknown"]) {
+        for (const appEnv of ["development", "test", "staging"]) {
+          Object.assign(process.env, { NODE_ENV: nodeEnv, JATA_FOODS_ENV: appEnv });
+          expect(verifyDeliveryProofAttestation(token, now)).toBeNull();
+        }
+      }
+      for (const nodeEnv of ["development", "test"]) {
+        for (const appEnv of ["development", "test", "staging"]) {
+          Object.assign(process.env, { NODE_ENV: nodeEnv, JATA_FOODS_ENV: appEnv });
+          expect(verifyDeliveryProofAttestation(token, now)).not.toBeNull();
+        }
+      }
+    } finally { Object.assign(process.env, { NODE_ENV: previous }); }
     process.env.JATA_FOODS_ENV = "production";
     expect(verifyDeliveryProofAttestation(token, now)).toBeNull();
     process.env.JATA_FOODS_ENV = "test"; process.env.DELIVERY_PROVIDER = "live";

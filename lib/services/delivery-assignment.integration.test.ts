@@ -548,6 +548,15 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     process.env.JATA_FOODS_ENV = "production";
     try { await expect(transitionDelivery(db, complete)).rejects.toBeInstanceOf(DeliveryTransitionRejectedError); }
     finally { process.env.JATA_FOODS_ENV = "test"; }
+    const previousNodeEnv = process.env.NODE_ENV;
+    try {
+      Object.assign(process.env, { NODE_ENV: "production", JATA_FOODS_ENV: "staging" });
+      await expect(transitionDelivery(db, complete)).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+      expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe("IN_TRANSIT");
+      expect(await db.deliveryTrackingEvent.count({ where: { assignmentId: issued.assignmentId, noteCode: "STAFF_COMPLETE" } })).toBe(0);
+      expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_COMPLETE" } })).toBe(0);
+      expect(await db.idempotencyRecord.count({ where: { scope: "delivery-proof-attestation", key: nonce } })).toBe(0);
+    } finally { Object.assign(process.env, { NODE_ENV: previousNodeEnv, JATA_FOODS_ENV: "test" }); }
     expect((await transitionDelivery(db, complete)).status).toBe("DELIVERED");
     expect((await transitionDelivery(db, complete)).replayed).toBe(true);
     await expect(transitionDelivery(db, { ...complete, proofOfDeliveryRef: mockProof(deliveryId, issued.assignmentId, buyerId) })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
@@ -722,6 +731,12 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
       method: "POST", headers: { origin: "https://example.invalid", "content-type": "application/json", "x-jata-delivery-tenant": tenantId, ...extra }, body: JSON.stringify(body),
     });
     try {
+      const previousNodeEnv = process.env.NODE_ENV;
+      try {
+        Object.assign(process.env, { NODE_ENV: "production", JATA_FOODS_ENV: "staging" });
+        expect((await offerRoute(request({ driverId }, { cookie: `jata_staff_session=${staffToken}` }), { params: Promise.resolve({ deliveryId }) })).status).toBe(404);
+        expect(await db.deliveryAssignment.count({ where: { deliveryId } })).toBe(0);
+      } finally { Object.assign(process.env, { NODE_ENV: previousNodeEnv, JATA_FOODS_ENV: "test" }); }
       expect((await offerRoute(request({ driverId }), { params: Promise.resolve({ deliveryId }) })).status).toBe(401);
       const search = (tenant: string) => new NextRequest("https://example.invalid/test", { method: "GET", headers: { cookie: `jata_staff_session=${staffToken}`, "x-jata-delivery-tenant": tenant } });
       expect((await driverSearchRoute(search("other-tenant"), { params: Promise.resolve({ deliveryId }) })).status).toBe(409);
@@ -737,6 +752,13 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
         "x-jata-client-ip-signature": createHmac("sha256", secret).update(`${timestamp}.${ip}`).digest("hex") };
       const context = { params: Promise.resolve({ assignmentId: issued.assignmentId }) };
       const body = { responseToken: issued.responseToken, decision: "ACCEPT" };
+      try {
+        Object.assign(process.env, { NODE_ENV: "production", JATA_FOODS_ENV: "staging" });
+        expect((await responseRoute(request(body, headers), context)).status).toBe(404);
+        expect((await db.deliveryAssignment.findUniqueOrThrow({ where: { id: issued.assignmentId } })).status).toBe("OFFERED");
+        expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_ASSIGNMENT_ACCEPTED" } })).toBe(0);
+        expect(await db.publicIntakeRateLimitBucket.count({ where: { keyHash } })).toBe(0);
+      } finally { Object.assign(process.env, { NODE_ENV: previousNodeEnv, JATA_FOODS_ENV: "test" }); }
       expect((await responseRoute(request(body, headers), context)).status).toBe(200);
       expect((await responseRoute(request(body, headers), context)).status).toBe(200);
       expect((await responseRoute(request({ ...body, decision: "DECLINE" }, headers), context)).status).toBe(409);

@@ -17,7 +17,7 @@ export interface DeliveryProofClaims {
 
 export function verifyDeliveryProofAttestation(token: string, now: Date): (DeliveryProofClaims & { tokenDigest: string }) | null {
   const key = process.env.DELIVERY_PROOF_SANDBOX_KEY ?? "";
-  if (process.env.ENABLE_DELIVERY_PROOF_SANDBOX !== "true" || process.env.DELIVERY_PROVIDER !== "mock" ||
+  if (!["development", "test"].includes(process.env.NODE_ENV ?? "") || process.env.ENABLE_DELIVERY_PROOF_SANDBOX !== "true" || process.env.DELIVERY_PROVIDER !== "mock" ||
       !["development", "test", "staging"].includes(process.env.JATA_FOODS_ENV ?? "") ||
       Buffer.byteLength(key, "utf8") < 32 || key.startsWith("REPLACE_") || !Number.isFinite(now.getTime()) ||
       typeof token !== "string" || token.length > 2048) return null;

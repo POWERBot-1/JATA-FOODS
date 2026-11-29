@@ -15,5 +15,20 @@ describe("delivery sandbox gate", () => {
     expect(isDeliverySandboxApiEnabled()).toBe(false);
     process.env.DELIVERY_PROVIDER = "mock";
     expect(isDeliverySandboxApiEnabled()).toBe(true);
+    const previous = process.env.NODE_ENV;
+    try {
+      for (const nodeEnv of ["production", "staging", "", "unknown"]) {
+        for (const appEnv of ["development", "test", "staging"]) {
+          Object.assign(process.env, { NODE_ENV: nodeEnv, JATA_FOODS_ENV: appEnv });
+          expect(isDeliverySandboxApiEnabled()).toBe(false);
+        }
+      }
+      for (const nodeEnv of ["development", "test"]) {
+        for (const appEnv of ["development", "test", "staging"]) {
+          Object.assign(process.env, { NODE_ENV: nodeEnv, JATA_FOODS_ENV: appEnv });
+          expect(isDeliverySandboxApiEnabled()).toBe(true);
+        }
+      }
+    } finally { Object.assign(process.env, { NODE_ENV: previous }); }
   });
 });
