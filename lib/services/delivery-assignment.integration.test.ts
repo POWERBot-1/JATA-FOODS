@@ -1,6 +1,9 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { NextRequest } from "next/server";
+import { POST as offerRoute } from "../../app/api/staff/deliveries/[deliveryId]/offers/route";
+import { POST as responseRoute } from "../../app/api/delivery-sandbox/assignments/[assignmentId]/respond/route";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createDbClient } from "../db";
+import { createDbClient, db as applicationDb } from "../db";
 import { createDeliveryJob } from "./create-delivery-job";
 import { offerDeliveryAssignment } from "./offer-delivery-assignment";
 import { DeliveryAssignmentResponseRejectedError, respondToDeliveryAssignment } from "./respond-to-delivery-assignment";
@@ -62,6 +65,7 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     await db.buyer.deleteMany({ where: { id: buyerId } });
     await db.staffUser.deleteMany({ where: { id: staffId } });
     await db.$disconnect();
+    await applicationDb.$disconnect();
   });
 
   async function order() {
@@ -309,6 +313,43 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("UNAVAILABLE");
     expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_RETURN" } })).toBe(1);
     expect(await db.deliveryTrackingEvent.count({ where: { assignmentId: issued.assignmentId, noteCode: "STAFF_RETURN" } })).toBe(1);
+  });
+
+  it("executes authorized sandbox offer and token replay through HTTP routes against PostgreSQL", async () => {
+    const deliveryId = await job(), driverId = await driver();
+    const current = new Date(), validUntil = new Date(current.getTime() + 86400000);
+    await db.deliveryDriver.update({ where: { id: driverId }, data: { availabilityConfirmedAt: current, licenceValidUntil: validUntil, insuranceValidUntil: validUntil, foodHandlingValidUntil: validUntil } });
+    const staffToken = randomBytes(32).toString("base64url");
+    const liveSession = await db.staffSession.create({ data: { staffUserId: staffId, tokenHash: createHash("sha256").update(staffToken).digest("hex"), mfaVerifiedAt: current, expiresAt: validUntil } });
+    const secret = "synthetic_proxy_secret_12345678901234567890", pepper = "synthetic_rate_pepper_12345678901234567890";
+    const saved = { ...process.env };
+    const ip = "192.0.2.25";
+    const keyHash = createHmac("sha256", pepper).update(`delivery-sandbox-response:${ip}`).digest("hex");
+    Object.assign(process.env, { JATA_FOODS_ENV: "test", ENABLE_DELIVERY_SANDBOX_API: "true", DELIVERY_PROVIDER: "mock", PUBLIC_BASE_URL: "https://example.invalid", TRUSTED_PROXY_IP_HMAC_SECRET: secret, AUTH_RATE_LIMIT_PEPPER: pepper });
+    const request = (body: unknown, extra: Record<string, string> = {}) => new NextRequest("https://example.invalid/test", {
+      method: "POST", headers: { origin: "https://example.invalid", "content-type": "application/json", ...extra }, body: JSON.stringify(body),
+    });
+    try {
+      expect((await offerRoute(request({ driverId }), { params: Promise.resolve({ deliveryId }) })).status).toBe(401);
+      const offerResponse = await offerRoute(request({ driverId }, { cookie: `jata_staff_session=${staffToken}` }), { params: Promise.resolve({ deliveryId }) });
+      expect(offerResponse.status).toBe(201);
+      const issued = await offerResponse.json() as { assignmentId: string; responseToken: string };
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const headers = { "x-jata-client-ip": ip, "x-jata-client-ip-timestamp": timestamp,
+        "x-jata-client-ip-signature": createHmac("sha256", secret).update(`${timestamp}.${ip}`).digest("hex") };
+      const context = { params: Promise.resolve({ assignmentId: issued.assignmentId }) };
+      const body = { responseToken: issued.responseToken, decision: "ACCEPT" };
+      expect((await responseRoute(request(body, headers), context)).status).toBe(200);
+      expect((await responseRoute(request(body, headers), context)).status).toBe(200);
+      expect((await responseRoute(request({ ...body, decision: "DECLINE" }, headers), context)).status).toBe(409);
+      expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_ASSIGNMENT_ACCEPTED" } })).toBe(1);
+    } finally {
+      await db.publicIntakeRateLimitBucket.deleteMany({ where: { keyHash } });
+      await db.staffSession.deleteMany({ where: { id: liveSession.id } });
+      for (const name of ["JATA_FOODS_ENV", "ENABLE_DELIVERY_SANDBOX_API", "DELIVERY_PROVIDER", "PUBLIC_BASE_URL", "TRUSTED_PROXY_IP_HMAC_SECRET", "AUTH_RATE_LIMIT_PEPPER"]) {
+        if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name];
+      }
+    }
   });
 
   it("reconfirms an eligible driver's availability exactly once after cancellation", async () => {
