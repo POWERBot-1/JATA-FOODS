@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getVerifiedStaffPrincipal, hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
 import { hasStaffPermission } from "@/lib/domain/authorization";
-import { createSupplierReferralCode, SupplierReferralAuthorizationError } from "@/lib/services/create-supplier-referral-code";
+import { createSupplierReferralLink, SupplierReferralLinkRejectedError } from "@/lib/services/create-supplier-referral-link";
+
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -65,7 +66,7 @@ export async function POST(request: NextRequest) {
   if (!Number.isFinite(expiresAt.getTime())) return NextResponse.json({ created: false }, { status: 400 });
 
   try {
-    const created = await createSupplierReferralCode(db, {
+    const created = await createSupplierReferralLink(db, {
       label: data.label,
       expiresAt,
       maxUses: data.maxUses as number | undefined,
@@ -83,7 +84,7 @@ export async function POST(request: NextRequest) {
       referralUrl: new URL(`/suppliers/apply?ref=${created.referralUrlToken}`, base).toString(),
     }, { status: 201, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    if (error instanceof SupplierReferralAuthorizationError) return NextResponse.json({ created: false }, { status: 403 });
+    if (error instanceof SupplierReferralLinkRejectedError) return NextResponse.json({ created: false }, { status: 403 });
     return NextResponse.json({ created: false }, { status: 503 });
   }
 }
