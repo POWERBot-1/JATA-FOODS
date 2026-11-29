@@ -96,6 +96,7 @@ describe.skipIf(!enabled)("disposable buyer identity authorization lab", () => {
       ["UPDATE buyer_identity_lab.membership SET status='SUSPENDED' WHERE tenant_id=$1", "UPDATE buyer_identity_lab.membership SET status='ACTIVE' WHERE tenant_id=$1"],
       ["UPDATE buyer_identity_lab.membership SET revoked_at=now() WHERE tenant_id=$1", "UPDATE buyer_identity_lab.membership SET revoked_at=null WHERE tenant_id=$1"],
       ["UPDATE buyer_identity_lab.membership SET approved_at=null WHERE tenant_id=$1", "UPDATE buyer_identity_lab.membership SET approved_at=now()-interval '1 hour' WHERE tenant_id=$1"],
+      ["UPDATE buyer_identity_lab.membership SET created_at=now()+interval '1 hour' WHERE tenant_id=$1", "UPDATE buyer_identity_lab.membership SET created_at=now()-interval '2 hours' WHERE tenant_id=$1"],
       ["UPDATE buyer_identity_lab.membership SET expires_at=now()-interval '1 second' WHERE tenant_id=$1", "UPDATE buyer_identity_lab.membership SET expires_at=now()+interval '1 hour' WHERE tenant_id=$1"],
       ["UPDATE buyer_identity_lab.membership SET may_probe=false WHERE tenant_id=$1", "UPDATE buyer_identity_lab.membership SET may_probe=true WHERE tenant_id=$1"],
       ["UPDATE buyer_identity_lab.tenant SET active=false WHERE id=$1", "UPDATE buyer_identity_lab.tenant SET active=true WHERE id=$1"],
@@ -110,7 +111,9 @@ describe.skipIf(!enabled)("disposable buyer identity authorization lab", () => {
       await admin.query("UPDATE buyer_identity_lab.principal SET status=$2 WHERE id=$1",[f.principal,status]);
       await expect(probeBuyerIdentityLab(request())).rejects.toBeInstanceOf(BuyerIdentityLabDenied);
     }
-    await admin.query("UPDATE buyer_identity_lab.principal SET status='ACTIVE' WHERE id=$1",[f.principal]);
+    await admin.query("UPDATE buyer_identity_lab.principal SET status='ACTIVE',created_at=now()+interval '1 hour' WHERE id=$1",[f.principal]);
+    await expect(probeBuyerIdentityLab(request())).rejects.toBeInstanceOf(BuyerIdentityLabDenied);
+    await admin.query("UPDATE buyer_identity_lab.principal SET created_at=now()-interval '2 hours' WHERE id=$1",[f.principal]);
     expect(await count("operation",f.tenant)).toBe(0);
     expect(await count("audit",f.tenant)).toBe(0);
   });

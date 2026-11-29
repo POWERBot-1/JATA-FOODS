@@ -57,9 +57,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
  JOIN buyer_identity_lab.buyer b ON b.tenant_id=s.tenant_id AND b.id=s.buyer_id
  WHERE s.token_hash=encode(sha256(convert_to(current_setting('buyer_identity_lab.token',true),'UTF8')),'hex')
    AND s.revoked_at IS NULL AND s.issued_at<=clock_timestamp() AND s.expires_at>clock_timestamp()
-   AND p.status='ACTIVE' AND p.activated_at IS NOT NULL AND p.activated_at<=clock_timestamp() AND p.revoked_at IS NULL
+   AND p.status='ACTIVE' AND p.activated_at IS NOT NULL AND p.created_at<=p.activated_at AND p.activated_at<=clock_timestamp() AND p.revoked_at IS NULL
    AND t.active AND b.active AND m.status='ACTIVE' AND m.may_probe AND m.approved_at IS NOT NULL
-   AND m.approved_at<=clock_timestamp() AND m.expires_at>clock_timestamp() AND m.revoked_at IS NULL
+   AND m.created_at<=m.approved_at AND m.approved_at<=clock_timestamp() AND m.expires_at>clock_timestamp() AND m.revoked_at IS NULL
 $$;
 REVOKE ALL ON FUNCTION buyer_identity_lab.scope() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION buyer_identity_lab.scope() TO buyer_identity_lab_runtime;
@@ -84,9 +84,9 @@ BEGIN
  JOIN buyer_identity_lab.buyer b ON b.tenant_id=s.tenant_id AND b.id=s.buyer_id
  WHERE s.token_hash=encode(sha256(convert_to(current_setting('buyer_identity_lab.token',true),'UTF8')),'hex')
    AND s.revoked_at IS NULL AND s.issued_at<=clock_timestamp() AND s.expires_at>clock_timestamp()
-   AND p.status='ACTIVE' AND p.activated_at IS NOT NULL AND p.activated_at<=clock_timestamp() AND p.revoked_at IS NULL
+   AND p.status='ACTIVE' AND p.activated_at IS NOT NULL AND p.created_at<=p.activated_at AND p.activated_at<=clock_timestamp() AND p.revoked_at IS NULL
    AND t.active AND b.active AND m.status='ACTIVE' AND m.may_probe AND m.approved_at IS NOT NULL
-   AND m.approved_at<=clock_timestamp() AND m.expires_at>clock_timestamp() AND m.revoked_at IS NULL
+   AND m.created_at<=m.approved_at AND m.approved_at<=clock_timestamp() AND m.expires_at>clock_timestamp() AND m.revoked_at IS NULL
  FOR SHARE OF s,m,p,t,b;
  IF NOT FOUND OR x.version <> expected_version OR x.session_expiry <= clock_timestamp() OR x.membership_expiry <= clock_timestamp() THEN
    RAISE EXCEPTION 'denied' USING ERRCODE='P4031'; END IF;
