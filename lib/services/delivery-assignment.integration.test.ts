@@ -703,6 +703,13 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
   it("executes authorized sandbox offer and token replay through HTTP routes against PostgreSQL", async () => {
     const deliveryId = await job(), driverId = await driver();
     const current = new Date(), validUntil = new Date(current.getTime() + 86400000);
+    const staffKey = { tenantId_staffId: { tenantId, staffId } }, driverKey = { tenantId_driverId: { tenantId, driverId } };
+    // This HTTP route uses the real clock, unlike the fixed-clock integration services above.
+    // Keep only these synthetic test grants live for its duration, then restore the fixture.
+    const oldStaffGrant = await db.deliveryEvidenceMembership.findUniqueOrThrow({ where: staffKey });
+    const oldDriverGrant = await db.deliveryTenantDriver.findUniqueOrThrow({ where: driverKey });
+    await db.deliveryEvidenceMembership.update({ where: staffKey, data: { deliveryGrantExpiresAt: validUntil } });
+    await db.deliveryTenantDriver.update({ where: driverKey, data: { expiresAt: validUntil } });
     await db.deliveryDriver.update({ where: { id: driverId }, data: { availabilityConfirmedAt: current, licenceValidUntil: validUntil, insuranceValidUntil: validUntil, foodHandlingValidUntil: validUntil } });
     const staffToken = randomBytes(32).toString("base64url");
     const liveSession = await db.staffSession.create({ data: { staffUserId: staffId, tokenHash: createHash("sha256").update(staffToken).digest("hex"), mfaVerifiedAt: current, expiresAt: validUntil } });
@@ -743,6 +750,8 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     } finally {
       await db.publicIntakeRateLimitBucket.deleteMany({ where: { keyHash } });
       await db.staffSession.deleteMany({ where: { id: liveSession.id } });
+      await db.deliveryEvidenceMembership.update({ where: staffKey, data: { deliveryGrantExpiresAt: oldStaffGrant.deliveryGrantExpiresAt } });
+      await db.deliveryTenantDriver.update({ where: driverKey, data: { expiresAt: oldDriverGrant.expiresAt } });
       for (const name of ["JATA_FOODS_ENV", "ENABLE_DELIVERY_SANDBOX_API", "DELIVERY_PROVIDER", "PUBLIC_BASE_URL", "TRUSTED_PROXY_IP_HMAC_SECRET", "AUTH_RATE_LIMIT_PEPPER"]) {
         if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name];
       }
