@@ -137,6 +137,22 @@ describe.skipIf(!enabled)("PostgreSQL supplier qualification workflow", () => {
     ]);
   });
 
+  it("does not allow procurement to approve even with MFA and valid safety evidence", async () => {
+    const supplierId = await createAppliedSupplier("procurement-approval-denied");
+    const common = { supplierId, actorStaffUserId: staffUserId, staffSessionId, mfaVerifiedAt: now, now };
+    await reviewSupplierApplication(db, { ...common, action: "START_REVIEW" });
+    await reviewSupplierApplication(db, {
+      ...common,
+      action: "VERIFY_FOOD_SAFETY",
+      evidenceRef: "r2/supplier-docs/procurement-cert.pdf",
+      validUntil: new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000),
+    });
+    await expect(reviewSupplierApplication(db, { ...common, action: "APPROVE" }))
+      .rejects.toBeInstanceOf(SupplierReviewRejectedError);
+    expect(await db.supplier.findUnique({ where: { id: supplierId }, select: { status: true } }))
+      .toMatchObject({ status: "UNDER_REVIEW" });
+  });
+
   it("rejects expired food-safety evidence and unsupported state transitions", async () => {
     const supplierId = await createAppliedSupplier("expired");
     const common = { supplierId, actorStaffUserId: staffUserId, staffSessionId, mfaVerifiedAt: now, now };
