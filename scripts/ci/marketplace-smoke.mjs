@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import AxeBuilder from '@axe-core/playwright';
+import { collectionNavigationSmoke } from './collection-navigation-smoke.mjs';
 
 const url = 'postgresql://ci:ci@127.0.0.1:5432/jata_foods_ci?schema=public';
 if (process.env.GITHUB_ACTIONS !== 'true' || process.env.DATABASE_URL !== url) throw new Error('CI database required');
@@ -18,6 +19,7 @@ function assert(condition, message) { if (!condition) throw new Error(message); 
 async function runServer(database) {
   const env = { ...process.env, NODE_ENV: 'production' };
   if (!database) delete env.DATABASE_URL;
+  if (database === 'failure') env.DATABASE_URL = 'postgresql://ci:ci@127.0.0.1:5499/jata_foods_ci?schema=public&connect_timeout=1';
   server = spawn('./node_modules/.bin/next', ['start', '-H', '127.0.0.1', '-p', '3190'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let logs = '';
   const timeout = setTimeout(() => server.kill(), 30000);
@@ -39,7 +41,7 @@ async function browserAcceptance(productId) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-sandbox'] });
   const errors = [];
   try {
-    for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['tablet', { width: 768, height: 1024 }], ['mobile', { width: 390, height: 844 }]]) {
+    for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['tablet', { width: 768, height: 1024 }], ['mobile', { width: 390, height: 844 }], ['mobile-wide', { width: 430, height: 932 }]]) {
       const context = await browser.newContext({ viewport, deviceScaleFactor: 1 });
       await context.route('**/*', (route) => {
         const address = new URL(route.request().url());
@@ -121,11 +123,13 @@ try {
   assert(!html.includes('Secret draft smoke test'), 'Draft product exposed');
   assert((await page('/collections/fresh-produce')).includes('Synthetic tomato smoke test'), 'Collection did not filter published listings');
   assert((await fetch('http://127.0.0.1:3190/collections/not-a-collection')).status === 404, 'Unknown collection did not return 404');
+  assert((await page('/collections/fresh-produce?page=10000')).includes('No listings on this page'), 'Empty collection missing');
   const noResults = await page('/?q=zzzz-nothing');
   assert(noResults.includes('No listings found'), 'Search did not filter catalogue');
   assert((await fetch('http://127.0.0.1:3190/images/market.jpg')).ok, 'Local market image unavailable');
   assert((await page('/image-credits')).includes('Pexels License'), 'Image attribution unavailable');
   await browserAcceptance(productId);
+  await collectionNavigationSmoke('http://127.0.0.1:3190/', `${process.env.RUNNER_TEMP}/marketplace-screenshots`);
   await stop();
   await runServer(false);
   const unavailable = await page('/');
@@ -133,7 +137,7 @@ try {
   assert((await page(`/products/${productId}`)).includes('We can'), 'Unavailable detail state missing');
   const unavailableBrowser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-sandbox'] });
   try {
-    for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['tablet', { width: 768, height: 1024 }], ['mobile', { width: 390, height: 844 }]]) {
+    for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['tablet', { width: 768, height: 1024 }], ['mobile', { width: 390, height: 844 }], ['mobile-wide', { width: 430, height: 932 }]]) {
       const context = await unavailableBrowser.newContext({ viewport });
       const p = await context.newPage();
       await p.goto('http://127.0.0.1:3190/', { waitUntil: 'networkidle' });
@@ -145,7 +149,12 @@ try {
       await context.close();
     }
   } finally { await unavailableBrowser.close(); }
-  console.log('PASS: synthetic catalogue, search, draft exclusion, local image, credits and unavailable state');
+  assert((await page('/collections/fresh-produce')).includes("The catalogue isn&#x27;t available"), 'Unavailable collection missing');
+  await stop();
+  await runServer('failure');
+  const failure = await fetch('http://127.0.0.1:3190/collections/fresh-produce');
+  assert(failure.status === 500, `Unexpected collection failure HTTP ${failure.status}`);
+  console.log('PASS: synthetic catalogue, search, draft exclusion, local image, credits, unavailable and true 500');
 } finally {
   await stop();
   await db.query('DELETE FROM "StockLot" WHERE "productId" = ANY($1)', [[productId, draftId, expiredId, inactiveId]]);

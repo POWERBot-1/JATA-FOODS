@@ -113,3 +113,5 @@ h2 > span { color:#96b866; }
 @keyframes market-shimmer { 0% { background-position:100% 0; } 100% { background-position:-100% 0; } }
 @media(max-width:640px) { .skeleton-grid { grid-template-columns:repeat(2,1fr); } }
 @media(prefers-reduced-motion:reduce) { .skeleton-hero,.skeleton-grid i { animation:none; } }
+.collection-progress:not(:empty) { background:#eaf1e1; color:#1b3829; padding:14px 16px; margin-bottom:16px; font-size:14px; line-height:1.5; }
+.collection-progress p { margin:0; }.collection-progress a { font-weight:700; }.collection-progress button { margin-left:12px; background:transparent; color:inherit; border:1px solid currentColor; padding:5px 8px; cursor:pointer; }
