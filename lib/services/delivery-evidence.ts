@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 import { isRecentMfaVerification } from "./staff-sessions";
 import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
-import { MockDeliveryEvidenceStore } from "./delivery-evidence-storage";
+import { MockDeliveryEvidenceStore, type DeliveryEvidenceStore } from "./delivery-evidence-storage";
 
 /** Internal sandbox only; no HTTP API, external storage or production verification. */
 export class DeliveryEvidenceRejectedError extends Error {
@@ -13,11 +13,11 @@ type Context = { tenantId: string; deliveryId: string; actorStaffUserId: string;
 const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const safeId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 
-function checkBoundary(input: Context, store: MockDeliveryEvidenceStore): Date {
+function checkBoundary(input: Context, store: DeliveryEvidenceStore): Date {
   const now = input.now ?? new Date();
-  if (process.env.ENABLE_DELIVERY_EVIDENCE_SANDBOX !== "true" || process.env.DELIVERY_PROVIDER !== "mock" ||
+  if (process.env.NODE_ENV === "production" || process.env.ENABLE_DELIVERY_EVIDENCE_SANDBOX !== "true" || process.env.DELIVERY_PROVIDER !== "mock" ||
       !["development", "test", "staging"].includes(process.env.JATA_FOODS_ENV ?? "") ||
-      !(store instanceof MockDeliveryEvidenceStore) || !safeId(input.tenantId) || !safeId(input.deliveryId) ||
+      !(store instanceof MockDeliveryEvidenceStore) || Object.getPrototypeOf(store) !== MockDeliveryEvidenceStore.prototype || !safeId(input.tenantId) || !safeId(input.deliveryId) ||
       !safeId(input.actorStaffUserId) || !safeId(input.staffSessionId) ||
       typeof input.correlationId !== "string" || !/^[A-Za-z0-9_-]{16,64}$/.test(input.correlationId) ||
       !(input.mfaVerifiedAt instanceof Date) || !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now)) {
@@ -49,13 +49,13 @@ function validateReference(reference: unknown): asserts reference is string {
   }
 }
 
-async function audit(tx: Prisma.TransactionClient, input: Context, eventId: string, action: string, now: Date) {
+async function audit(tx: Prisma.TransactionClient, input: Context, eventId: string, action: string, now: Date, reasonCode?: string) {
   await tx.auditEvent.create({ data: { actorId: input.actorStaffUserId, entityType: "DeliveryEvidence", entityId: eventId, action,
-    metadata: { tenantId: input.tenantId, deliveryId: input.deliveryId, correlationId: input.correlationId }, createdAt: now } });
+    metadata: { tenantId: input.tenantId, deliveryId: input.deliveryId, correlationId: input.correlationId, ...(reasonCode ? { reasonCode } : {}) }, createdAt: now } });
 }
 
 /** Returns a random opaque reference once; references alone confer no access. */
-export async function submitDeliveryEvidence(db: PrismaClient, store: MockDeliveryEvidenceStore, input: Context & {
+export async function submitDeliveryEvidence(db: PrismaClient, store: DeliveryEvidenceStore, input: Context & {
   assignmentId: string; kind: "HANDOVER_STATEMENT" | "PHOTO"; bytes: Uint8Array;
 }) {
   const now = checkBoundary(input, store);
@@ -94,12 +94,14 @@ async function scopedEvidence(tx: Prisma.TransactionClient, input: Context, refe
 }
 
 /** Review and mock integrity check never change Delivery or assert real-world delivery. */
-export async function transitionDeliveryEvidence(db: PrismaClient, store: MockDeliveryEvidenceStore, input: Context & {
-  reference: string; action: "REVIEW" | "REJECT" | "VERIFY_INTEGRITY";
+export async function transitionDeliveryEvidence(db: PrismaClient, store: DeliveryEvidenceStore, input: Context & {
+  reference: string; action: "REVIEW" | "REJECT" | "VERIFY_INTEGRITY"; reasonCode?: "INTEGRITY_MISMATCH" | "INSUFFICIENT_EVIDENCE" | "OTHER";
 }) {
   const now = checkBoundary(input, store);
   validateReference(input.reference);
-  if (!["REVIEW", "REJECT", "VERIFY_INTEGRITY"].includes(input.action)) throw new DeliveryEvidenceRejectedError();
+  if (!["REVIEW", "REJECT", "VERIFY_INTEGRITY"].includes(input.action) ||
+      (input.action === "REJECT" && !["INTEGRITY_MISMATCH", "INSUFFICIENT_EVIDENCE", "OTHER"].includes(input.reasonCode ?? "")) ||
+      (input.action !== "REJECT" && input.reasonCode !== undefined)) throw new DeliveryEvidenceRejectedError();
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       return await db.$transaction(async (tx) => {
@@ -119,7 +121,7 @@ export async function transitionDeliveryEvidence(db: PrismaClient, store: MockDe
         const changed = await tx.deliveryEvidence.updateMany({ where: { id: evidence.id, state: evidence.state }, data: { state,
           ...(input.action === "REVIEW" || input.action === "REJECT" ? { reviewedById: input.actorStaffUserId, reviewedAt: now } : { verifiedAt: now }) } });
         if (changed.count !== 1) throw new DeliveryEvidenceRejectedError();
-        await audit(tx, input, evidence.id, `DELIVERY_EVIDENCE_${state}`, now);
+        await audit(tx, input, evidence.id, `DELIVERY_EVIDENCE_${state}`, now, input.action === "REJECT" ? input.reasonCode : undefined);
         return { state };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
@@ -130,7 +132,7 @@ export async function transitionDeliveryEvidence(db: PrismaClient, store: MockDe
   throw new DeliveryEvidenceRejectedError();
 }
 
-export async function readDeliveryEvidence(db: PrismaClient, store: MockDeliveryEvidenceStore, input: Context & { reference: string }) {
+export async function readDeliveryEvidence(db: PrismaClient, store: DeliveryEvidenceStore, input: Context & { reference: string }) {
   const now = checkBoundary(input, store);
   validateReference(input.reference);
   return db.$transaction(async (tx) => {

@@ -1,6 +1,13 @@
+// The future trusted adapter contract. This interface does not imply that an
+// implementation has been approved, is durable, encrypted or tamper-resistant.
+export interface DeliveryEvidenceStore {
+  put(tenantId: string, objectKey: string, bytes: Uint8Array): Promise<void>;
+  read(tenantId: string, objectKey: string): Promise<Uint8Array | null>;
+}
+
 // Sandbox-only object store. No network, credentials, disk persistence or public URL.
 // This is not secure production storage. Objects disappear when the process ends.
-export class MockDeliveryEvidenceStore {
+export class MockDeliveryEvidenceStore implements DeliveryEvidenceStore {
   readonly #objects = new Map<string, Uint8Array>();
 
   async put(tenantId: string, objectKey: string, bytes: Uint8Array): Promise<void> {

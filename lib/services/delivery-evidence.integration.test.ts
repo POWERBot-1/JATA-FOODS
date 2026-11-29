@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { createDbClient, db as applicationDb } from "../db";
@@ -74,7 +74,11 @@ describe.skipIf(!enabled)("sandbox evidence scoped PostgreSQL workflow", () => {
     await expect(transitionDeliveryEvidence(db, store, { ...context(a, a.submitter), reference: result.reference, action: "REVIEW" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
     await expect(transitionDeliveryEvidence(db, store, { ...reader, action: "VERIFY_INTEGRITY" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
     expect((await transitionDeliveryEvidence(db, store, { ...reader, action: "REVIEW" })).state).toBe("REVIEWED");
-    await expect(transitionDeliveryEvidence(db, new MockDeliveryEvidenceStore(), { ...reader, action: "VERIFY_INTEGRITY" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    const missing = new MockDeliveryEvidenceStore();
+    await expect(transitionDeliveryEvidence(db, missing, { ...reader, action: "VERIFY_INTEGRITY" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    const object = await db.deliveryEvidence.findFirstOrThrow({ where: { referenceHash: createHash("sha256").update(result.reference).digest("hex") } });
+    await missing.put(a.tenantId, object.objectKey, Buffer.from("tampered content"));
+    await expect(transitionDeliveryEvidence(db, missing, { ...reader, action: "VERIFY_INTEGRITY" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
     expect((await transitionDeliveryEvidence(db, store, { ...reader, action: "VERIFY_INTEGRITY" })).state).toBe("INTEGRITY_VERIFIED");
     await expect(transitionDeliveryEvidence(db, store, { ...reader, action: "VERIFY_INTEGRITY" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
     expect((await db.delivery.findUniqueOrThrow({ where: { id: a.deliveryId } })).status).toBe("IN_TRANSIT");
@@ -86,6 +90,8 @@ describe.skipIf(!enabled)("sandbox evidence scoped PostgreSQL workflow", () => {
 
   it("rejects cross-buyer access, substituted deliveries, forged references, unauthorized actors and duplicate bytes", async () => {
     const result = await submit(a, `isolated-${tag}`);
+    const other = await submit(b, `other-scope-${tag}`);
+    expect((await readDeliveryEvidence(db, store, { ...context(b, b.reviewer), reference: other.reference })).state).toBe("SUBMITTED");
     await expect(submit(a, `isolated-${tag}`)).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
     await expect(submitDeliveryEvidence(db, store, { ...context(b, b.submitter), deliveryId: a.deliveryId, assignmentId: a.assignmentId, kind: "PHOTO", bytes: Buffer.from("wrong-buyer") })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
     await expect(readDeliveryEvidence(db, store, { ...context(b, b.reviewer), deliveryId: a.deliveryId, reference: result.reference })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
@@ -93,6 +99,9 @@ describe.skipIf(!enabled)("sandbox evidence scoped PostgreSQL workflow", () => {
     await expect(readDeliveryEvidence(db, store, { ...context(a, a.reviewer), deliveryId: b.deliveryId, reference: result.reference })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
     await expect(readDeliveryEvidence(db, store, { ...context(a, a.reviewer), reference: "x".repeat(43) })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
     await expect(readDeliveryEvidence(db, store, { ...context(a, a.reviewer), staffSessionId: "invalid", reference: result.reference })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    await db.staffUser.update({ where: { id: a.reviewer.actorStaffUserId }, data: { role: "SUPPORT" } });
+    try { await expect(readDeliveryEvidence(db, store, { ...context(a, a.reviewer), reference: result.reference })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError); }
+    finally { await db.staffUser.update({ where: { id: a.reviewer.actorStaffUserId }, data: { role: "OPERATIONS" } }); }
     const future = later(86400000);
     const session = await db.staffSession.create({ data: { staffUserId: a.reviewer.actorStaffUserId, tokenHash: randomBytes(32).toString("hex"), mfaVerifiedAt: future, expiresAt: later(2 * 86400000) } });
     await expect(readDeliveryEvidence(db, store, { ...context(a, a.reviewer), staffSessionId: session.id, mfaVerifiedAt: future, now: future, reference: result.reference })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
@@ -101,16 +110,28 @@ describe.skipIf(!enabled)("sandbox evidence scoped PostgreSQL workflow", () => {
     finally { process.env.JATA_FOODS_ENV = "test"; }
   });
 
+  it("stores and audits only one of two concurrent duplicate submissions", async () => {
+    const content = `duplicate-race-${tag}`;
+    const outcomes = await Promise.allSettled([submit(a, content), submit(a, content)]);
+    expect(outcomes.filter((item) => item.status === "fulfilled")).toHaveLength(1);
+    const rows = await db.deliveryEvidence.findMany({ where: { tenantId: a.tenantId, digest: createHash("sha256").update(content).digest("hex") } });
+    expect(rows).toHaveLength(1);
+    expect(await db.auditEvent.count({ where: { entityId: rows[0].id, action: "DELIVERY_EVIDENCE_SUBMITTED" } })).toBe(1);
+  });
+
   it("rolls back a rejection when its audit fails", async () => {
     const result = await submit(a, `rollback-${tag}`);
     const failingDb = db.$extends({ query: { auditEvent: { async create({ args, query }) {
       if (args.data.action === "DELIVERY_EVIDENCE_REJECTED") throw new Error("synthetic audit outage");
       return query(args);
     } } } }) as unknown as PrismaClient;
-    const action = { ...context(a, a.reviewer), reference: result.reference, action: "REJECT" as const };
+    const action = { ...context(a, a.reviewer), reference: result.reference, action: "REJECT" as const, reasonCode: "OTHER" as const };
     await expect(transitionDeliveryEvidence(failingDb, store, action)).rejects.toThrow("synthetic audit outage");
     expect((await readDeliveryEvidence(db, store, action)).state).toBe("SUBMITTED");
     expect((await transitionDeliveryEvidence(db, store, action)).state).toBe("REJECTED");
+    const evidence = await db.deliveryEvidence.findFirstOrThrow({ where: { referenceHash: createHash("sha256").update(result.reference).digest("hex") } });
+    const event = await db.auditEvent.findFirstOrThrow({ where: { entityId: evidence.id, action: "DELIVERY_EVIDENCE_REJECTED" } });
+    expect(event.metadata).toMatchObject({ tenantId: a.tenantId, deliveryId: a.deliveryId, correlationId: action.correlationId, reasonCode: "OTHER" });
   });
 
   it("serializes competing integrity acceptance and rejection", async () => {
@@ -119,11 +140,11 @@ describe.skipIf(!enabled)("sandbox evidence scoped PostgreSQL workflow", () => {
       const base = { ...context(a, a.reviewer), reference: result.reference };
       await transitionDeliveryEvidence(db, store, { ...base, action: "REVIEW" });
       const outcomes = await Promise.allSettled([
-        transitionDeliveryEvidence(db, store, { ...base, action: "REJECT" }),
+        transitionDeliveryEvidence(db, store, { ...base, action: "REJECT", reasonCode: "INSUFFICIENT_EVIDENCE" }),
         transitionDeliveryEvidence(db, store, { ...base, action: "VERIFY_INTEGRITY" }),
       ]);
       expect(outcomes.filter((item) => item.status === "fulfilled")).toHaveLength(1);
-      const row = await db.deliveryEvidence.findFirstOrThrow({ where: { tenantId: a.tenantId, digest: (await import("node:crypto")).createHash("sha256").update(`race-${tag}-${iteration}`).digest("hex") } });
+      const row = await db.deliveryEvidence.findFirstOrThrow({ where: { tenantId: a.tenantId, digest: createHash("sha256").update(`race-${tag}-${iteration}`).digest("hex") } });
       expect(["REJECTED", "INTEGRITY_VERIFIED"]).toContain(row.state);
       expect(await db.auditEvent.count({ where: { entityId: row.id, action: { in: ["DELIVERY_EVIDENCE_REJECTED", "DELIVERY_EVIDENCE_INTEGRITY_VERIFIED"] } } })).toBe(1);
     }

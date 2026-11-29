@@ -1,6 +1,6 @@
 # Delivery expiry worker — non-production runbook
 
-**BLOCKED for production.** No scheduler, monitoring system or alert destination has been configured or tested. This document is not approval to activate a worker or change infrastructure.
+**BLOCKED for production.** No scheduler, durable heartbeat, failure escalation or alert destination has been implemented end-to-end, configured or tested. The worker does not manage expiry or deletion of sandbox evidence references or mock objects. This document is not approval to activate a worker or change infrastructure.
 
 ## Scope and controls
 

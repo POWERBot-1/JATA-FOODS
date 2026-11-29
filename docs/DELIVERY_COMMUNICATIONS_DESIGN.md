@@ -1,6 +1,6 @@
 # Delivery communications design — release blocked
 
-**Status: NOT IMPLEMENTED / NOT TESTED end-to-end.** No real customer, driver or provider contact is authorized. The existing outbox dispatcher processes verified inbound WhatsApp webhook events only; do not enqueue new delivery-message events into it until an outbound handler and failure semantics are implemented. A delivery-status or signed mock proof event is not proof that a notification was delivered.
+**Status: NOT IMPLEMENTED / NOT TESTED end-to-end.** No real customer, driver or provider contact is authorized. The existing outbox dispatcher processes verified inbound WhatsApp webhook events only; do not enqueue new delivery-message events into it until an outbound handler and failure semantics are implemented. The new internal mock evidence workflow emits no notification, and its opaque references and object keys must not be sent or logged. A delivery-status or signed mock proof event is not proof that a notification was delivered.
 
 ## Proposed boundaries
 
