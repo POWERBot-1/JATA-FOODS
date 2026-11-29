@@ -11,4 +11,13 @@ export default [
   {
     ignores: [".next/**", "node_modules/**", "coverage/**", "generated/**"],
   },
+  {
+    files: ["**/*.{ts,tsx,js,mjs}"],
+    rules: { "no-restricted-imports": ["error", { patterns: ["**/collection-data-node", "**/collection-data-node.*", "**/collection-db-node", "**/collection-db-node.*"] }] },
+  },
+  // The pages router strips getServerSideProps-only imports; app-router code uses the server-only wrapper.
+  {
+    files: ["pages/collections/*.tsx", "lib/collection-data.ts", "lib/collection-data-node.ts", "lib/collection-db-timeout.integration.test.ts"],
+    rules: { "no-restricted-imports": "off" },
+  },
 ];

@@ -10,6 +10,10 @@ import { collectionNavigationSmoke } from './collection-navigation-smoke.mjs';
 import { collectionStreamSmoke } from './collection-stream-smoke.mjs';
 import { marketplaceKeyboardSmoke } from './marketplace-keyboard-smoke.mjs';
 import { collectionServerBoundarySmoke } from './collection-server-boundary-smoke.mjs';
+import { collectionProcessCleanupSmoke } from './collection-process-cleanup-smoke.mjs';
+import { collectionNetworkHangSmoke } from './collection-network-hang-smoke.mjs';
+import { collectionClientBundleCheck } from './collection-client-bundle-check.mjs';
+import { documentProxyResilienceSmoke } from './document-proxy-resilience.mjs';
 
 const url = 'postgresql://ci:ci@127.0.0.1:5432/jata_foods_ci?schema=public';
 if (process.env.GITHUB_ACTIONS !== 'true' || process.env.DATABASE_URL !== url) throw new Error('CI database required');
@@ -98,6 +102,10 @@ async function browserAcceptance(productId) {
       await p.waitForURL('**/#collection=fresh-produce');
       if (!(await p.getByRole('heading', { name: /Fresh produce/ }).isVisible())) errors.push(`${name}: collection heading missing`);
       await capture('collection');
+      await p.goto('http://127.0.0.1:3190/collections/fresh-produce', { waitUntil: 'networkidle' });
+      await p.locator(`a[href="/products/${productId}"]`).click();
+      await p.waitForURL(`**/products/${productId}`);
+      if (!(await p.getByRole('heading', { name: /Synthetic tomato smoke test/ }).isVisible())) errors.push(`${name}: direct collection to product navigation failed`);
       await p.goto('http://127.0.0.1:3190/collections/fresh-produce?page=10000', { waitUntil: 'networkidle' });
       if (!(await p.getByRole('status').filter({ hasText: 'No listings on this page.' }).count())) errors.push(`${name}: empty collection status missing`);
       await capture('empty-collection');
@@ -118,6 +126,8 @@ async function browserAcceptance(productId) {
   console.log('PASS: desktop/tablet/mobile real Chrome, screenshots, image loads, image ratios, focus, overflow and automated WCAG checks');
 }
 
+await collectionClientBundleCheck();
+await documentProxyResilienceSmoke();
 await db.connect();
 try {
   await db.query('INSERT INTO "ProductCategory" (id,name,slug) VALUES ($1,$2,$3)', [categoryId, `CI category ${id}`, `ci-${id}`]);
@@ -156,6 +166,9 @@ try {
     await p.locator('a[href="/collections/fresh-produce"]').click();
     assert(new URL(p.url()).pathname === '/collections/fresh-produce', 'No-JS collection link failed');
     assert(await p.getByRole('heading', { name: /Fresh produce/ }).isVisible(), 'No-JS collection heading missing');
+    await p.locator(`a[href="/products/${productId}"]`).click();
+    assert(new URL(p.url()).pathname === `/products/${productId}`, 'No-JS collection to product link failed');
+    assert(await p.getByRole('heading', { name: /Synthetic tomato smoke test/ }).isVisible(), 'No-JS product heading missing');
     await context.close();
   } finally { await fallbackBrowser.close(); }
   await browserAcceptance(productId);
@@ -163,6 +176,8 @@ try {
   await collectionNavigationSmoke('http://127.0.0.1:3190/', `${process.env.RUNNER_TEMP}/marketplace-screenshots`, process.env.CHROMIUM_PATH);
   await collectionStreamSmoke('http://127.0.0.1:3190/', process.env.CHROMIUM_PATH);
   await collectionServerBoundarySmoke('http://127.0.0.1:3190', process.env.CHROMIUM_PATH);
+  await collectionProcessCleanupSmoke();
+  await collectionNetworkHangSmoke();
   await stop();
   await runServer(false);
   const unavailable = await page('/');
