@@ -80,7 +80,7 @@ export async function offerDeliveryAssignment(
           throw new DeliveryAssignmentRejectedError("Delivery is not ready for assignment");
         }
 
-        if (!await hasDeliveryStaffScope(tx, input.tenantId, actor.id, delivery.order.buyerId)) throw new DeliveryAssignmentRejectedError();
+        if (!await hasDeliveryStaffScope(tx, input.tenantId, actor.id, delivery.order.buyerId, now)) throw new DeliveryAssignmentRejectedError();
 
         const activeDeliveryAssignment = await tx.deliveryAssignment.findFirst({
           where: {
@@ -118,7 +118,7 @@ export async function offerDeliveryAssignment(
           throw new DeliveryAssignmentRejectedError("Driver is unavailable, outside the service area or missing current qualifications");
         }
 
-        if (!await hasDeliveryDriverScope(tx, input.tenantId, driver.id, driver.partnerId)) throw new DeliveryAssignmentRejectedError();
+        if (!await hasDeliveryDriverScope(tx, input.tenantId, driver.id, driver.partnerId, now)) throw new DeliveryAssignmentRejectedError();
 
         if (driver.partnerId) {
           const partner = await tx.deliveryPartner.findUnique({

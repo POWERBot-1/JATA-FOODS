@@ -714,6 +714,10 @@ model DeliveryEvidenceMembership {
   canSubmit   Boolean @default(false)
   canReview   Boolean @default(false)
   canManageDelivery Boolean @default(false)
+  deliveryGrantExpiresAt DateTime?
+  deliveryGrantVersion Int @default(0)
+  canProvisionDelivery Boolean @default(false)
+  provisionExpiresAt DateTime?
   active      Boolean @default(false)
   tenant      DeliveryEvidenceTenant @relation(fields: [tenantId], references: [id])
   staff       StaffUser @relation(fields: [staffId], references: [id])
@@ -725,6 +729,8 @@ model DeliveryTenantDriver {
   tenantId String
   driverId String
   active   Boolean @default(false)
+  expiresAt DateTime?
+  version Int @default(0)
   tenant   DeliveryEvidenceTenant @relation(fields: [tenantId], references: [id])
   driver   DeliveryDriver @relation(fields: [driverId], references: [id])
   @@id([tenantId, driverId])
@@ -733,6 +739,8 @@ model DeliveryTenantPartner {
   tenantId  String
   partnerId String
   active    Boolean @default(false)
+  expiresAt DateTime?
+  version Int @default(0)
   tenant    DeliveryEvidenceTenant @relation(fields: [tenantId], references: [id])
   partner   DeliveryPartner @relation(fields: [partnerId], references: [id])
   @@id([tenantId, partnerId])

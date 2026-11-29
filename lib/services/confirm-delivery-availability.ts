@@ -51,8 +51,8 @@ export async function confirmDeliveryAvailability(db: PrismaClient, input: {
           status: true, availabilityStatus: true, licenceValidUntil: true, insuranceValidUntil: true,
           foodHandlingValidUntil: true, partnerId: true,
         } });
-        if (!driver || !await hasDeliveryStaffScope(tx, input.tenantId, actor.id) ||
-            !await hasDeliveryDriverScope(tx, input.tenantId, input.driverId, driver.partnerId)) throw new DeliveryAvailabilityRejectedError();
+        if (!driver || !await hasDeliveryStaffScope(tx, input.tenantId, actor.id, undefined, now) ||
+            !await hasDeliveryDriverScope(tx, input.tenantId, input.driverId, driver.partnerId, now)) throw new DeliveryAvailabilityRejectedError();
         const previous = await tx.idempotencyRecord.findUnique({ where: { scope_key: { scope, key: input.idempotencyKey } } });
         if (previous) {
           const response = previous.response;

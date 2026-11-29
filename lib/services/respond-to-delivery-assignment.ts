@@ -82,7 +82,7 @@ export async function respondToDeliveryAssignment(
           throw new DeliveryAssignmentResponseRejectedError();
         }
         const tenant = await tx.deliveryEvidenceTenant.findUnique({ where: { buyerId: assignment.delivery.order.buyerId }, select: { id: true } });
-        if (!tenant || !await hasDeliveryDriverScope(tx, tenant.id, assignment.driverId, assignment.driver.partnerId)) throw new DeliveryAssignmentResponseRejectedError();
+        if (!tenant || !await hasDeliveryDriverScope(tx, tenant.id, assignment.driverId, assignment.driver.partnerId, now)) throw new DeliveryAssignmentResponseRejectedError();
         if (assignment.status !== "OFFERED") {
           // The hash is a bounded retry proof, not a reusable authorization token.
           // Only the original decision may be replayed, and only within its original lifetime.

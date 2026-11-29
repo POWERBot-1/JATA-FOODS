@@ -64,7 +64,7 @@ export async function rankEligibleDeliveryDrivers(
     throw new DeliveryMatchingRequestError("Delivery is not ready for driver matching");
   }
 
-  if (!await hasDeliveryStaffScope(tx, input.tenantId, input.actorStaffUserId, delivery.order.buyerId)) throw new DeliveryMatchingRequestError("Delivery matching is not authorized");
+  if (!await hasDeliveryStaffScope(tx, input.tenantId, input.actorStaffUserId, delivery.order.buyerId, now)) throw new DeliveryMatchingRequestError("Delivery matching is not authorized");
   const activeAssignment = await tx.deliveryAssignment.findFirst({
     where: {
       deliveryId: delivery.id,
@@ -85,7 +85,7 @@ export async function rankEligibleDeliveryDrivers(
   const availabilityFreshAfter = new Date(now.getTime() - 10 * 60 * 1000);
   const drivers = await tx.deliveryDriver.findMany({
     where: {
-      tenantScopes: { some: { tenantId: input.tenantId, active: true } },
+      tenantScopes: { some: { tenantId: input.tenantId, active: true, expiresAt: { gt: now } } },
       status: "APPROVED",
       availabilityStatus: "AVAILABLE",
       availabilityConfirmedAt: { gt: availabilityFreshAfter },
@@ -109,7 +109,7 @@ export async function rankEligibleDeliveryDrivers(
               status: "APPROVED",
               foodHandlingVerified: true,
               foodHandlingValidUntil: { gt: now },
-              tenantScopes: { some: { tenantId: input.tenantId, active: true } },
+              tenantScopes: { some: { tenantId: input.tenantId, active: true, expiresAt: { gt: now } } },
             },
           },
         },

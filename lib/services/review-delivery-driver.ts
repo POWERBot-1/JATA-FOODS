@@ -103,8 +103,8 @@ export async function reviewDeliveryDriver(
             foodHandlingValidUntil: true,
           },
         });
-        if (!driver || !await hasDeliveryStaffScope(tx, input.tenantId, actor.id) ||
-            !await hasDeliveryDriverScope(tx, input.tenantId, input.driverId, driver.partnerId)) throw new DeliveryDriverReviewRejectedError();
+        if (!driver || !await hasDeliveryStaffScope(tx, input.tenantId, actor.id, undefined, now) ||
+            !await hasDeliveryDriverScope(tx, input.tenantId, input.driverId, driver.partnerId, now)) throw new DeliveryDriverReviewRejectedError();
 
         let nextStatus: "UNDER_REVIEW" | "APPROVED" | "REJECTED" | "SUSPENDED" = "UNDER_REVIEW";
         let auditAction = "";

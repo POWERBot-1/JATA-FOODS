@@ -72,8 +72,8 @@ export async function transitionDelivery(db: PrismaClient, input: Action & {
         } });
         if (!assignment || assignment.deliveryId !== input.deliveryId) throw new DeliveryTransitionRejectedError();
         const delivery = assignment.delivery;
-        if (!await hasDeliveryStaffScope(tx, input.tenantId, input.actorStaffUserId, delivery.order.buyerId) ||
-            !await hasDeliveryDriverScope(tx, input.tenantId, assignment.driverId, assignment.driver.partnerId)) throw new DeliveryTransitionRejectedError();
+        if (!await hasDeliveryStaffScope(tx, input.tenantId, input.actorStaffUserId, delivery.order.buyerId, now) ||
+            !await hasDeliveryDriverScope(tx, input.tenantId, assignment.driverId, assignment.driver.partnerId, now)) throw new DeliveryTransitionRejectedError();
         if (input.action === "COMPLETE" && (!proof || proof.buyerId !== delivery.order.buyerId)) throw new DeliveryTransitionRejectedError();
         const result = (status: string, replayed: boolean) => ({ assignmentId: assignment.id, deliveryId: assignment.deliveryId, status, replayed });
         // Replays do not touch a newer assignment or emit duplicate tracking/audit events.

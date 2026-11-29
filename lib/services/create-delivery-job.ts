@@ -65,7 +65,7 @@ export async function createDeliveryJob(
         }
 
         const ownership = await tx.customerOrder.findUnique({ where: { id: input.orderId }, select: { buyerId: true } });
-        if (!ownership || !await hasDeliveryStaffScope(tx, input.tenantId, actor.id, ownership.buyerId)) throw new DeliveryJobRejectedError();
+        if (!ownership || !await hasDeliveryStaffScope(tx, input.tenantId, actor.id, ownership.buyerId, now)) throw new DeliveryJobRejectedError();
 
         const existing = await tx.delivery.findUnique({
           where: { orderId: input.orderId },
