@@ -9,8 +9,8 @@ describe("editorial image provenance", () => {
       const record = editorialRecord(image);
       const metadata = await sharp(await readFile(`public${record.src}`)).metadata();
       expect([metadata.width, metadata.height]).toEqual([record.dimensions.width, record.dimensions.height]);
-      expect(record.source.page).toMatch(/^https:\/\/www\.pexels\.com\/photo\//);
-      expect(record.permission.evidence).toMatch(/^https:\/\/www\.pexels\.com\/(license|creative-commons-images)\/$/);
+      expect(record.source.page).toMatch(/^https:\/\/(www\.pexels\.com\/photo|unsplash\.com\/photos)\//);
+      expect(record.permission.evidence).toMatch(/^https:\/\/(www\.pexels\.com\/license\/|unsplash\.com\/license)$/);
       expect(record.supplierId).toBeNull();
       expect(record.productId).toBeNull();
       expect(record.verification).toBe("not-product-verified");

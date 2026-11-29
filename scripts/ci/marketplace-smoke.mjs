@@ -126,7 +126,7 @@ try {
   assert((await page('/collections/fresh-produce?page=10000')).includes('No listings on this page'), 'Empty collection missing');
   const noResults = await page('/?q=zzzz-nothing');
   assert(noResults.includes('No listings found'), 'Search did not filter catalogue');
-  assert((await fetch('http://127.0.0.1:3190/images/market.jpg')).ok, 'Local market image unavailable');
+  assert((await fetch('http://127.0.0.1:3190/images/market-unsplash-Zaiuy5dKeCk.jpg')).ok, 'Local market image unavailable');
   assert((await page('/image-credits')).includes('Pexels License'), 'Image attribution unavailable');
   await browserAcceptance(productId);
   await collectionNavigationSmoke('http://127.0.0.1:3190/', `${process.env.RUNNER_TEMP}/marketplace-screenshots`);
