@@ -1,4 +1,4 @@
-import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { PrismaClient } from "@/generated/prisma/client";
 import { rankSupplierOffers, type SupplierMatchRequest, type SupplierOffer } from "@/lib/domain/supplier-matching";
 
 export interface MatchDatabaseSupplierOffersInput extends Omit<SupplierMatchRequest, "now"> {
