@@ -58,7 +58,13 @@ jobs:
         shell: bash
         run: |
           set +e
-          npm test 2>&1 | tee "$RUNNER_TEMP/vitest-output.log"
+          (
+            npm test || exit $?
+            for iteration in {1..10}; do
+              echo "Competing-offer stress iteration $iteration"
+              npm test -- lib/services/delivery-assignment.integration.test.ts -t "permits only one competing offer per delivery and one per driver" || exit $?
+            done
+          ) 2>&1 | tee "$RUNNER_TEMP/vitest-output.log"
           test_status=${PIPESTATUS[0]}
           set -e
           if [ "$test_status" -ne 0 ]; then
@@ -66,7 +72,7 @@ jobs:
             # CI uses only synthetic data and no production credentials.
             node - "$RUNNER_TEMP/vitest-output.log" <<'NODE'
           const fs = require('node:fs');
-          const text = fs.readFileSync(process.argv[2], 'utf8').replace(/\x1b\[[0-9;]*m/g, '').split('\n').slice(-100).join('\n').slice(-12000);
+          const text = fs.readFileSync(process.argv[2], 'utf8').replace(/\x1b\[[0-9;]*m/g, '').split('\n').slice(-100).join('\n').slice(-3500);
           const escaped = text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
           console.log(`::error title=Test failure diagnostic::${escaped}`);
           NODE
