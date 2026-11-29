@@ -4,6 +4,7 @@ import { getVerifiedStaffPrincipal, hasTrustedRequestOrigin } from "@/lib/servic
 import { offerDeliveryAssignment, DeliveryAssignmentRejectedError } from "@/lib/services/offer-delivery-assignment";
 import { isDeliverySandboxApiEnabled } from "@/lib/services/delivery-sandbox-gate";
 import { readDeliverySandboxBody } from "@/lib/services/delivery-sandbox-body";
+import { isDeliveryTenantId } from "@/lib/services/delivery-tenant-scope";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,10 +17,11 @@ export async function POST(request: NextRequest, context: { params: Promise<{ de
   if (!verified) return json({ created: false }, 401);
   if (verified.principal.role !== "OWNER" && verified.principal.role !== "OPERATIONS") return json({ created: false }, 403);
   const deliveryId = (await context.params).deliveryId;
+  const tenantId = request.headers.get("x-jata-delivery-tenant");
   const body = await readDeliverySandboxBody(request);
-  if (!deliveryId || deliveryId.length > 128 || !body || typeof body.driverId !== "string" || !body.driverId || body.driverId.length > 128) return json({ created: false }, 400);
+  if (!isDeliveryTenantId(tenantId) || !deliveryId || deliveryId.length > 128 || !body || typeof body.driverId !== "string" || !body.driverId || body.driverId.length > 128) return json({ created: false }, 400);
   try {
-    const result = await offerDeliveryAssignment(db, { deliveryId, driverId: body.driverId, actorStaffUserId: verified.session.staffUserId,
+    const result = await offerDeliveryAssignment(db, { deliveryId, tenantId, driverId: body.driverId, actorStaffUserId: verified.session.staffUserId,
       staffSessionId: verified.session.id, mfaVerifiedAt: verified.session.mfaVerifiedAt });
     // The token is returned once and never stored in plaintext. No transport is triggered.
     return json({ created: true, ...result }, 201);

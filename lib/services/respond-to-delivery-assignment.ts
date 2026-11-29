@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
 import { expireDeliveryAssignment } from "./expire-delivery-assignments";
+import { hasDeliveryDriverScope } from "./delivery-tenant-scope";
 
 export class DeliveryAssignmentResponseRejectedError extends Error {
   constructor(message = "Delivery assignment response is invalid or no longer available") {
@@ -49,6 +50,7 @@ export async function respondToDeliveryAssignment(
                 requiresColdChain: true,
                 order: {
                   select: {
+                    buyerId: true,
                     status: true,
                     deliverySite: { select: { county: true, locality: true } },
                   },
@@ -79,6 +81,8 @@ export async function respondToDeliveryAssignment(
         if (storedHash.length !== suppliedHash.length || !timingSafeEqual(storedHash, suppliedHash)) {
           throw new DeliveryAssignmentResponseRejectedError();
         }
+        const tenant = await tx.deliveryEvidenceTenant.findUnique({ where: { buyerId: assignment.delivery.order.buyerId }, select: { id: true } });
+        if (!tenant || !await hasDeliveryDriverScope(tx, tenant.id, assignment.driverId, assignment.driver.partnerId)) throw new DeliveryAssignmentResponseRejectedError();
         if (assignment.status !== "OFFERED") {
           // The hash is a bounded retry proof, not a reusable authorization token.
           // Only the original decision may be replayed, and only within its original lifetime.
@@ -126,7 +130,7 @@ export async function respondToDeliveryAssignment(
               action: "DELIVERY_ASSIGNMENT_DECLINED",
               entityType: "DeliveryAssignment",
               entityId: assignment.id,
-              metadata: { deliveryId: assignment.deliveryId, driverId: assignment.driverId },
+              metadata: { tenantId: tenant.id, deliveryId: assignment.deliveryId, driverId: assignment.driverId },
               createdAt: now,
             },
           });
@@ -209,7 +213,7 @@ export async function respondToDeliveryAssignment(
             action: "DELIVERY_ASSIGNMENT_ACCEPTED",
             entityType: "DeliveryAssignment",
             entityId: assignment.id,
-            metadata: { deliveryId: assignment.deliveryId, driverId: driver.id },
+            metadata: { tenantId: tenant.id, deliveryId: assignment.deliveryId, driverId: driver.id },
             createdAt: now,
           },
         });

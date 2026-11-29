@@ -616,6 +616,7 @@ model DeliveryPartner {
   createdAt             DateTime               @default(now())
   updatedAt             DateTime               @updatedAt
   drivers               DeliveryDriver[]
+  tenantScopes          DeliveryTenantPartner[]
   reviewedBy            StaffUser?             @relation("DeliveryPartnerReviewer", fields: [reviewedByStaffUserId], references: [id])
   approvedBy            StaffUser?             @relation("DeliveryPartnerApprover", fields: [approvedByStaffUserId], references: [id])
   @@index([status, county])
@@ -651,6 +652,7 @@ model DeliveryDriver {
   updatedAt             DateTime                @updatedAt
   partner               DeliveryPartner?        @relation(fields: [partnerId], references: [id])
   serviceAreas          DeliveryServiceArea[]
+  tenantScopes          DeliveryTenantDriver[]
   assignments           DeliveryAssignment[]
   trackingEvents        DeliveryTrackingEvent[]
   reviewedBy            StaffUser?              @relation("DeliveryDriverReviewer", fields: [reviewedByStaffUserId], references: [id])
@@ -701,6 +703,8 @@ model DeliveryEvidenceTenant {
   buyerId     String @unique
   buyer       Buyer @relation(fields: [buyerId], references: [id])
   memberships DeliveryEvidenceMembership[]
+  drivers     DeliveryTenantDriver[]
+  partners    DeliveryTenantPartner[]
   evidence    DeliveryEvidence[]
 }
 
@@ -709,10 +713,29 @@ model DeliveryEvidenceMembership {
   staffId     String
   canSubmit   Boolean @default(false)
   canReview   Boolean @default(false)
+  canManageDelivery Boolean @default(false)
   active      Boolean @default(false)
   tenant      DeliveryEvidenceTenant @relation(fields: [tenantId], references: [id])
   staff       StaffUser @relation(fields: [staffId], references: [id])
   @@id([tenantId, staffId])
+}
+
+// Explicit scope grants, not an assertion of identity or full database tenant isolation.
+model DeliveryTenantDriver {
+  tenantId String
+  driverId String
+  active   Boolean @default(false)
+  tenant   DeliveryEvidenceTenant @relation(fields: [tenantId], references: [id])
+  driver   DeliveryDriver @relation(fields: [driverId], references: [id])
+  @@id([tenantId, driverId])
+}
+model DeliveryTenantPartner {
+  tenantId  String
+  partnerId String
+  active    Boolean @default(false)
+  tenant    DeliveryEvidenceTenant @relation(fields: [tenantId], references: [id])
+  partner   DeliveryPartner @relation(fields: [partnerId], references: [id])
+  @@id([tenantId, partnerId])
 }
 
 model DeliveryEvidence {

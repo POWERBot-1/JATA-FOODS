@@ -1,4 +1,6 @@
-import { PrismaClient } from "@/generated/prisma/client";
+import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { hasDeliveryStaffScope, isDeliveryTenantId } from "./delivery-tenant-scope";
+import { isRecentMfaVerification } from "./staff-sessions";
 
 export class DeliveryMatchingRequestError extends Error {
   constructor(message: string) {
@@ -21,14 +23,26 @@ export interface RankedDeliveryDriver {
 
 export async function rankEligibleDeliveryDrivers(
   db: PrismaClient,
-  input: { deliveryId: string; now?: Date },
+  input: { deliveryId: string; tenantId: string; actorStaffUserId: string; staffSessionId: string; mfaVerifiedAt: Date; now?: Date },
 ): Promise<RankedDeliveryDriver[]> {
   const now = input.now ?? new Date();
-  if (!input.deliveryId.trim() || !Number.isFinite(now.getTime())) {
-    throw new DeliveryMatchingRequestError("A valid delivery and timestamp are required");
+  if (!input.deliveryId.trim() || !isDeliveryTenantId(input.tenantId) || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
+      !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now)) {
+    throw new DeliveryMatchingRequestError("A valid scoped staff session is required");
   }
+  return db.$transaction(async (tx) => {
+    const [session, actor] = await Promise.all([
+      tx.staffSession.findUnique({ where: { id: input.staffSessionId } }),
+      tx.staffUser.findUnique({ where: { id: input.actorStaffUserId }, include: { mfaCredential: true } }),
+    ]);
+    if (!session || session.staffUserId !== input.actorStaffUserId || session.revokedAt || session.expiresAt <= now ||
+        session.mfaVerifiedAt.getTime() !== input.mfaVerifiedAt.getTime() || !actor || actor.status !== "ACTIVE" ||
+        !["OWNER", "OPERATIONS"].includes(actor.role) || !actor.mfaEnforced || !actor.mfaCredential?.enabledAt ||
+        !actor.mfaCredential.verifiedAt || input.mfaVerifiedAt < actor.mfaCredential.enabledAt || input.mfaVerifiedAt < actor.mfaCredential.verifiedAt) {
+      throw new DeliveryMatchingRequestError("Delivery matching is not authorized");
+    }
 
-  const delivery = await db.delivery.findUnique({
+  const delivery = await tx.delivery.findUnique({
     where: { id: input.deliveryId },
     select: {
       id: true,
@@ -37,6 +51,7 @@ export async function rankEligibleDeliveryDrivers(
       requiresColdChain: true,
       order: {
         select: {
+          buyerId: true,
           status: true,
           deliverySite: { select: { county: true, locality: true } },
         },
@@ -49,7 +64,8 @@ export async function rankEligibleDeliveryDrivers(
     throw new DeliveryMatchingRequestError("Delivery is not ready for driver matching");
   }
 
-  const activeAssignment = await db.deliveryAssignment.findFirst({
+  if (!await hasDeliveryStaffScope(tx, input.tenantId, input.actorStaffUserId, delivery.order.buyerId)) throw new DeliveryMatchingRequestError("Delivery matching is not authorized");
+  const activeAssignment = await tx.deliveryAssignment.findFirst({
     where: {
       deliveryId: delivery.id,
       OR: [
@@ -59,12 +75,17 @@ export async function rankEligibleDeliveryDrivers(
     },
     select: { id: true },
   });
-  if (activeAssignment) return [];
+  if (activeAssignment) {
+    await tx.auditEvent.create({ data: { actorId: actor.id, action: "DELIVERY_DRIVER_MATCH_VIEWED", entityType: "Delivery", entityId: delivery.id,
+      metadata: { tenantId: input.tenantId, count: 0 }, createdAt: now } });
+    return [];
+  }
 
   const site = delivery.order.deliverySite;
   const availabilityFreshAfter = new Date(now.getTime() - 10 * 60 * 1000);
-  const drivers = await db.deliveryDriver.findMany({
+  const drivers = await tx.deliveryDriver.findMany({
     where: {
+      tenantScopes: { some: { tenantId: input.tenantId, active: true } },
       status: "APPROVED",
       availabilityStatus: "AVAILABLE",
       availabilityConfirmedAt: { gt: availabilityFreshAfter },
@@ -88,6 +109,7 @@ export async function rankEligibleDeliveryDrivers(
               status: "APPROVED",
               foodHandlingVerified: true,
               foodHandlingValidUntil: { gt: now },
+              tenantScopes: { some: { tenantId: input.tenantId, active: true } },
             },
           },
         },
@@ -118,6 +140,8 @@ export async function rankEligibleDeliveryDrivers(
     take: 100,
   });
 
+  await tx.auditEvent.create({ data: { actorId: actor.id, action: "DELIVERY_DRIVER_MATCH_VIEWED", entityType: "Delivery", entityId: delivery.id,
+    metadata: { tenantId: input.tenantId, count: drivers.length }, createdAt: now } });
   return drivers.map((driver) => {
     const capacityKg = Number(driver.capacityKg);
     const exactLocality = driver.serviceAreas.some((area) => area.locality === site.locality);
@@ -143,4 +167,5 @@ export async function rankEligibleDeliveryDrivers(
     a.capacityKg - b.capacityKg ||
     a.driverId.localeCompare(b.driverId),
   );
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }

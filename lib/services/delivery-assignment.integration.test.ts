@@ -2,10 +2,14 @@ import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import { POST as offerRoute } from "../../app/api/staff/deliveries/[deliveryId]/offers/route";
 import { POST as responseRoute } from "../../app/api/delivery-sandbox/assignments/[assignmentId]/respond/route";
+import { POST as transitionRoute } from "../../app/api/staff/deliveries/[deliveryId]/transition/route";
+import { GET as driverSearchRoute } from "../../app/api/staff/deliveries/[deliveryId]/drivers/route";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient, db as applicationDb } from "../db";
-import { createDeliveryJob } from "./create-delivery-job";
-import { offerDeliveryAssignment } from "./offer-delivery-assignment";
+import { createDeliveryJob, DeliveryJobRejectedError } from "./create-delivery-job";
+import { offerDeliveryAssignment, DeliveryAssignmentRejectedError } from "./offer-delivery-assignment";
+import { rankEligibleDeliveryDrivers, DeliveryMatchingRequestError } from "./rank-eligible-delivery-drivers";
+import { reviewDeliveryDriver, DeliveryDriverReviewRejectedError } from "./review-delivery-driver";
 import { DeliveryAssignmentResponseRejectedError, respondToDeliveryAssignment } from "./respond-to-delivery-assignment";
 import { DeliveryTransitionRejectedError, transitionDelivery } from "./transition-delivery";
 import { sweepExpiredDeliveryAssignments } from "./expire-delivery-assignments";
@@ -27,12 +31,12 @@ function mockProof(deliveryId: string, assignmentId: string, buyerId: string, no
   const payload = Buffer.from(JSON.stringify({ version: 1, deliveryId, assignmentId, buyerId, nonce, evidenceDigest: "a".repeat(64), expiresAt: later(60000).getTime() })).toString("base64url");
   return `${payload}.${createHmac("sha256", proofKey).update(payload).digest("base64url")}`;
 }
-let buyerId = "", siteId = "", productId = "", categoryId = "", staffId = "", sessionId = "";
+let buyerId = "", tenantId = "", siteId = "", productId = "", categoryId = "", staffId = "", sessionId = "";
 const savedProofEnv = { ...process.env };
 
 // These tests require a disposable PostgreSQL database. They create only namespaced synthetic records.
 describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", () => {
-  const actor = () => ({ actorStaffUserId: staffId, staffSessionId: sessionId, mfaVerifiedAt: now, now });
+  const actor = () => ({ tenantId, actorStaffUserId: staffId, staffSessionId: sessionId, mfaVerifiedAt: now, now });
   beforeAll(async () => {
     Object.assign(process.env, { ENABLE_DELIVERY_PROOF_SANDBOX: "true", DELIVERY_PROOF_SANDBOX_KEY: proofKey, DELIVERY_PROVIDER: "mock", JATA_FOODS_ENV: "test" });
     const staff = await db.staffUser.create({ data: {
@@ -44,6 +48,8 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
       staffUserId: staffId, tokenHash: randomBytes(32).toString("hex"), mfaVerifiedAt: now, expiresAt: later(3600000),
     } })).id;
     buyerId = (await db.buyer.create({ data: { legalName: "Delivery test buyer", businessType: "TEST", status: "ACTIVE" } })).id;
+    tenantId = (await db.deliveryEvidenceTenant.create({ data: { buyerId } })).id;
+    await db.deliveryEvidenceMembership.create({ data: { tenantId, staffId, active: true, canManageDelivery: true } });
     siteId = (await db.deliverySite.create({ data: { buyerId, label: "Test", county: "Nairobi", locality: "Westlands", addressText: "Test" } })).id;
     categoryId = (await db.productCategory.create({ data: { name: `Delivery ${tag}`, slug: `delivery-${tag}` } })).id;
     productId = (await db.product.create({ data: {
@@ -69,6 +75,10 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     await db.deliveryAssignment.deleteMany({ where: { deliveryId: { in: deliveryIds } } });
     await db.delivery.deleteMany({ where: { id: { in: deliveryIds } } });
     await db.customerOrder.deleteMany({ where: { id: { in: orders } } });
+    await db.deliveryTenantDriver.deleteMany({ where: { driverId: { in: drivers } } });
+    await db.deliveryTenantPartner.deleteMany({ where: { partnerId: { in: partners } } });
+    await db.deliveryEvidenceMembership.deleteMany({ where: { tenantId } });
+    await db.deliveryEvidenceTenant.deleteMany({ where: { id: tenantId } });
     await db.deliveryDriver.deleteMany({ where: { id: { in: drivers } } });
     await db.deliveryPartner.deleteMany({ where: { id: { in: partners } } });
     await db.product.deleteMany({ where: { id: productId } });
@@ -101,6 +111,7 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
       serviceAreas: { create: { county: "Nairobi", locality: "Westlands" } },
     } });
     drivers.push(value.id);
+    await db.deliveryTenantDriver.create({ data: { tenantId, driverId: value.id, active: true } });
     return value.id;
   }
   async function offer(deliveryId: string, driverId: string, at = now) {
@@ -108,6 +119,91 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
   }
   const respond = (assignmentId: string, responseToken: string, decision: "ACCEPT" | "DECLINE", at = now) =>
     respondToDeliveryAssignment(db, { assignmentId, responseToken, decision, now: at });
+
+  it("scopes job, driver matching, offers, availability and review to membership, buyer, driver and partner", async () => {
+    const otherBuyer = await db.buyer.create({ data: { legalName: "Other synthetic buyer", businessType: "TEST", status: "ACTIVE" } });
+    const otherTenant = await db.deliveryEvidenceTenant.create({ data: { buyerId: otherBuyer.id } });
+    await db.deliveryEvidenceMembership.create({ data: { tenantId: otherTenant.id, staffId, active: true, canManageDelivery: true } });
+    const deliveryId = await job(), orderId = (await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).orderId;
+    const driverA = await driver(), driverB = await driver();
+    await db.deliveryTenantDriver.delete({ where: { tenantId_driverId: { tenantId, driverId: driverB } } });
+    await db.deliveryTenantDriver.create({ data: { tenantId: otherTenant.id, driverId: driverB, active: true } });
+    const partner = await db.deliveryPartner.create({ data: { legalName: "Other synthetic partner", phoneE164: `+254${randomBytes(6).toString("hex")}`, county: "Nairobi", locality: "Westlands", status: "APPROVED", foodHandlingVerified: true, foodHandlingValidUntil: later(86400000) } });
+    partners.push(partner.id);
+    await db.deliveryTenantPartner.create({ data: { tenantId: otherTenant.id, partnerId: partner.id, active: true } });
+    try {
+      await expect(createDeliveryJob(db, { orderId, ...actor(), tenantId: otherTenant.id })).rejects.toBeInstanceOf(DeliveryJobRejectedError);
+      await expect(createDeliveryJob(db, { orderId, ...actor(), tenantId: "" })).rejects.toBeInstanceOf(DeliveryJobRejectedError);
+      await expect(rankEligibleDeliveryDrivers(db, { deliveryId, ...actor(), tenantId: otherTenant.id })).rejects.toBeInstanceOf(DeliveryMatchingRequestError);
+      const matched = await rankEligibleDeliveryDrivers(db, { deliveryId, ...actor() });
+      expect(matched.some((item) => item.driverId === driverA)).toBe(true);
+      expect(matched.some((item) => item.driverId === driverB)).toBe(false);
+      await expect(offerDeliveryAssignment(db, { deliveryId, driverId: driverB, ...actor() })).rejects.toBeInstanceOf(DeliveryAssignmentRejectedError);
+      await expect(confirmDeliveryAvailability(db, { driverId: driverB, ...actor(), driverConfirmed: true, idempotencyKey: randomUUID() })).rejects.toBeInstanceOf(DeliveryAvailabilityRejectedError);
+      await expect(reviewDeliveryDriver(db, { driverId: driverA, ...actor(), tenantId: otherTenant.id, action: "SUSPEND", reasonCode: "OTHER" })).rejects.toBeInstanceOf(DeliveryDriverReviewRejectedError);
+      await db.deliveryDriver.update({ where: { id: driverA }, data: { partnerId: partner.id } });
+      await expect(offerDeliveryAssignment(db, { deliveryId, driverId: driverA, ...actor() })).rejects.toBeInstanceOf(DeliveryAssignmentRejectedError);
+      expect((await rankEligibleDeliveryDrivers(db, { deliveryId, ...actor() })).some((item) => item.driverId === driverA)).toBe(false);
+      expect(await db.deliveryAssignment.count({ where: { deliveryId } })).toBe(0);
+      await db.deliveryDriver.update({ where: { id: driverA }, data: { partnerId: null } });
+      const issued = await offer(deliveryId, driverA);
+      await respond(issued.assignmentId, issued.responseToken, "ACCEPT");
+      const common = { deliveryId, assignmentId: issued.assignmentId, ...actor() };
+      await expect(transitionDelivery(db, { ...common, tenantId: otherTenant.id, action: "CANCEL", reasonCode: "OTHER" })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+      await transitionDelivery(db, { ...common, action: "PICK_UP" });
+      await transitionDelivery(db, { ...common, action: "IN_TRANSIT" });
+      await expect(transitionDelivery(db, { ...common, tenantId: otherTenant.id, action: "COMPLETE", proofOfDeliveryRef: mockProof(deliveryId, issued.assignmentId, buyerId), recipientAcknowledged: true })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+      expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe("IN_TRANSIT");
+      expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverA } })).availabilityStatus).toBe("BUSY");
+      expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: { in: ["DELIVERY_CANCEL", "DELIVERY_COMPLETE"] } } })).toBe(0);
+    } finally {
+      await db.deliveryDriver.update({ where: { id: driverA }, data: { partnerId: null } });
+      await db.deliveryTenantDriver.deleteMany({ where: { tenantId: otherTenant.id } });
+      await db.deliveryTenantDriver.create({ data: { tenantId, driverId: driverB, active: true } });
+      await db.deliveryTenantPartner.deleteMany({ where: { tenantId: otherTenant.id } });
+      await db.deliveryEvidenceMembership.deleteMany({ where: { tenantId: otherTenant.id } });
+      await db.deliveryEvidenceTenant.delete({ where: { id: otherTenant.id } });
+      await db.buyer.delete({ where: { id: otherBuyer.id } });
+    }
+  });
+
+  it("denies staff and bearer replays after scope revocation without altering assignments", async () => {
+    const deliveryId = await job(), driverId = await driver(), issued = await offer(deliveryId, driverId);
+    const driverKey = { tenantId_driverId: { tenantId, driverId } };
+    const staffKey = { tenantId_staffId: { tenantId, staffId } };
+    await db.deliveryTenantDriver.update({ where: driverKey, data: { active: false } });
+    try { await expect(respond(issued.assignmentId, issued.responseToken, "ACCEPT")).rejects.toBeInstanceOf(DeliveryAssignmentResponseRejectedError); }
+    finally { await db.deliveryTenantDriver.update({ where: driverKey, data: { active: true } }); }
+    await respond(issued.assignmentId, issued.responseToken, "ACCEPT");
+    await db.deliveryTenantDriver.update({ where: driverKey, data: { active: false } });
+    try { await expect(respond(issued.assignmentId, issued.responseToken, "ACCEPT")).rejects.toBeInstanceOf(DeliveryAssignmentResponseRejectedError); }
+    finally { await db.deliveryTenantDriver.update({ where: driverKey, data: { active: true } }); }
+    await db.deliveryEvidenceMembership.update({ where: staffKey, data: { active: false } });
+    try {
+      await expect(transitionDelivery(db, { deliveryId, assignmentId: issued.assignmentId, ...actor(), action: "CANCEL", reasonCode: "OTHER" })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+      const orderId = (await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).orderId;
+      await expect(createDeliveryJob(db, { orderId, ...actor() })).rejects.toBeInstanceOf(DeliveryJobRejectedError);
+      expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe("ACCEPTED");
+      expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("BUSY");
+    } finally { await db.deliveryEvidenceMembership.update({ where: staffKey, data: { active: true } }); }
+  });
+
+  it("serializes membership revocation with a transition and denies subsequent actions", async () => {
+    const deliveryId = await job(), driverId = await driver(), issued = await offer(deliveryId, driverId);
+    await respond(issued.assignmentId, issued.responseToken, "ACCEPT");
+    const pickup = { deliveryId, assignmentId: issued.assignmentId, ...actor(), action: "PICK_UP" as const };
+    const staffKey = { tenantId_staffId: { tenantId, staffId } };
+    const outcomes = await Promise.allSettled([
+      db.deliveryEvidenceMembership.update({ where: staffKey, data: { active: false } }), transitionDelivery(db, pickup),
+    ]);
+    expect(outcomes[0].status).toBe("fulfilled");
+    try {
+      await expect(transitionDelivery(db, pickup)).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+      const count = await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_PICK_UP" } });
+      expect(count).toBe(outcomes[1].status === "fulfilled" ? 1 : 0);
+      expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe(outcomes[1].status === "fulfilled" ? "PICKED_UP" : "ACCEPTED");
+    } finally { await db.deliveryEvidenceMembership.update({ where: staffKey, data: { active: true } }); }
+  });
 
   it("creates one job and replays a duplicate without another audit event", async () => {
     const orderId = await order();
@@ -277,6 +373,7 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
       county: "Nairobi", locality: "Westlands", status: "APPROVED", foodHandlingVerified: true, foodHandlingValidUntil: later(86400000),
     } });
     partners.push(partner.id);
+    await db.deliveryTenantPartner.create({ data: { tenantId, partnerId: partner.id, active: true } });
     const deliveryId = await job(), driverId = await driver();
     await db.deliveryDriver.update({ where: { id: driverId }, data: { partnerId: partner.id } });
     const issued = await offer(deliveryId, driverId);
@@ -468,10 +565,16 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     const keyHash = createHmac("sha256", pepper).update(`delivery-sandbox-response:${ip}`).digest("hex");
     Object.assign(process.env, { JATA_FOODS_ENV: "test", ENABLE_DELIVERY_SANDBOX_API: "true", DELIVERY_PROVIDER: "mock", PUBLIC_BASE_URL: "https://example.invalid", TRUSTED_PROXY_IP_HMAC_SECRET: secret, AUTH_RATE_LIMIT_PEPPER: pepper });
     const request = (body: unknown, extra: Record<string, string> = {}) => new NextRequest("https://example.invalid/test", {
-      method: "POST", headers: { origin: "https://example.invalid", "content-type": "application/json", ...extra }, body: JSON.stringify(body),
+      method: "POST", headers: { origin: "https://example.invalid", "content-type": "application/json", "x-jata-delivery-tenant": tenantId, ...extra }, body: JSON.stringify(body),
     });
     try {
       expect((await offerRoute(request({ driverId }), { params: Promise.resolve({ deliveryId }) })).status).toBe(401);
+      const search = (tenant: string) => new NextRequest("https://example.invalid/test", { method: "GET", headers: { cookie: `jata_staff_session=${staffToken}`, "x-jata-delivery-tenant": tenant } });
+      expect((await driverSearchRoute(search("other-tenant"), { params: Promise.resolve({ deliveryId }) })).status).toBe(409);
+      const searchResult = await driverSearchRoute(search(tenantId), { params: Promise.resolve({ deliveryId }) });
+      expect(searchResult.status).toBe(200);
+      expect((await searchResult.json()).drivers.some((item: { driverId: string }) => item.driverId === driverId)).toBe(true);
+      expect((await offerRoute(request({ driverId }, { cookie: `jata_staff_session=${staffToken}`, "x-jata-delivery-tenant": "other-tenant" }), { params: Promise.resolve({ deliveryId }) })).status).toBe(409);
       const offerResponse = await offerRoute(request({ driverId }, { cookie: `jata_staff_session=${staffToken}` }), { params: Promise.resolve({ deliveryId }) });
       expect(offerResponse.status).toBe(201);
       const issued = await offerResponse.json() as { assignmentId: string; responseToken: string };
@@ -484,6 +587,12 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
       expect((await responseRoute(request(body, headers), context)).status).toBe(200);
       expect((await responseRoute(request({ ...body, decision: "DECLINE" }, headers), context)).status).toBe(409);
       expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_ASSIGNMENT_ACCEPTED" } })).toBe(1);
+      const pickup = { assignmentId: issued.assignmentId, action: "PICK_UP" };
+      const routeContext = { params: Promise.resolve({ deliveryId }) };
+      expect((await transitionRoute(request(pickup, { cookie: `jata_staff_session=${staffToken}`, "x-jata-delivery-tenant": "other-tenant" }), routeContext)).status).toBe(409);
+      expect((await transitionRoute(request(pickup, { cookie: `jata_staff_session=${staffToken}` }), routeContext)).status).toBe(200);
+      const audit = await db.auditEvent.findFirstOrThrow({ where: { entityId: issued.assignmentId, action: "DELIVERY_PICK_UP" } });
+      expect(audit.metadata).toMatchObject({ tenantId, deliveryId, driverId });
     } finally {
       await db.publicIntakeRateLimitBucket.deleteMany({ where: { keyHash } });
       await db.staffSession.deleteMany({ where: { id: liveSession.id } });

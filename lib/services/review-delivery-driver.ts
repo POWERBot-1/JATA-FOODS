@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
 import { isRecentMfaVerification } from "./staff-sessions";
+import { hasDeliveryDriverScope, hasDeliveryStaffScope, isDeliveryTenantId } from "./delivery-tenant-scope";
 
 export type DeliveryDriverReasonCode =
   | "DOCUMENTS_INCOMPLETE"
@@ -38,6 +39,7 @@ export async function reviewDeliveryDriver(
   db: PrismaClient,
   input: DeliveryDriverReviewAction & {
     driverId: string;
+    tenantId: string;
     actorStaffUserId: string;
     staffSessionId: string;
     mfaVerifiedAt: Date;
@@ -45,7 +47,7 @@ export async function reviewDeliveryDriver(
   },
 ): Promise<{ driverId: string; status: "UNDER_REVIEW" | "APPROVED" | "REJECTED" | "SUSPENDED" }> {
   const now = input.now ?? new Date();
-  if (!input.driverId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
+  if (!isDeliveryTenantId(input.tenantId) || !input.driverId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
       !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now)) {
     throw new DeliveryDriverReviewRejectedError("Valid driver, active staff session and recent MFA are required");
   }
@@ -97,7 +99,8 @@ export async function reviewDeliveryDriver(
             foodHandlingValidUntil: true,
           },
         });
-        if (!driver) throw new DeliveryDriverReviewRejectedError("Driver application was not found");
+        if (!driver || !await hasDeliveryStaffScope(tx, input.tenantId, actor.id) ||
+            !await hasDeliveryDriverScope(tx, input.tenantId, input.driverId, driver.partnerId)) throw new DeliveryDriverReviewRejectedError();
 
         let nextStatus: "UNDER_REVIEW" | "APPROVED" | "REJECTED" | "SUSPENDED" = "UNDER_REVIEW";
         let auditAction = "";
@@ -189,6 +192,7 @@ export async function reviewDeliveryDriver(
             entityType: "DeliveryDriver",
             entityId: driver.id,
             metadata: {
+              tenantId: input.tenantId,
               fromStatus: driver.status,
               toStatus: nextStatus,
               ...auditMetadata,

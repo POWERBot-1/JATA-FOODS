@@ -3,7 +3,7 @@ import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 import { transitionDelivery } from "./transition-delivery";
 
 const now = new Date("2026-11-28T12:00:00Z");
-const input = { deliveryId: "delivery", assignmentId: "assignment", actorStaffUserId: "staff", staffSessionId: "session", mfaVerifiedAt: now, now, action: "PICK_UP" as const };
+const input = { deliveryId: "delivery", tenantId: "tenant", assignmentId: "assignment", actorStaffUserId: "staff", staffSessionId: "session", mfaVerifiedAt: now, now, action: "PICK_UP" as const };
 
 describe("delivery transition retry bounds", () => {
   it("stops after three definitely aborted serialization conflicts", async () => {

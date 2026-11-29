@@ -9,7 +9,7 @@ vi.mock("@/lib/services/offer-delivery-assignment", () => ({ DeliveryAssignmentR
 vi.mock("@/lib/services/respond-to-delivery-assignment", () => ({ DeliveryAssignmentResponseRejectedError: class extends Error {}, respondToDeliveryAssignment: m.respond }));
 import { POST as offer } from "../../app/api/staff/deliveries/[deliveryId]/offers/route";
 import { POST as respond } from "../../app/api/delivery-sandbox/assignments/[assignmentId]/respond/route";
-const req = (value: unknown) => new NextRequest("https://example.invalid/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
+const req = (value: unknown) => new NextRequest("https://example.invalid/test", { method: "POST", headers: { "content-type": "application/json", "x-jata-delivery-tenant": "tenant-1" }, body: JSON.stringify(value) });
 const offerCtx = { params: Promise.resolve({ deliveryId: "delivery-1" }) };
 const responseCtx = { params: Promise.resolve({ assignmentId: "assignment-1" }) };
 const token = "x".repeat(32);
@@ -40,7 +40,7 @@ describe("sandbox delivery HTTP boundaries", () => {
     expect((await offer(req({ driverId: "x".repeat(3000) }), offerCtx)).status).toBe(400);
     const result = await offer(req({ driverId: "driver-1" }), offerCtx);
     expect(result.status).toBe(201); expect(result.headers.get("cache-control")).toBe("no-store");
-    expect(m.offer).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ deliveryId: "delivery-1", driverId: "driver-1", actorStaffUserId: "staff-1" }));
+    expect(m.offer).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ tenantId: "tenant-1", deliveryId: "delivery-1", driverId: "driver-1", actorStaffUserId: "staff-1" }));
   });
   it("fails closed without trusted proxy, enforces rate limit, and forwards replay requests without logging tokens", async () => {
     m.ip.mockReturnValueOnce(null);

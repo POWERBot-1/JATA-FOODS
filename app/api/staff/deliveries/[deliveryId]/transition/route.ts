@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getVerifiedStaffPrincipal, hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
 import { DeliveryTransitionRejectedError, transitionDelivery } from "@/lib/services/transition-delivery";
+import { isDeliveryTenantId } from "@/lib/services/delivery-tenant-scope";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -39,7 +40,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ de
   const length = Number(request.headers.get("content-length") ?? 0);
   if (Number.isFinite(length) && length > MAX_BYTES) return json({ updated: false }, 413);
   const deliveryId = (await context.params).deliveryId;
-  if (!deliveryId || deliveryId.length > 128) return json({ updated: false }, 400);
+  const tenantId = request.headers.get("x-jata-delivery-tenant");
+  if (!deliveryId || deliveryId.length > 128 || !isDeliveryTenantId(tenantId)) return json({ updated: false }, 400);
   let data: Record<string, unknown>;
   try {
     const raw = await readLimited(request);
@@ -49,7 +51,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ de
     data = parsed as Record<string, unknown>;
   } catch { return json({ updated: false }, 400); }
   if (typeof data.assignmentId !== "string" || !data.assignmentId || data.assignmentId.length > 128) return json({ updated: false }, 400);
-  const common = { deliveryId, assignmentId: data.assignmentId, actorStaffUserId: verified.session.staffUserId,
+  const common = { deliveryId, tenantId, assignmentId: data.assignmentId, actorStaffUserId: verified.session.staffUserId,
     staffSessionId: verified.session.id, mfaVerifiedAt: verified.session.mfaVerifiedAt };
   try {
     let result: Awaited<ReturnType<typeof transitionDelivery>>;

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getVerifiedStaffPrincipal, hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
 import { createDeliveryJob, DeliveryJobRejectedError } from "@/lib/services/create-delivery-job";
+import { isDeliveryTenantId } from "@/lib/services/delivery-tenant-scope";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -43,6 +44,8 @@ export async function POST(request: NextRequest) {
   if (!hasTrustedRequestOrigin(request)) return json({ created: false }, 403);
   const verified = await getVerifiedStaffPrincipal(request);
   if (!verified) return json({ created: false }, 401);
+  const tenantId = request.headers.get("x-jata-delivery-tenant");
+  if (!isDeliveryTenantId(tenantId)) return json({ created: false }, 400);
   if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) {
     return json({ created: false }, 415);
   }
@@ -65,6 +68,7 @@ export async function POST(request: NextRequest) {
   try {
     const result = await createDeliveryJob(db, {
       orderId: (body as Record<string, string>).orderId,
+      tenantId,
       actorStaffUserId: verified.session.staffUserId,
       staffSessionId: verified.session.id,
       mfaVerifiedAt: verified.session.mfaVerifiedAt,

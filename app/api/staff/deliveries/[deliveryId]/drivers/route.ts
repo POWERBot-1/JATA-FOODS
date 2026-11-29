@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getVerifiedStaffPrincipal } from "@/lib/services/staff-http-auth";
+import { isDeliveryTenantId } from "@/lib/services/delivery-tenant-scope";
 import {
   DeliveryMatchingRequestError,
   rankEligibleDeliveryDrivers,
@@ -23,10 +24,12 @@ export async function GET(
     return json({ drivers: [] }, 403);
   }
   const deliveryId = (await context.params).deliveryId;
-  if (!deliveryId || deliveryId.length > 128) return json({ drivers: [] }, 400);
+  const tenantId = request.headers.get("x-jata-delivery-tenant");
+  if (!deliveryId || deliveryId.length > 128 || !isDeliveryTenantId(tenantId)) return json({ drivers: [] }, 400);
 
   try {
-    const drivers = await rankEligibleDeliveryDrivers(db, { deliveryId });
+    const drivers = await rankEligibleDeliveryDrivers(db, { deliveryId, tenantId, actorStaffUserId: verified.session.staffUserId,
+      staffSessionId: verified.session.id, mfaVerifiedAt: verified.session.mfaVerifiedAt });
     return json({ drivers }, 200);
   } catch (error) {
     if (error instanceof DeliveryMatchingRequestError) return json({ drivers: [] }, 409);

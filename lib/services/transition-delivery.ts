@@ -3,6 +3,7 @@ import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
 import { verifyDeliveryProofAttestation } from "./delivery-proof-attestation";
 import { isRecentMfaVerification } from "./staff-sessions";
+import { hasDeliveryDriverScope, hasDeliveryStaffScope, isDeliveryTenantId } from "./delivery-tenant-scope";
 
 type Action =
   | { action: "PICK_UP" }
@@ -23,13 +24,14 @@ export class DeliveryTransitionRejectedError extends Error {
 export async function transitionDelivery(db: PrismaClient, input: Action & {
   assignmentId: string;
   deliveryId: string;
+  tenantId: string;
   actorStaffUserId: string;
   staffSessionId: string;
   mfaVerifiedAt: Date;
   now?: Date;
 }): Promise<{ assignmentId: string; deliveryId: string; status: string; replayed: boolean }> {
   const now = input.now ?? new Date();
-  if (!input.assignmentId.trim() || !input.deliveryId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
+  if (!isDeliveryTenantId(input.tenantId) || !input.assignmentId.trim() || !input.deliveryId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
       !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now) ||
       !["PICK_UP", "IN_TRANSIT", "COMPLETE", "CANCEL", "FAIL", "RETURN"].includes(input.action)) {
     throw new DeliveryTransitionRejectedError();
@@ -65,10 +67,13 @@ export async function transitionDelivery(db: PrismaClient, input: Action & {
         }
         const assignment = await tx.deliveryAssignment.findUnique({ where: { id: input.assignmentId }, select: {
           id: true, status: true, driverId: true, deliveryId: true,
+          driver: { select: { partnerId: true } },
           delivery: { select: { id: true, status: true, driverReference: true, proofOfDeliveryRef: true, orderId: true, order: { select: { status: true, buyerId: true } } } },
         } });
         if (!assignment || assignment.deliveryId !== input.deliveryId) throw new DeliveryTransitionRejectedError();
         const delivery = assignment.delivery;
+        if (!await hasDeliveryStaffScope(tx, input.tenantId, input.actorStaffUserId, delivery.order.buyerId) ||
+            !await hasDeliveryDriverScope(tx, input.tenantId, assignment.driverId, assignment.driver.partnerId)) throw new DeliveryTransitionRejectedError();
         if (input.action === "COMPLETE" && (!proof || proof.buyerId !== delivery.order.buyerId)) throw new DeliveryTransitionRejectedError();
         const result = (status: string, replayed: boolean) => ({ assignmentId: assignment.id, deliveryId: assignment.deliveryId, status, replayed });
         // Replays do not touch a newer assignment or emit duplicate tracking/audit events.
@@ -155,7 +160,7 @@ export async function transitionDelivery(db: PrismaClient, input: Action & {
         } });
         await tx.auditEvent.create({ data: {
           actorId: actor.id, action: `DELIVERY_${input.action}`, entityType: "DeliveryAssignment", entityId: assignment.id,
-          metadata: { deliveryId: assignment.deliveryId, driverId: assignment.driverId, fromStatus: delivery.status, toStatus: next,
+          metadata: { tenantId: input.tenantId, deliveryId: assignment.deliveryId, driverId: assignment.driverId, fromStatus: delivery.status, toStatus: next,
             ...(input.action === "CANCEL" || input.action === "FAIL" ? { reasonCode: input.reasonCode } : {}),
             ...(input.action === "RETURN" ? { returnEvidenceHash: createHash("sha256").update(input.returnEvidenceRef).digest("hex"), attestedReturned: true } : {}),
             ...(input.action === "COMPLETE" && proof ? { proofKind: "MOCK_SIGNED_ATTESTATION", evidenceDigest: proof.evidenceDigest, proofDigest: proof.tokenDigest } : {}) }, createdAt: now,

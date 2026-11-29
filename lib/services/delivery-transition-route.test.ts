@@ -13,7 +13,7 @@ import { POST } from "../../app/api/staff/deliveries/[deliveryId]/transition/rou
 
 const ctx = { params: Promise.resolve({ deliveryId: "delivery-1" }) };
 const request = (body: unknown) => new NextRequest("https://example.invalid/api/staff/deliveries/delivery-1/transition", {
-  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  method: "POST", headers: { "content-type": "application/json", "x-jata-delivery-tenant": "tenant-1" }, body: JSON.stringify(body),
 });
 
 describe("delivery transition HTTP boundary", () => {
@@ -37,6 +37,8 @@ describe("delivery transition HTTP boundary", () => {
     const result = await POST(request({ assignmentId: "assignment-1", action: "PICK_UP" }), ctx);
     expect(result.status).toBe(200);
     expect(result.headers.get("cache-control")).toBe("no-store");
-    expect(mocks.transition).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ deliveryId: "delivery-1", assignmentId: "assignment-1", actorStaffUserId: "staff-1", action: "PICK_UP" }));
+    expect(mocks.transition).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ tenantId: "tenant-1", deliveryId: "delivery-1", assignmentId: "assignment-1", actorStaffUserId: "staff-1", action: "PICK_UP" }));
+    const missingTenant = new NextRequest("https://example.invalid/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ assignmentId: "assignment-1", action: "PICK_UP" }) });
+    expect((await POST(missingTenant, ctx)).status).toBe(400);
   });
 });

@@ -6,7 +6,7 @@ vi.mock("@/lib/services/staff-http-auth", () => ({ hasTrustedRequestOrigin: mock
 vi.mock("@/lib/services/confirm-delivery-availability", () => ({ DeliveryAvailabilityRejectedError: class extends Error {}, confirmDeliveryAvailability: mocks.confirm }));
 import { POST } from "../../app/api/staff/delivery-drivers/[driverId]/availability/route";
 const ctx = { params: Promise.resolve({ driverId: "driver-1" }) };
-const request = (body: unknown) => new NextRequest("https://example.invalid/api/staff/delivery-drivers/driver-1/availability", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+const request = (body: unknown) => new NextRequest("https://example.invalid/api/staff/delivery-drivers/driver-1/availability", { method: "POST", headers: { "content-type": "application/json", "x-jata-delivery-tenant": "tenant-1" }, body: JSON.stringify(body) });
 const input = { driverConfirmed: true, idempotencyKey: "synthetic_key_12345" };
 
 describe("delivery availability HTTP boundary", () => {
@@ -31,6 +31,6 @@ describe("delivery availability HTTP boundary", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toMatchObject({ replayed: true });
-    expect(mocks.confirm).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ driverId: "driver-1", actorStaffUserId: "staff-1", ...input }));
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ tenantId: "tenant-1", driverId: "driver-1", actorStaffUserId: "staff-1", ...input }));
   });
 });

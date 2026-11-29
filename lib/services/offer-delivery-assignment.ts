@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
 import { isRecentMfaVerification } from "./staff-sessions";
+import { hasDeliveryDriverScope, hasDeliveryStaffScope, isDeliveryTenantId } from "./delivery-tenant-scope";
 
 export class DeliveryAssignmentRejectedError extends Error {
   constructor(message = "Delivery assignment is not eligible or not authorized") {
@@ -14,6 +15,7 @@ export async function offerDeliveryAssignment(
   db: PrismaClient,
   input: {
     deliveryId: string;
+    tenantId: string;
     driverId: string;
     actorStaffUserId: string;
     staffSessionId: string;
@@ -22,7 +24,7 @@ export async function offerDeliveryAssignment(
   },
 ): Promise<{ assignmentId: string; responseToken: string; expiresAt: Date }> {
   const now = input.now ?? new Date();
-  if (!input.deliveryId.trim() || !input.driverId.trim() || !input.actorStaffUserId.trim() ||
+  if (!isDeliveryTenantId(input.tenantId) || !input.deliveryId.trim() || !input.driverId.trim() || !input.actorStaffUserId.trim() ||
       !input.staffSessionId.trim() || !Number.isFinite(now.getTime()) ||
       !isRecentMfaVerification(input.mfaVerifiedAt, now)) {
     throw new DeliveryAssignmentRejectedError("Delivery, driver, active staff session and recent MFA are required");
@@ -69,7 +71,7 @@ export async function offerDeliveryAssignment(
             status: true,
             estimatedWeightKg: true,
             requiresColdChain: true,
-            order: { select: { status: true, deliverySite: { select: { county: true, locality: true } } } },
+            order: { select: { buyerId: true, status: true, deliverySite: { select: { county: true, locality: true } } } },
           },
         });
         if (!delivery || delivery.order.status !== "READY_FOR_DISPATCH" ||
@@ -77,6 +79,8 @@ export async function offerDeliveryAssignment(
             !delivery.estimatedWeightKg || Number(delivery.estimatedWeightKg) <= 0) {
           throw new DeliveryAssignmentRejectedError("Delivery is not ready for assignment");
         }
+
+        if (!await hasDeliveryStaffScope(tx, input.tenantId, actor.id, delivery.order.buyerId)) throw new DeliveryAssignmentRejectedError();
 
         const activeDeliveryAssignment = await tx.deliveryAssignment.findFirst({
           where: {
@@ -113,6 +117,8 @@ export async function offerDeliveryAssignment(
             !driver.serviceAreas.some((area) => area.locality === delivery.order.deliverySite.locality || area.locality === "*")) {
           throw new DeliveryAssignmentRejectedError("Driver is unavailable, outside the service area or missing current qualifications");
         }
+
+        if (!await hasDeliveryDriverScope(tx, input.tenantId, driver.id, driver.partnerId)) throw new DeliveryAssignmentRejectedError();
 
         if (driver.partnerId) {
           const partner = await tx.deliveryPartner.findUnique({
@@ -168,7 +174,7 @@ export async function offerDeliveryAssignment(
             action: "DELIVERY_ASSIGNMENT_OFFERED",
             entityType: "DeliveryAssignment",
             entityId: assignment.id,
-            metadata: { deliveryId: delivery.id, driverId: driver.id, expiresAt: expiresAt.toISOString() },
+            metadata: { tenantId: input.tenantId, deliveryId: delivery.id, driverId: driver.id, expiresAt: expiresAt.toISOString() },
             createdAt: now,
           },
         });

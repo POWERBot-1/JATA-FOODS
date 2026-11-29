@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
 import { isRecentMfaVerification } from "./staff-sessions";
+import { hasDeliveryStaffScope, isDeliveryTenantId } from "./delivery-tenant-scope";
 
 export class DeliveryJobRejectedError extends Error {
   constructor(message = "Delivery job cannot be created in the current order state") {
@@ -14,6 +15,7 @@ export async function createDeliveryJob(
   db: PrismaClient,
   input: {
     orderId: string;
+    tenantId: string;
     actorStaffUserId: string;
     staffSessionId: string;
     mfaVerifiedAt: Date;
@@ -27,7 +29,7 @@ export async function createDeliveryJob(
   replayed: boolean;
 }> {
   const now = input.now ?? new Date();
-  if (!input.orderId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
+  if (!isDeliveryTenantId(input.tenantId) || !input.orderId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
       !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now)) {
     throw new DeliveryJobRejectedError("Order, active staff session and recent MFA are required");
   }
@@ -61,6 +63,9 @@ export async function createDeliveryJob(
             (actor.role !== "OWNER" && actor.role !== "OPERATIONS")) {
           throw new DeliveryJobRejectedError();
         }
+
+        const ownership = await tx.customerOrder.findUnique({ where: { id: input.orderId }, select: { buyerId: true } });
+        if (!ownership || !await hasDeliveryStaffScope(tx, input.tenantId, actor.id, ownership.buyerId)) throw new DeliveryJobRejectedError();
 
         const existing = await tx.delivery.findUnique({
           where: { orderId: input.orderId },
@@ -121,6 +126,7 @@ export async function createDeliveryJob(
             entityType: "Delivery",
             entityId: delivery.id,
             metadata: {
+              tenantId: input.tenantId,
               orderId: order.id,
               estimatedWeightKg,
               requiresColdChain,
@@ -137,24 +143,10 @@ export async function createDeliveryJob(
         };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
-      if (isDeliveryTransactionConflict(error) && attempt < 2) {
+      // Retry through authorization, never return a replay from an unscoped catch path.
+      if ((isDeliveryTransactionConflict(error) || (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")) && attempt < 2) {
         await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
         continue;
-      }
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-        const existing = await db.delivery.findUnique({
-          where: { orderId: input.orderId },
-          select: { id: true, trackingReference: true, estimatedWeightKg: true, requiresColdChain: true },
-        });
-        if (existing?.trackingReference && existing.estimatedWeightKg) {
-          return {
-            deliveryId: existing.id,
-            trackingReference: existing.trackingReference,
-            estimatedWeightKg: existing.estimatedWeightKg.toString(),
-            requiresColdChain: existing.requiresColdChain,
-            replayed: true,
-          };
-        }
       }
       throw error;
     }

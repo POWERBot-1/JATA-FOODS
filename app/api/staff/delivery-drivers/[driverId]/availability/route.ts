@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getVerifiedStaffPrincipal, hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
 import { confirmDeliveryAvailability, DeliveryAvailabilityRejectedError } from "@/lib/services/confirm-delivery-availability";
+import { isDeliveryTenantId } from "@/lib/services/delivery-tenant-scope";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -35,7 +36,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ dr
   const length = Number(request.headers.get("content-length") ?? 0);
   if (Number.isFinite(length) && length > MAX_BYTES) return json({ updated: false }, 413);
   const driverId = (await context.params).driverId;
-  if (!driverId || driverId.length > 128) return json({ updated: false }, 400);
+  const tenantId = request.headers.get("x-jata-delivery-tenant");
+  if (!driverId || driverId.length > 128 || !isDeliveryTenantId(tenantId)) return json({ updated: false }, 400);
   let data: unknown;
   try {
     const raw = await readLimited(request);
@@ -46,7 +48,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ dr
   const body = data as Record<string, unknown>;
   if (body.driverConfirmed !== true || typeof body.idempotencyKey !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(body.idempotencyKey)) return json({ updated: false }, 400);
   try {
-    const result = await confirmDeliveryAvailability(db, { driverId, actorStaffUserId: verified.session.staffUserId,
+    const result = await confirmDeliveryAvailability(db, { driverId, tenantId, actorStaffUserId: verified.session.staffUserId,
       staffSessionId: verified.session.id, mfaVerifiedAt: verified.session.mfaVerifiedAt,
       driverConfirmed: true, idempotencyKey: body.idempotencyKey });
     return json({ updated: true, ...result }, 200);

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
 import { isRecentMfaVerification } from "./staff-sessions";
+import { hasDeliveryDriverScope, hasDeliveryStaffScope, isDeliveryTenantId } from "./delivery-tenant-scope";
 
 export class DeliveryAvailabilityRejectedError extends Error {
   constructor() {
@@ -13,6 +14,7 @@ export class DeliveryAvailabilityRejectedError extends Error {
 /** Records a staff attestation; it does not contact a driver or make a dispatch. */
 export async function confirmDeliveryAvailability(db: PrismaClient, input: {
   driverId: string;
+  tenantId: string;
   actorStaffUserId: string;
   staffSessionId: string;
   mfaVerifiedAt: Date;
@@ -21,13 +23,13 @@ export async function confirmDeliveryAvailability(db: PrismaClient, input: {
   now?: Date;
 }): Promise<{ driverId: string; status: "AVAILABLE"; confirmedAt: string; replayed: boolean }> {
   const now = input.now ?? new Date();
-  if (!input.driverId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
+  if (!isDeliveryTenantId(input.tenantId) || !input.driverId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
       input.driverConfirmed !== true || !/^[A-Za-z0-9_-]{16,128}$/.test(input.idempotencyKey) ||
       !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now)) {
     throw new DeliveryAvailabilityRejectedError();
   }
   const scope = `delivery-availability:${input.driverId}`;
-  const requestHash = createHash("sha256").update(JSON.stringify({ driverId: input.driverId, actor: input.actorStaffUserId, session: input.staffSessionId, driverConfirmed: true })).digest("hex");
+  const requestHash = createHash("sha256").update(JSON.stringify({ tenantId: input.tenantId, driverId: input.driverId, actor: input.actorStaffUserId, session: input.staffSessionId, driverConfirmed: true })).digest("hex");
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       return await db.$transaction(async (tx) => {
@@ -45,6 +47,12 @@ export async function confirmDeliveryAvailability(db: PrismaClient, input: {
             input.mfaVerifiedAt < actor.mfaCredential.verifiedAt || input.mfaVerifiedAt < actor.mfaCredential.enabledAt) {
           throw new DeliveryAvailabilityRejectedError();
         }
+        const driver = await tx.deliveryDriver.findUnique({ where: { id: input.driverId }, select: {
+          status: true, availabilityStatus: true, licenceValidUntil: true, insuranceValidUntil: true,
+          foodHandlingValidUntil: true, partnerId: true,
+        } });
+        if (!driver || !await hasDeliveryStaffScope(tx, input.tenantId, actor.id) ||
+            !await hasDeliveryDriverScope(tx, input.tenantId, input.driverId, driver.partnerId)) throw new DeliveryAvailabilityRejectedError();
         const previous = await tx.idempotencyRecord.findUnique({ where: { scope_key: { scope, key: input.idempotencyKey } } });
         if (previous) {
           const response = previous.response;
@@ -55,11 +63,7 @@ export async function confirmDeliveryAvailability(db: PrismaClient, input: {
           }
           return { driverId: input.driverId, status: "AVAILABLE" as const, confirmedAt: response.confirmedAt, replayed: true };
         }
-        const driver = await tx.deliveryDriver.findUnique({ where: { id: input.driverId }, select: {
-          status: true, availabilityStatus: true, licenceValidUntil: true, insuranceValidUntil: true,
-          foodHandlingValidUntil: true, partnerId: true,
-        } });
-        if (!driver || driver.status !== "APPROVED" || driver.availabilityStatus === "BUSY" ||
+        if (driver.status !== "APPROVED" || driver.availabilityStatus === "BUSY" ||
             !driver.licenceValidUntil || driver.licenceValidUntil <= now ||
             !driver.insuranceValidUntil || driver.insuranceValidUntil <= now ||
             !driver.foodHandlingValidUntil || driver.foodHandlingValidUntil <= now) throw new DeliveryAvailabilityRejectedError();
@@ -79,7 +83,7 @@ export async function confirmDeliveryAvailability(db: PrismaClient, input: {
         await tx.idempotencyRecord.create({ data: { scope, key: input.idempotencyKey, requestHash, response, expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000) } });
         await tx.auditEvent.create({ data: {
           actorId: actor.id, action: "DELIVERY_AVAILABILITY_CONFIRMED", entityType: "DeliveryDriver", entityId: input.driverId,
-          metadata: { priorAvailability: driver.availabilityStatus, attestedByStaff: true }, createdAt: now,
+          metadata: { tenantId: input.tenantId, priorAvailability: driver.availabilityStatus, attestedByStaff: true }, createdAt: now,
         } });
         return { ...response, replayed: false };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
