@@ -1,0 +1,96 @@
+import { describe, expect, it, vi } from "vitest";
+import { PrismaClient } from "@prisma/client";
+import { listMarketplaceProducts } from "./marketplace-catalogue";
+
+const now = new Date("2026-11-28T12:00:00.000Z");
+
+function decimal(value: string) {
+  return { toString: () => value };
+}
+
+function productRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "product-1",
+    sku: "JATA-CHICKEN-001",
+    name: "Whole chicken",
+    description: "Fresh whole chicken",
+    category: { name: "Poultry", slug: "poultry" },
+    baseUnit: "kg",
+    packDescription: "1.2–1.5 kg bird",
+    storageType: "CHILLED",
+    requiresColdChain: true,
+    prices: [
+      { buyerId: null, unitPrice: decimal("650.00"), currency: "KES", minimumQty: decimal("1"), validFrom: new Date("2026-11-01T00:00:00.000Z") },
+      { buyerId: "buyer-1", unitPrice: decimal("610.00"), currency: "KES", minimumQty: decimal("5"), validFrom: new Date("2026-11-10T00:00:00.000Z") },
+    ],
+    supplierOffers: [{
+      minimumOrderQty: decimal("10"),
+      leadTimeHours: 8,
+      supplier: { tradingName: "Verified Poultry Co.", legalName: "Verified Poultry Limited", county: "Machakos", locality: "Athi River" },
+    }],
+    stockLots: [{ id: "lot-1" }],
+    ...overrides,
+  };
+}
+
+function databaseReturning(rows: unknown[]) {
+  const findMany = vi.fn().mockResolvedValue(rows);
+  return { db: { product: { findMany } } as unknown as PrismaClient, findMany };
+}
+
+describe("marketplace catalogue read service", () => {
+  it("returns active catalogue data with buyer-specific price precedence", async () => {
+    const { db, findMany } = databaseReturning([productRow()]);
+    const result = await listMarketplaceProducts(db, { buyerId: "buyer-1", now });
+
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0].price).toEqual({
+      unitPrice: "610.00",
+      currency: "KES",
+      minimumQty: "5",
+    });
+    expect(result.items[0].fulfilmentSources).toEqual([
+      { type: "JATA_STOCK" },
+      {
+        type: "APPROVED_SUPPLIER",
+        supplierName: "Verified Poultry Co.",
+        county: "Machakos",
+        locality: "Athi River",
+        minimumOrderQty: "10",
+        leadTimeHours: 8,
+      },
+    ]);
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ status: "ACTIVE" }),
+      take: 21,
+    }));
+    expect(JSON.stringify(result)).not.toContain("unitCost");
+    expect(JSON.stringify(result)).not.toContain("phoneE164");
+  });
+
+  it("uses the standard published price when no buyer scope is supplied", async () => {
+    const row = productRow({
+      prices: [productRow().prices[0]],
+      supplierOffers: [],
+      stockLots: [{ id: "lot-1" }],
+    });
+    const { db } = databaseReturning([row]);
+    const result = await listMarketplaceProducts(db, { now });
+    expect(result.items[0].price.unitPrice).toBe("650.00");
+    expect(result.items[0].fulfilmentSources).toEqual([{ type: "JATA_STOCK" }]);
+  });
+
+  it("limits page size and rejects invalid input before querying", async () => {
+    const { db, findMany } = databaseReturning([]);
+    await expect(listMarketplaceProducts(db, { pageSize: 41, now })).rejects.toThrow("Invalid catalogue page size");
+    await expect(listMarketplaceProducts(db, { search: "x".repeat(101), now })).rejects.toThrow("Search query is too long");
+    expect(findMany).not.toHaveBeenCalled();
+  });
+
+  it("reports whether another page exists", async () => {
+    const { db } = databaseReturning([productRow(), productRow({ id: "product-2", sku: "JATA-CHICKEN-002" })]);
+    const result = await listMarketplaceProducts(db, { pageSize: 1, now });
+    expect(result.items).toHaveLength(1);
+    expect(result.hasMore).toBe(true);
+  });
+});
