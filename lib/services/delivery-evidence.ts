@@ -40,8 +40,11 @@ async function authorize(tx: Prisma.TransactionClient, input: Context, now: Date
       session.mfaVerifiedAt.getTime() !== input.mfaVerifiedAt.getTime() || !actor || actor.status !== "ACTIVE" ||
       !["OWNER", "OPERATIONS"].includes(actor.role) || !actor.mfaEnforced || !actor.mfaCredential?.enabledAt ||
       !actor.mfaCredential.verifiedAt || input.mfaVerifiedAt < actor.mfaCredential.enabledAt || input.mfaVerifiedAt < actor.mfaCredential.verifiedAt ||
-      !membership?.active || (capability === "submit" && !membership.canSubmit) ||
-      (capability === "review" && !membership.canReview) || (capability === "read" && !membership.canSubmit && !membership.canReview)) {
+      !membership?.active ||
+      (capability === "submit" && !(membership.canSubmit && membership.submitGrantExpiresAt && membership.submitGrantExpiresAt > now)) ||
+      (capability === "review" && !(membership.canReview && membership.reviewGrantExpiresAt && membership.reviewGrantExpiresAt > now)) ||
+      (capability === "read" && !(membership.canSubmit && membership.submitGrantExpiresAt && membership.submitGrantExpiresAt > now) &&
+        !(membership.canReview && membership.reviewGrantExpiresAt && membership.reviewGrantExpiresAt > now))) {
     throw new DeliveryEvidenceRejectedError();
   }
   return membership.tenant.buyerId;
@@ -118,7 +121,7 @@ export async function transitionDeliveryEvidence(db: PrismaClient, store: Delive
         if ((input.action === "REVIEW" && evidence.state !== "SUBMITTED") ||
             (input.action === "REJECT" && !["SUBMITTED", "REVIEWED"].includes(evidence.state)) ||
             (input.action === "VERIFY_INTEGRITY" && evidence.state !== "REVIEWED")) throw new DeliveryEvidenceRejectedError();
-        if (input.action === "VERIFY_INTEGRITY") {
+        if (input.action === "REVIEW" || input.action === "VERIFY_INTEGRITY") {
           const bytes = await store.read(input.tenantId, evidence.objectKey);
           if (!bytes || bytes.byteLength !== evidence.sizeBytes || hash(bytes) !== evidence.digest) throw new DeliveryEvidenceRejectedError();
         }

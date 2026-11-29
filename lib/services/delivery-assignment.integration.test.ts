@@ -234,15 +234,23 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     await db.deliveryEvidenceMembership.create({ data: { tenantId, staffId: owner.id, active: true, canProvisionDelivery: true, provisionExpiresAt: new Date(realNow.getTime() + 7200000) } });
     const driverId = await driver();
     const previous = process.env.PUBLIC_BASE_URL; process.env.PUBLIC_BASE_URL = "https://example.invalid";
-    const request = (tenant: string) => new NextRequest("https://example.invalid/api/staff/delivery-grants", { method: "POST", headers: {
+    const request = (tenant: string, body: unknown = { kind: "DRIVER", subjectId: driverId, action: "REVOKE", expectedVersion: 0, reasonCode: "ACCESS_REMOVED" }) => new NextRequest("https://example.invalid/api/staff/delivery-grants", { method: "POST", headers: {
       origin: "https://example.invalid", cookie: `jata_staff_session=${token}`, "content-type": "application/json", "x-jata-delivery-tenant": tenant,
-    }, body: JSON.stringify({ kind: "DRIVER", subjectId: driverId, action: "REVOKE", expectedVersion: 0, reasonCode: "ACCESS_REMOVED" }) });
+    }, body: JSON.stringify(body) });
     try {
       expect((await grantRoute(request("other-tenant"))).status).toBe(409);
       expect((await grantRoute(request(tenantId))).status).toBe(200);
       expect((await grantRoute(request(tenantId))).status).toBe(409);
       expect((await db.deliveryTenantDriver.findUniqueOrThrow({ where: { tenantId_driverId: { tenantId, driverId } } })).active).toBe(false);
       expect(await db.auditEvent.count({ where: { actorId: owner.id, entityType: "DeliveryGrant", entityId: driverId, action: "DELIVERY_GRANT_REVOKED" } })).toBe(1);
+      const evidenceGrant = { kind: "EVIDENCE_SUBMIT", subjectId: staffId, action: "SET", expectedVersion: 0,
+        expiresAt: new Date(realNow.getTime() + 3600000).toISOString(), reasonCode: "ONBOARDING" };
+      expect((await grantRoute(request("other-tenant", evidenceGrant))).status).toBe(409);
+      expect((await grantRoute(request(tenantId, evidenceGrant))).status).toBe(200);
+      expect((await db.deliveryEvidenceMembership.findUniqueOrThrow({ where: { tenantId_staffId: { tenantId, staffId } } })).canSubmit).toBe(true);
+      expect((await grantRoute(request(tenantId, { kind: "EVIDENCE_SUBMIT", subjectId: staffId, action: "REVOKE", expectedVersion: 1, reasonCode: "ACCESS_REMOVED" }))).status).toBe(200);
+      expect((await db.deliveryEvidenceMembership.findUniqueOrThrow({ where: { tenantId_staffId: { tenantId, staffId } } })).canSubmit).toBe(false);
+      expect(await db.auditEvent.count({ where: { actorId: owner.id, entityType: "DeliveryGrant", entityId: staffId } })).toBe(2);
     } finally {
       if (previous === undefined) delete process.env.PUBLIC_BASE_URL; else process.env.PUBLIC_BASE_URL = previous;
       await db.auditEvent.deleteMany({ where: { actorId: owner.id } });
@@ -259,6 +267,8 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     const deliveryId = (await createDeliveryJob(db, { orderId, ...actor() })).deliveryId, driverId = await driver();
     const key = { tenantId_driverId: { tenantId, driverId } };
     await db.deliveryTenantDriver.update({ where: key, data: { expiresAt: null } });
+    const inventory = await previewSyntheticDeliveryGrants(buyerId, now);
+    expect(inventory.grantInventory).toContainEqual({ kind: "DRIVER", subjectId: driverId, version: 0, status: "NULL_EXPIRY" });
     expect((await rankEligibleDeliveryDrivers(db, { deliveryId, ...actor() })).some((row) => row.driverId === driverId)).toBe(false);
     await expect(offer(deliveryId, driverId)).rejects.toBeInstanceOf(DeliveryAssignmentRejectedError);
     await db.deliveryTenantDriver.update({ where: key, data: { expiresAt: later(86400000) } });

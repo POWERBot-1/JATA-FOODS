@@ -30,4 +30,4 @@ These are engineering work items, not completed features or GitHub issues. Statu
 - Independently verify official WhatsApp and Paystack sandbox configuration and workflows when authorized. No live messaging, charge, payout or deployment follows from this document.
 - Complete marketing/visual studio, secure management and end-to-end acceptance with mobile and desktop visual review before any release authorization.
 
-- Complete reviewed buyer tenant and delegator bootstrap/revocation, evidence submit/review grants with expiry and least privilege, inventory/reconciliation and secure recovery after driver grant revocation. No existing users receive blanket grants. The initial staff/driver/partner provisioner cannot bootstrap itself.
+- Complete reviewed buyer tenant and delegator bootstrap/revocation, independent review of evidence submit/review grants with expiry, production inventory/reconciliation and secure recovery after driver grant revocation. No existing users receive blanket grants. The initial staff/driver/partner provisioner cannot bootstrap itself.

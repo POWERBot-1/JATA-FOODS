@@ -73,6 +73,10 @@ jobs:
               npm test -- lib/services/delivery-assignment.integration.test.ts -t "provisions scoped grants with explicit authority" || exit $?
             done
             for iteration in {1..3}; do
+              echo "Evidence grant remediation stress iteration $iteration"
+              npm test -- lib/services/delivery-evidence.integration.test.ts -t "provisions separate evidence capabilities" || exit $?
+            done
+            for iteration in {1..3}; do
               echo "Evidence terminal-decision stress iteration $iteration"
               npm test -- lib/services/delivery-evidence.integration.test.ts -t "serializes competing integrity acceptance and rejection" || exit $?
             done

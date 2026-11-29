@@ -5,7 +5,7 @@ import { isDeliveryTenantId } from "./delivery-tenant-scope";
 export class DeliveryGrantRejectedError extends Error {
   constructor() { super("Delivery grant request rejected"); this.name = "DeliveryGrantRejectedError"; }
 }
-type GrantKind = "STAFF" | "DRIVER" | "PARTNER";
+type GrantKind = "STAFF" | "DRIVER" | "PARTNER" | "EVIDENCE_SUBMIT" | "EVIDENCE_REVIEW";
 type GrantInput = {
   tenantId: string; actorStaffUserId: string; staffSessionId: string; mfaVerifiedAt: Date;
   kind: GrantKind; subjectId: string; action: "SET" | "REVOKE"; expectedVersion: number | null;
@@ -19,10 +19,10 @@ export async function provisionDeliveryGrant(db: PrismaClient, input: GrantInput
   const now = input.now ?? new Date();
   if (!isDeliveryTenantId(input.tenantId) || !id(input.actorStaffUserId) || !id(input.staffSessionId) || !id(input.subjectId) ||
       !(now instanceof Date) || !Number.isFinite(now.getTime()) || !(input.mfaVerifiedAt instanceof Date) || !isRecentMfaVerification(input.mfaVerifiedAt, now) ||
-      !["STAFF", "DRIVER", "PARTNER"].includes(input.kind) || !["SET", "REVOKE"].includes(input.action) ||
+      !["STAFF", "DRIVER", "PARTNER", "EVIDENCE_SUBMIT", "EVIDENCE_REVIEW"].includes(input.kind) || !["SET", "REVOKE"].includes(input.action) ||
       !["ONBOARDING", "RENEWAL", "ACCESS_REMOVED", "OTHER"].includes(input.reasonCode) ||
       !(input.expectedVersion === null || (Number.isSafeInteger(input.expectedVersion) && input.expectedVersion >= 0)) ||
-      (input.kind === "STAFF" && input.subjectId === input.actorStaffUserId) ||
+      (["STAFF", "EVIDENCE_SUBMIT", "EVIDENCE_REVIEW"].includes(input.kind) && input.subjectId === input.actorStaffUserId) ||
       (input.action === "SET" && (!(input.expiresAt instanceof Date) || !Number.isFinite(input.expiresAt.getTime()) || input.expiresAt <= now || input.expiresAt.getTime() - now.getTime() > maxGrantMs)) ||
       (input.action === "REVOKE" && input.expiresAt !== undefined)) throw new DeliveryGrantRejectedError();
 
@@ -40,23 +40,31 @@ export async function provisionDeliveryGrant(db: PrismaClient, input: GrantInput
         (input.action === "SET" && input.expiresAt! > authority.provisionExpiresAt)) throw new DeliveryGrantRejectedError();
 
     let oldVersion: number | null; let oldActive: boolean; let oldExpiry: Date | null;
-    if (input.kind === "STAFF") {
+    if (input.kind === "STAFF" || input.kind === "EVIDENCE_SUBMIT" || input.kind === "EVIDENCE_REVIEW") {
       const [subject, existing] = await Promise.all([
         tx.staffUser.findUnique({ where: { id: input.subjectId } }),
         tx.deliveryEvidenceMembership.findUnique({ where: { tenantId_staffId: { tenantId: input.tenantId, staffId: input.subjectId } } }),
       ]);
-      // Never reactivate an evidence membership, touch evidence rights, or modify a delegator.
+      // Never reactivate a membership, alter unrelated rights, or modify a delegator.
       if (!subject || subject.status !== "ACTIVE" || !["OWNER", "OPERATIONS"].includes(subject.role) ||
           (existing && (!existing.active || existing.canProvisionDelivery))) throw new DeliveryGrantRejectedError();
-      oldVersion = existing?.deliveryGrantVersion ?? null; oldActive = existing?.canManageDelivery ?? false; oldExpiry = existing?.deliveryGrantExpiresAt ?? null;
+      const staff = input.kind === "STAFF", submit = input.kind === "EVIDENCE_SUBMIT";
+      oldVersion = existing ? (staff ? existing.deliveryGrantVersion : submit ? existing.submitGrantVersion : existing.reviewGrantVersion) : null;
+      oldActive = existing ? (staff ? existing.canManageDelivery : submit ? existing.canSubmit : existing.canReview) : false;
+      oldExpiry = existing ? (staff ? existing.deliveryGrantExpiresAt : submit ? existing.submitGrantExpiresAt : existing.reviewGrantExpiresAt) : null;
       if (oldVersion !== input.expectedVersion || (input.action === "REVOKE" && !oldActive)) throw new DeliveryGrantRejectedError();
-      if (existing) await tx.deliveryEvidenceMembership.update({ where: { tenantId_staffId: { tenantId: input.tenantId, staffId: input.subjectId } }, data: {
-        canManageDelivery: input.action === "SET", deliveryGrantExpiresAt: input.action === "SET" ? input.expiresAt : null, deliveryGrantVersion: { increment: 1 },
-      } });
+      const active = input.action === "SET", expiresAt = active ? input.expiresAt : null;
+      if (existing) await tx.deliveryEvidenceMembership.update({ where: { tenantId_staffId: { tenantId: input.tenantId, staffId: input.subjectId } }, data:
+        staff ? { canManageDelivery: active, deliveryGrantExpiresAt: expiresAt, deliveryGrantVersion: { increment: 1 } } :
+          submit ? { canSubmit: active, submitGrantExpiresAt: expiresAt, submitGrantVersion: { increment: 1 } } :
+            { canReview: active, reviewGrantExpiresAt: expiresAt, reviewGrantVersion: { increment: 1 } },
+      });
       else {
-        if (input.action === "REVOKE") throw new DeliveryGrantRejectedError();
+        if (!active) throw new DeliveryGrantRejectedError();
         await tx.deliveryEvidenceMembership.create({ data: { tenantId: input.tenantId, staffId: input.subjectId, active: true,
-          canManageDelivery: true, deliveryGrantExpiresAt: input.expiresAt, deliveryGrantVersion: 1 } });
+          ...(staff ? { canManageDelivery: true, deliveryGrantExpiresAt: expiresAt, deliveryGrantVersion: 1 } :
+            submit ? { canSubmit: true, submitGrantExpiresAt: expiresAt, submitGrantVersion: 1 } :
+              { canReview: true, reviewGrantExpiresAt: expiresAt, reviewGrantVersion: 1 }) } });
       }
     } else if (input.kind === "DRIVER") {
       const [subject, existing] = await Promise.all([tx.deliveryDriver.findUnique({ where: { id: input.subjectId } }),

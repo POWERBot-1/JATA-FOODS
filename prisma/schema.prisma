@@ -712,7 +712,11 @@ model DeliveryEvidenceMembership {
   tenantId    String
   staffId     String
   canSubmit   Boolean @default(false)
+  submitGrantExpiresAt DateTime?
+  submitGrantVersion Int @default(0)
   canReview   Boolean @default(false)
+  reviewGrantExpiresAt DateTime?
+  reviewGrantVersion Int @default(0)
   canManageDelivery Boolean @default(false)
   deliveryGrantExpiresAt DateTime?
   deliveryGrantVersion Int @default(0)

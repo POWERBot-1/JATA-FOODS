@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { createDbClient, db as applicationDb } from "../db";
+import { provisionDeliveryGrant, DeliveryGrantRejectedError } from "./provision-delivery-grant";
+import { previewSyntheticDeliveryGrants } from "./delivery-grant-preview.test-support";
 import { MockDeliveryEvidenceStore } from "./delivery-evidence-storage";
 import { LocalTestDeliveryEvidenceStore } from "./delivery-evidence-local-test-storage";
 import { checkDeliveryEvidenceAudit, DeliveryEvidenceRejectedError, readDeliveryEvidence, readDeliveryEvidenceBytes, revokeDeliveryEvidenceReference, submitDeliveryEvidence, transitionDeliveryEvidence } from "./delivery-evidence";
@@ -34,8 +36,8 @@ async function fixture(): Promise<Fixture> {
   const tenant = await db.deliveryEvidenceTenant.create({ data: { buyerId: buyer.id } }); tenantIds.push(tenant.id);
   const submitter = await makeActor(), reviewer = await makeActor();
   await db.deliveryEvidenceMembership.createMany({ data: [
-    { tenantId: tenant.id, staffId: submitter.actorStaffUserId, active: true, canSubmit: true },
-    { tenantId: tenant.id, staffId: reviewer.actorStaffUserId, active: true, canReview: true },
+    { tenantId: tenant.id, staffId: submitter.actorStaffUserId, active: true, canSubmit: true, submitGrantExpiresAt: later(86400000) },
+    { tenantId: tenant.id, staffId: reviewer.actorStaffUserId, active: true, canReview: true, reviewGrantExpiresAt: later(86400000) },
   ] });
   const order = await db.customerOrder.create({ data: { orderNumber: `EVID-${randomUUID()}`, buyerId: buyer.id, deliverySiteId: site.id, status: "DISPATCHED", subtotal: "1", total: "1" } }); orderIds.push(order.id);
   const driver = await db.deliveryDriver.create({ data: { fullName: "Synthetic driver", phoneE164: `+254${randomBytes(6).toString("hex")}`, county: "Nairobi", locality: "Test", status: "APPROVED", vehicleType: "VAN", vehicleRegistration: randomUUID(), capacityKg: "10", availabilityStatus: "BUSY" } }); driverIds.push(driver.id);
@@ -53,7 +55,8 @@ describe.skipIf(!enabled)("sandbox evidence scoped PostgreSQL workflow", () => {
   });
   afterAll(async () => {
     const evidence = await db.deliveryEvidence.findMany({ where: { tenantId: { in: tenantIds } }, select: { id: true } });
-    await db.auditEvent.deleteMany({ where: { entityType: "DeliveryEvidence", entityId: { in: evidence.map((row) => row.id) } } });
+    await db.auditEvent.deleteMany({ where: { OR: [ { entityType: "DeliveryEvidence", entityId: { in: evidence.map((row) => row.id) } },
+      { entityType: "DeliveryGrant", actorId: { in: staffIds } } ] } });
     await db.deliveryEvidenceDecision.deleteMany({ where: { tenantId: { in: tenantIds } } });
     await db.deliveryEvidence.deleteMany({ where: { tenantId: { in: tenantIds } } });
     await db.deliveryAssignment.deleteMany({ where: { deliveryId: { in: deliveryIds } } });
@@ -75,9 +78,16 @@ describe.skipIf(!enabled)("sandbox evidence scoped PostgreSQL workflow", () => {
     const result = await submit(a, `bytes-${tag}`);
     const reader = { ...context(a, a.reviewer), reference: result.reference };
     expect((await readDeliveryEvidence(db, store, reader)).state).toBe("SUBMITTED");
-    await db.deliveryEvidenceMembership.update({ where: { tenantId_staffId: { tenantId: a.tenantId, staffId: a.submitter.actorStaffUserId } }, data: { canReview: true } });
+    await db.deliveryEvidenceMembership.update({ where: { tenantId_staffId: { tenantId: a.tenantId, staffId: a.submitter.actorStaffUserId } }, data: { canReview: true, reviewGrantExpiresAt: later(86400000) } });
     await expect(transitionDeliveryEvidence(db, store, { ...context(a, a.submitter), reference: result.reference, action: "REVIEW" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
     await expect(transitionDeliveryEvidence(db, store, { ...reader, action: "VERIFY_INTEGRITY" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    const absentAtReview = new MockDeliveryEvidenceStore();
+    await expect(transitionDeliveryEvidence(db, absentAtReview, { ...reader, action: "REVIEW" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    const reviewObject = await db.deliveryEvidence.findFirstOrThrow({ where: { referenceHash: createHash("sha256").update(result.reference).digest("hex") } });
+    await absentAtReview.put(a.tenantId, reviewObject.objectKey, Buffer.alloc(reviewObject.sizeBytes, 88));
+    await expect(transitionDeliveryEvidence(db, absentAtReview, { ...reader, action: "REVIEW" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    expect(await db.deliveryEvidenceDecision.count({ where: { evidenceId: reviewObject.id } })).toBe(0);
+    expect((await db.deliveryEvidence.findUniqueOrThrow({ where: { id: reviewObject.id } })).state).toBe("SUBMITTED");
     expect((await transitionDeliveryEvidence(db, store, { ...reader, action: "REVIEW" })).state).toBe("REVIEWED");
     const missing = new MockDeliveryEvidenceStore();
     await expect(transitionDeliveryEvidence(db, missing, { ...reader, action: "VERIFY_INTEGRITY" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
@@ -91,6 +101,46 @@ describe.skipIf(!enabled)("sandbox evidence scoped PostgreSQL workflow", () => {
     const events = await db.auditEvent.findMany({ where: { entityType: "DeliveryEvidence", entityId: row.id } });
     expect(events.map((event) => event.action).sort()).toEqual(["DELIVERY_EVIDENCE_INTEGRITY_VERIFIED", "DELIVERY_EVIDENCE_READ", "DELIVERY_EVIDENCE_REVIEWED", "DELIVERY_EVIDENCE_SUBMITTED"].sort());
     expect(JSON.stringify({ row, events })).not.toContain(result.reference);
+  });
+
+  it("provisions separate evidence capabilities, safely remediates null expiry and propagates revocation", async () => {
+    const owner = await makeActor(), submitter = await makeActor(), reviewer = await makeActor();
+    await db.staffUser.update({ where: { id: owner.actorStaffUserId }, data: { role: "OWNER" } });
+    await db.deliveryEvidenceMembership.create({ data: { tenantId: a.tenantId, staffId: owner.actorStaffUserId, active: true,
+      canProvisionDelivery: true, provisionExpiresAt: later(2 * 86400000) } });
+    // Synthetic legacy row: its enabled capability has no expiry and is deliberately unusable.
+    await db.deliveryEvidenceMembership.create({ data: { tenantId: a.tenantId, staffId: submitter.actorStaffUserId, active: true, canSubmit: true } });
+    const submitInput = { ...context(a, submitter), assignmentId: a.assignmentId, kind: "PHOTO" as const, bytes: Buffer.from(`provisioned-${tag}`) };
+    await expect(submitDeliveryEvidence(db, store, submitInput)).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    const buyer = await db.deliveryEvidenceTenant.findUniqueOrThrow({ where: { id: a.tenantId } });
+    const preview = await previewSyntheticDeliveryGrants(buyer.buyerId, now);
+    expect(preview.grantInventory).toContainEqual({ kind: "EVIDENCE_SUBMIT", subjectId: submitter.actorStaffUserId, version: 0, status: "NULL_EXPIRY" });
+    const admin = { tenantId: a.tenantId, ...owner, now };
+    const grant = { ...admin, kind: "EVIDENCE_SUBMIT" as const, subjectId: submitter.actorStaffUserId, action: "SET" as const,
+      expectedVersion: 0, expiresAt: later(3600000), reasonCode: "RENEWAL" as const };
+    await expect(provisionDeliveryGrant(db, { ...grant, tenantId: b.tenantId })).rejects.toBeInstanceOf(DeliveryGrantRejectedError);
+    await expect(provisionDeliveryGrant(db, { ...grant, subjectId: owner.actorStaffUserId })).rejects.toBeInstanceOf(DeliveryGrantRejectedError);
+    const racing = await Promise.allSettled([provisionDeliveryGrant(db, grant), provisionDeliveryGrant(db, grant)]);
+    expect(racing.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    const submitted = await submitDeliveryEvidence(db, store, submitInput);
+    const reader = { ...context(a, reviewer), reference: submitted.reference };
+    await expect(readDeliveryEvidence(db, store, reader)).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    expect(await provisionDeliveryGrant(db, { ...admin, kind: "EVIDENCE_REVIEW", subjectId: reviewer.actorStaffUserId, action: "SET", expectedVersion: null,
+      expiresAt: later(3600000), reasonCode: "ONBOARDING" })).toEqual({ version: 1, active: true });
+    const membership = await db.deliveryEvidenceMembership.findUniqueOrThrow({ where: { tenantId_staffId: { tenantId: a.tenantId, staffId: reviewer.actorStaffUserId } } });
+    expect(membership).toMatchObject({ canReview: true, canSubmit: false, canManageDelivery: false, canProvisionDelivery: false });
+    expect((await transitionDeliveryEvidence(db, store, { ...reader, action: "REVIEW" })).state).toBe("REVIEWED");
+    const reviewerKey = { tenantId_staffId: { tenantId: a.tenantId, staffId: reviewer.actorStaffUserId } };
+    await db.deliveryEvidenceMembership.update({ where: reviewerKey, data: { reviewGrantExpiresAt: now } });
+    await expect(readDeliveryEvidence(db, store, reader)).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    await db.deliveryEvidenceMembership.update({ where: reviewerKey, data: { reviewGrantExpiresAt: later(3600000) } });
+    expect(await provisionDeliveryGrant(db, { ...admin, kind: "EVIDENCE_REVIEW", subjectId: reviewer.actorStaffUserId, action: "REVOKE", expectedVersion: 1,
+      reasonCode: "ACCESS_REMOVED" })).toEqual({ version: 2, active: false });
+    await expect(readDeliveryEvidence(db, store, reader)).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    const events = await db.auditEvent.findMany({ where: { actorId: owner.actorStaffUserId, entityType: "DeliveryGrant" } });
+    expect(events).toHaveLength(3);
+    expect(events.every((event) => (event.metadata as { tenantId: string }).tenantId === a.tenantId)).toBe(true);
+    expect(await db.auditEvent.count({ where: { actorId: owner.actorStaffUserId, action: "DELIVERY_GRANT_REVOKED", entityId: reviewer.actorStaffUserId } })).toBe(1);
   });
 
   it("rejects cross-buyer access, substituted deliveries, forged references, unauthorized actors and duplicate bytes", async () => {
@@ -150,7 +200,7 @@ describe.skipIf(!enabled)("sandbox evidence scoped PostgreSQL workflow", () => {
   it("retains separate reviewer decisions and revokes a reference without deleting evidence", async () => {
     const result = await submit(a, `decision-${tag}`);
     const otherReviewer = await makeActor();
-    await db.deliveryEvidenceMembership.create({ data: { tenantId: a.tenantId, staffId: otherReviewer.actorStaffUserId, active: true, canReview: true } });
+    await db.deliveryEvidenceMembership.create({ data: { tenantId: a.tenantId, staffId: otherReviewer.actorStaffUserId, active: true, canReview: true, reviewGrantExpiresAt: later(86400000) } });
     const reviewer = { ...context(a, a.reviewer), reference: result.reference };
     const rejector = { ...context(a, otherReviewer), reference: result.reference };
     await transitionDeliveryEvidence(db, store, { ...reviewer, action: "REVIEW" });

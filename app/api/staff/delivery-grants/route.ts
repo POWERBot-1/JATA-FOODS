@@ -42,7 +42,7 @@ export async function POST(request: NextRequest) {
   try {
     const result = await provisionDeliveryGrant(db, {
       tenantId, actorStaffUserId: principal.session.staffUserId, staffSessionId: principal.session.id, mfaVerifiedAt: principal.session.mfaVerifiedAt,
-      kind: b.kind as "STAFF" | "DRIVER" | "PARTNER", subjectId: b.subjectId, action: b.action as "SET" | "REVOKE",
+      kind: b.kind as "STAFF" | "DRIVER" | "PARTNER" | "EVIDENCE_SUBMIT" | "EVIDENCE_REVIEW", subjectId: b.subjectId, action: b.action as "SET" | "REVOKE",
       expectedVersion: b.expectedVersion as number | null, reasonCode: b.reasonCode as "ONBOARDING" | "RENEWAL" | "ACCESS_REMOVED" | "OTHER",
       ...(typeof b.expiresAt === "string" ? { expiresAt: new Date(b.expiresAt) } : {}),
     });
