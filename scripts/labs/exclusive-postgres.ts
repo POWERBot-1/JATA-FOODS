@@ -15,6 +15,7 @@ export function matchesLabIdentity(identity: Identity, row: Observation): boolea
   return row.pid === identity.pid && row.backend_start === identity.backendStart && row.server_start === identity.serverStart && row.database_name === identity.database && row.application_name === identity.label;
 }
 type CancelFault = "none" | "drop" | "wrong-key";
+type VerificationFault = "none" | "backend-start" | "label" | "query" | "state";
 type Worker = PoolClient & { processID?: number; secretKey?: number; connection: { stream: Socket } };
 type Outcome = { kind: "success" } | { kind: "server-error"; code: string } | { kind: "ambiguous" };
 export class LabBusy extends Error {}
@@ -35,20 +36,23 @@ export class ExclusivePostgresLab {
   readonly #cancelDispatchDelayMs: number;
   readonly #cancelWriteDelayMs: number;
   readonly #cancelFault: CancelFault;
-  private constructor(cancelDispatchDelayMs: number, cancelWriteDelayMs: number, cancelFault: CancelFault) {
+  readonly #verificationFault: VerificationFault;
+  private constructor(cancelDispatchDelayMs: number, cancelWriteDelayMs: number, cancelFault: CancelFault, verificationFault: VerificationFault) {
     this.#cancelDispatchDelayMs = cancelDispatchDelayMs;
     this.#cancelWriteDelayMs = cancelWriteDelayMs;
     this.#cancelFault = cancelFault;
+    this.#verificationFault = verificationFault;
     this.#pool.on("error", () => {});
     this.#observer.on("error", () => { this.#observerHealthy = false; });
   }
-  static async create(options: { cancelDispatchDelayMs?: number; cancelWriteDelayMs?: number; cancelFault?: CancelFault } = {}) {
+  static async create(options: { cancelDispatchDelayMs?: number; cancelWriteDelayMs?: number; cancelFault?: CancelFault; verificationFault?: VerificationFault } = {}) {
     if (process.env.JATA_FOODS_INTEGRATION !== "1" || process.env.DATABASE_URL !== LAB_DATABASE_URL) throw new Error("Exact disposable local database required");
     const delay = options.cancelDispatchDelayMs ?? 0;
     const writeDelay = options.cancelWriteDelayMs ?? 0;
     const fault = options.cancelFault ?? "none";
-    if (![delay, writeDelay].every(value => Number.isInteger(value) && value >= 0 && value <= 1000) || !["none", "drop", "wrong-key"].includes(fault)) throw new Error("Invalid test fault");
-    const lab = new ExclusivePostgresLab(delay, writeDelay, fault);
+    const verificationFault = options.verificationFault ?? "none";
+    if (![delay, writeDelay].every(value => Number.isInteger(value) && value >= 0 && value <= 1000) || !["none", "drop", "wrong-key"].includes(fault) || !["none", "backend-start", "label", "query", "state"].includes(verificationFault)) throw new Error("Invalid test fault");
+    const lab = new ExclusivePostgresLab(delay, writeDelay, fault, verificationFault);
     try { await lab.#observer.connect(); return lab; }
     catch (error) { await lab.#pool.end(); throw error; }
   }
@@ -103,7 +107,7 @@ export class ExclusivePostgresLab {
       throw error;
     }
   }
-  async observe(identity: Identity, permit: symbol): Promise<Observation | undefined> {
+  async observe(identity: Identity, permit: symbol, verification = false): Promise<Observation | undefined> {
     if (permit !== INTERNAL || this.#closed || !this.#observerHealthy) return undefined;
     try {
       const rows = (await this.#observer.query<Observation>(
@@ -111,6 +115,13 @@ export class ExclusivePostgresLab {
         [identity.pid],
       )).rows;
       const row = rows[0];
+      // Test-only synthetic observation corruption; never changes server state.
+      if (verification && row) {
+        if (this.#verificationFault === "backend-start") row.backend_start = "mismatched";
+        if (this.#verificationFault === "label") row.application_name = "mismatched";
+        if (this.#verificationFault === "query") row.query = "unrelated";
+        if (this.#verificationFault === "state") row.state = "idle in transaction";
+      }
       if (this.#closed || !this.#observerHealthy || rows.length !== 1 || !row || !matchesLabIdentity(identity, row)) return undefined;
       return row;
     } catch { this.#observerHealthy = false; return undefined; }
@@ -243,7 +254,7 @@ export class ExclusiveLease {
     }
     this.#checking = true;
     try {
-      const row = await this.#owner.observe(this.identity, INTERNAL);
+      const row = await this.#owner.observe(this.identity, INTERNAL, true);
       if (this.#broken || this.#phase !== "TERMINATION_PENDING" || !row || row.query !== this.#sql) {
         this.#verification = "rejected"; this.#phase = "QUARANTINED"; return false;
       }

@@ -196,6 +196,18 @@ describe.skipIf(!enabled)("exclusive connection prototype on disposable direct P
     } finally { await lab.shutdown(); }
   }, 10000);
 
+  it.each(["backend-start", "label", "query", "state"] as const)("refuses a corrupted %s observation in the release path", async verificationFault => {
+    const lab = await ExclusivePostgresLab.create({ verificationFault });
+    try {
+      const lease = await lab.acquire();
+      expect((await lease.start("sleep", 0.05)).kind).toBe("success");
+      expect(await lease.verify(lease.identity.generation)).toBe(false);
+      expect(lease.phase).toBe("QUARANTINED");
+      expect(lease.release(lease.identity.generation)).toBe(false);
+      expect(lab.diagnostics()).toMatchObject({ occupied: 1, quarantined: 1, verification: { unavailableOrRejected: 1 } });
+    } finally { await lab.shutdown(); }
+  }, 10000);
+
   it("quarantines cancellation racing natural completion", async () => {
     for (let iteration = 0; iteration < 3; iteration++) {
       const lab = await ExclusivePostgresLab.create({ cancelDispatchDelayMs: 100 });
@@ -253,6 +265,11 @@ describe.skipIf(!enabled)("exclusive connection prototype on disposable direct P
       expect(lab.diagnostics().occupied).toBe(1);
       expect(lease.release(lease.identity.generation)).toBe(false);
       await work;
+      const diagnostics = lab.diagnostics();
+      expect(diagnostics.oldestOperationAgeSeconds).toBeGreaterThanOrEqual(1);
+      expect(diagnostics.oldestOperationAgeSeconds).toBeLessThanOrEqual(86400);
+      expect(JSON.stringify(diagnostics)).not.toContain(lease.identity.generation);
+      expect(JSON.stringify(diagnostics)).not.toContain(lease.identity.label);
       expect(await lease.verify(lease.identity.generation)).toBe(true);
       expect(lease.release(lease.identity.generation)).toBe(true);
     } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await lab.shutdown(); await db.end(); }
