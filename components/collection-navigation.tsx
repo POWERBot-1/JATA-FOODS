@@ -1,77 +1,176 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { CollectionView } from "@/components/collection-view";
+import { collections } from "@/lib/marketplace-collections";
+import type { CollectionPayload } from "@/lib/collection-data-types";
 
-type State = { href: string; phase: "loading" | "timeout" | "failed" };
+type Target = { slug: string; page: number };
+type Progress = { target: Target; phase: "loading" | "timeout" | "not-found" | "failed" };
+const DEADLINE_MS = 12000;
+const MAX_BODY_BYTES = 1_000_000;
 
-/** Bound the complete probe stream, then use a native document navigation to preserve HTTP status.
- * The separate document request is controlled by the browser and is not bounded here. */
+function targetFromHash(hash: string): Target | null {
+  const query = new URLSearchParams(hash.replace(/^#/, ""));
+  const slug = query.get("collection");
+  if (!slug || !collections.some(item => item.slug === slug)) return null;
+  const raw = Number(query.get("page") || 1);
+  return { slug, page: Number.isSafeInteger(raw) && raw >= 1 && raw <= 10000 ? raw : 1 };
+}
+function hashFor(target: Target) {
+  return `#collection=${encodeURIComponent(target.slug)}${target.page > 1 ? `&page=${target.page}` : ""}`;
+}
+function validPayload(value: unknown, target: Target): value is CollectionPayload {
+  if (!value || typeof value !== "object") return false;
+  const data = value as Record<string, unknown>;
+  if (data.version !== 1 || data.slug !== target.slug || data.page !== target.page) return false;
+  if (data.result === null) return true;
+  if (!data.result || typeof data.result !== "object") return false;
+  const result = data.result as Record<string, unknown>;
+  if (typeof result.hasMore !== "boolean" || !Array.isArray(result.items) || result.items.length > 12) return false;
+  return result.items.every((p: unknown) => {
+    if (!p || typeof p !== "object") return false;
+    const item = p as Record<string, unknown>;
+    const cat = item.category as Record<string, unknown> | null;
+    const price = item.price as Record<string, unknown> | null;
+    return typeof item.id === "string" && typeof item.name === "string" && typeof item.baseUnit === "string" &&
+      (item.packDescription === null || typeof item.packDescription === "string") && !!cat && typeof cat === "object" &&
+      typeof cat.name === "string" && typeof cat.slug === "string" && !!price && typeof price === "object" &&
+      typeof price.unitPrice === "string" && typeof price.currency === "string" && typeof price.minimumQty === "string";
+  });
+}
+async function readPayload(response: Response): Promise<unknown> {
+  if (!response.body) throw new Error("Missing response body");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let total = 0, text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_BODY_BYTES) { await reader.cancel(); throw new Error("Collection response too large"); }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return JSON.parse(text);
+  } finally { reader.releaseLock(); }
+}
+
+/** Enhanced browsing uses one bounded JSON request. Direct collection URLs remain real documents. */
 export function CollectionNavigation({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<State | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [view, setView] = useState<CollectionPayload | null>(null);
   const current = useRef<{ controller: AbortController; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const viewRef = useRef<CollectionPayload | null>(null);
+  const desired = useRef<string | null>(null);
+  const originFocus = useRef<HTMLElement | null>(null);
+  const lastLocation = useRef<string | null>(null);
+
   function cancel() {
     const request = current.current;
     current.current = null;
     if (request) { clearTimeout(request.timer); request.controller.abort(); }
   }
-  function begin(href: string) {
+  function begin(target: Target, push: boolean) {
     cancel();
+    const key = hashFor(target);
+    desired.current = key;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       if (current.current?.controller !== controller) return;
       current.current = null;
       controller.abort();
-      setState({ href, phase: "timeout" });
-    }, 12000);
+      setProgress({ target, phase: "timeout" });
+    }, DEADLINE_MS);
     current.current = { controller, timer };
-    setState({ href, phase: "loading" });
-    void fetch(href, { signal: controller.signal, cache: "no-store" }).then(async (response) => {
-      if (current.current?.controller !== controller) return;
-      if (!response.ok) { cancel(); setState({ href, phase: "failed" }); return; }
-      // Headers do not mean that the body completed. Discard incrementally while the
-      // timeout remains armed; do not buffer a potentially large response in memory.
-      const reader = response.body?.getReader();
-      if (reader) {
-        try { while (!(await reader.read()).done) { /* drain */ } }
-        finally { reader.releaseLock(); }
+    setProgress({ target, phase: "loading" });
+    const path = `/api/collections/${encodeURIComponent(target.slug)}?page=${target.page}`;
+    void (async () => {
+      try {
+        const response = await fetch(path, { signal: controller.signal, cache: "no-store", redirect: "error", headers: { Accept: "application/json" } });
+        if (current.current?.controller !== controller) return;
+        if (!response.ok) {
+          const phase = response.status === 404 ? "not-found" : "failed";
+          cancel(); setProgress({ target, phase }); return;
+        }
+        if (!response.headers.get("content-type")?.toLowerCase().startsWith("application/json")) throw new Error("Unexpected response type");
+        const payload = await readPayload(response);
+        if (current.current?.controller !== controller) return;
+        if (!validPayload(payload, target)) throw new Error("Invalid collection response");
+        cancel();
+        if (push) {
+          // Same-document hash represents the enhanced view, not a fabricated document response.
+          history.pushState(null, "", `${location.pathname}${location.search}${key}`);
+          lastLocation.current = location.href;
+        }
+        viewRef.current = payload; setView(payload); setProgress(null);
+        document.title = `${collections.find(c => c.slug === target.slug)?.name} | JATA FOODS`;
+        requestAnimationFrame(() => { window.scrollTo(0, 0); document.getElementById("collection-heading")?.focus(); });
+      } catch {
+        if (current.current?.controller !== controller) return;
+        cancel(); setProgress({ target, phase: "failed" });
       }
-      if (current.current?.controller !== controller) return;
-      cancel();
-      // Re-request as a real document so a changed response can still be a real 404 or 500.
-      window.location.assign(href);
-    }).catch(() => {
-      if (current.current?.controller !== controller) return;
-      cancel();
-      setState({ href, phase: "failed" });
-    });
+    })();
+  }
+  function restoreHome(focus: boolean) {
+    cancel(); desired.current = null; viewRef.current = null; setView(null); setProgress(null);
+    document.title = "JATA FOODS | Your Kitchen. Our Supply.";
+    if (focus) requestAnimationFrame(() => originFocus.current?.focus());
   }
   useEffect(() => {
-    const clear = () => { cancel(); setState(null); };
-    const outsideNavigation = (event: MouseEvent) => {
-      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || !(event.target instanceof Element)) return;
-      const anchor = event.target.closest("a");
-      if (!anchor || anchor.target || anchor.hasAttribute("download")) return;
-      const destination = new URL(anchor.href);
-      if (destination.origin !== location.origin || !destination.pathname.startsWith("/collections/")) clear();
-    };
-    document.addEventListener("click", outsideNavigation, true);
-    document.addEventListener("submit", clear, true);
-    window.addEventListener("popstate", clear);
-    return () => { cancel(); document.removeEventListener("click", outsideNavigation, true); document.removeEventListener("submit", clear, true); window.removeEventListener("popstate", clear); };
+    function locationChanged() {
+      if (lastLocation.current === location.href) return;
+      lastLocation.current = location.href;
+      const target = targetFromHash(location.hash);
+      if (!target) { restoreHome(true); return; }
+      const key = hashFor(target);
+      if (viewRef.current && hashFor(viewRef.current) === key) return;
+      if (current.current && desired.current === key) return;
+      // Do not leave an older collection visible while a history entry is loading.
+      viewRef.current = null; setView(null); begin(target, false);
+    }
+    lastLocation.current = null;
+    locationChanged();
+    window.addEventListener("popstate", locationChanged);
+    window.addEventListener("hashchange", locationChanged);
+    return () => { cancel(); window.removeEventListener("popstate", locationChanged); window.removeEventListener("hashchange", locationChanged); };
+  // This lifecycle is installed once; refs prevent stale request and history races.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  return <div onClickCapture={(event) => {
-    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-    const anchor = (event.target as Element).closest("a");
+
+  function onClick(event: ReactMouseEvent<HTMLDivElement>) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || !(event.target instanceof Element)) return;
+    const anchor = event.target.closest("a");
     if (!anchor || anchor.target || anchor.hasAttribute("download")) return;
     const url = new URL(anchor.href);
-    if (url.origin === location.origin && url.pathname.startsWith("/collections/")) {
+    if (url.origin !== location.origin) { cancel(); return; }
+    if (viewRef.current && url.pathname === location.pathname && url.hash === "#collection-listings") {
       event.preventDefault();
-      begin(url.href);
-    } else { cancel(); setState(null); }
-  }}>
+      const listings = document.getElementById("collection-listings");
+      listings?.scrollIntoView();
+      listings?.focus({ preventScroll: true });
+      return;
+    }
+    const match = /^\/collections\/([^/]+)$/.exec(url.pathname);
+    if (match && collections.some(item => item.slug === match[1])) {
+      event.preventDefault();
+      if (!viewRef.current) originFocus.current = anchor;
+      const raw = Number(url.searchParams.get("page") || 1);
+      begin({ slug: match[1], page: Number.isSafeInteger(raw) && raw >= 1 && raw <= 10000 ? raw : 1 }, true);
+    } else if (viewRef.current && url.pathname === "/" && (!url.search || url.search === location.search)) {
+      event.preventDefault();
+      history.pushState(null, "", `${url.pathname}${url.search}${url.hash || "#collections"}`);
+      lastLocation.current = location.href;
+      restoreHome(false);
+      requestAnimationFrame(() => { const id = url.hash.slice(1) || "collections"; document.getElementById(id)?.scrollIntoView(); originFocus.current?.focus({ preventScroll: true }); });
+    } else { cancel(); setProgress(null); }
+  }
+  return <div onClickCapture={onClick} onSubmitCapture={() => { cancel(); setProgress(null); }}>
     <div className="collection-progress" aria-live="polite" aria-atomic="true">
-      {state && (state.phase === "loading" ? <p role="status">Loading collection… You can choose another collection while you wait.</p> : <div role="alert"><strong>{state.phase === "timeout" ? "That collection is taking too long." : "We couldn't load that collection."}</strong> Please check your connection and <a href={state.href}>try again</a>. <button type="button" onClick={() => { cancel(); setState(null); }}>Dismiss</button></div>)}
+      {progress && (progress.phase === "loading" ? <div><span role="status">Loading collection… You can choose another collection while you wait.</span> <button type="button" onClick={() => { cancel(); setProgress(null); }}>Cancel loading</button></div> : <div role="alert"><strong>{progress.phase === "timeout" ? "That collection is taking too long." : progress.phase === "not-found" ? "That collection could not be found." : "We couldn't load that collection."}</strong> Please check your connection and <button type="button" onClick={() => begin(progress.target, location.hash !== hashFor(progress.target))}>Try again</button> <button type="button" onClick={() => { cancel(); setProgress(null); }}>Dismiss</button></div>)}
     </div>
-    {children}
+    <div hidden={!!view}>{children}</div>
+    {view && <CollectionView slug={view.slug} page={view.page} result={view.result} />}
   </div>;
 }

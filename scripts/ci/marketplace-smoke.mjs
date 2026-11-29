@@ -7,6 +7,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import AxeBuilder from '@axe-core/playwright';
 import { collectionNavigationSmoke } from './collection-navigation-smoke.mjs';
+import { collectionStreamSmoke } from './collection-stream-smoke.mjs';
 
 const url = 'postgresql://ci:ci@127.0.0.1:5432/jata_foods_ci?schema=public';
 if (process.env.GITHUB_ACTIONS !== 'true' || process.env.DATABASE_URL !== url) throw new Error('CI database required');
@@ -38,7 +39,7 @@ async function page(path) { const result = await fetch(`http://127.0.0.1:3190${p
 async function browserAcceptance(productId) {
   const directory = `${process.env.RUNNER_TEMP}/marketplace-screenshots`;
   await mkdir(directory, { recursive: true });
-  const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-sandbox'] });
+  const browser = await chromium.launch({ ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : { channel: 'chrome' }), headless: true, args: ['--no-sandbox'] });
   const errors = [];
   try {
     for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['tablet', { width: 768, height: 1024 }], ['mobile', { width: 390, height: 844 }], ['mobile-wide', { width: 430, height: 932 }]]) {
@@ -79,13 +80,13 @@ async function browserAcceptance(productId) {
         await p.getByText('Menu', { exact: true }).click();
       }
       await p.getByRole('link', { name: /Fresh produce/ }).click();
-      await p.waitForURL('**/collections/fresh-produce');
+      await p.waitForURL('**/#collection=fresh-produce');
       if (!(await p.getByRole('heading', { name: /Fresh produce/ }).isVisible())) errors.push(`${name}: collection heading missing`);
       await capture('collection');
       await p.goto('http://127.0.0.1:3190/?q=synthetic#catalogue', { waitUntil: 'networkidle' });
       if (!(await p.getByText('Synthetic tomato smoke test').first().isVisible())) errors.push(`${name}: synthetic product not visible`);
       await capture('search-product-card');
-      await p.getByRole('link', { name: 'View product details' }).first().click();
+      await p.locator(`a[href="/products/${productId}"]`).click();
       await p.waitForURL(`**/products/${productId}`);
       if (!(await p.getByRole('heading', { name: /Synthetic tomato smoke test/ }).isVisible())) errors.push(`${name}: product detail missing`);
       if (!(await p.getByRole('button', { name: 'Ordering not yet enabled' }).isDisabled())) errors.push(`${name}: ordering unexpectedly enabled`);
@@ -128,14 +129,26 @@ try {
   assert(noResults.includes('No listings found'), 'Search did not filter catalogue');
   assert((await fetch('http://127.0.0.1:3190/images/market-unsplash-Zaiuy5dKeCk.jpg')).ok, 'Local market image unavailable');
   assert((await page('/image-credits')).includes('Pexels License'), 'Image attribution unavailable');
+  // The document fallback must work with JavaScript disabled, not remain in a streaming skeleton.
+  const fallbackBrowser = await chromium.launch({ ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : { channel: 'chrome' }), args: ['--no-sandbox'] });
+  try {
+    const context = await fallbackBrowser.newContext({ javaScriptEnabled: false });
+    const p = await context.newPage();
+    await p.goto('http://127.0.0.1:3190/');
+    await p.locator('a[href="/collections/fresh-produce"]').click();
+    assert(new URL(p.url()).pathname === '/collections/fresh-produce', 'No-JS collection link failed');
+    assert(await p.getByRole('heading', { name: /Fresh produce/ }).isVisible(), 'No-JS collection heading missing');
+    await context.close();
+  } finally { await fallbackBrowser.close(); }
   await browserAcceptance(productId);
-  await collectionNavigationSmoke('http://127.0.0.1:3190/', `${process.env.RUNNER_TEMP}/marketplace-screenshots`);
+  await collectionNavigationSmoke('http://127.0.0.1:3190/', `${process.env.RUNNER_TEMP}/marketplace-screenshots`, process.env.CHROMIUM_PATH);
+  await collectionStreamSmoke('http://127.0.0.1:3190/', process.env.CHROMIUM_PATH);
   await stop();
   await runServer(false);
   const unavailable = await page('/');
   assert(unavailable.includes('No product, price or availability information is being invented here'), 'Unavailable state missing');
   assert((await page(`/products/${productId}`)).includes('We can'), 'Unavailable detail state missing');
-  const unavailableBrowser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-sandbox'] });
+  const unavailableBrowser = await chromium.launch({ ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : { channel: 'chrome' }), headless: true, args: ['--no-sandbox'] });
   try {
     for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['tablet', { width: 768, height: 1024 }], ['mobile', { width: 390, height: 844 }], ['mobile-wide', { width: 430, height: 932 }]]) {
       const context = await unavailableBrowser.newContext({ viewport });

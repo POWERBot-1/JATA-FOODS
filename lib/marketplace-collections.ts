@@ -9,6 +9,6 @@ export const collections = [
   { slug: "pantry-staples", name: "Pantry staples", detail: "The things you reach for most", term: "rice", image: editorialImages.rice.src, alt: editorialImages.rice.alt, focalPoint: editorialImages.rice.focalPoint, pattern: /\brice\b/i },
   { slug: "root-vegetables", name: "Root vegetables", detail: "For meals made to share", term: "potato", image: editorialImages.potatoes.src, alt: editorialImages.potatoes.alt, focalPoint: editorialImages.potatoes.focalPoint, pattern: /potato/i },
 ] as const;
-export function editorialPhoto(product: MarketplaceProductCard) {
+export function editorialPhoto(product: Pick<MarketplaceProductCard, "name">) {
   return collections.find((collection) => collection.pattern.test(product.name)) ?? null;
 }
