@@ -117,6 +117,17 @@ try {
   const unavailable = await page('/');
   assert(unavailable.includes('No product, price or availability information is being invented here'), 'Unavailable state missing');
   assert((await page(`/products/${productId}`)).includes('We can'), 'Unavailable detail state missing');
+  const unavailableBrowser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-sandbox'] });
+  try {
+    for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
+      const p = await unavailableBrowser.newPage({ viewport });
+      await p.goto('http://127.0.0.1:3190/', { waitUntil: 'networkidle' });
+      await p.screenshot({ path: `${process.env.RUNNER_TEMP}/marketplace-screenshots/${name}-unavailable.png`, fullPage: true });
+      await p.goto(`http://127.0.0.1:3190/products/${productId}`, { waitUntil: 'networkidle' });
+      await p.screenshot({ path: `${process.env.RUNNER_TEMP}/marketplace-screenshots/${name}-product-unavailable.png`, fullPage: true });
+      await p.close();
+    }
+  } finally { await unavailableBrowser.close(); }
   console.log('PASS: synthetic catalogue, search, draft exclusion, local image, credits and unavailable state');
 } finally {
   await stop();

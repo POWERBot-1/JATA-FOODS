@@ -1,4 +1,5 @@
 import { Prisma, type PrismaClient } from "@/generated/prisma/client";
+import { isTransactionConflict } from "./transaction-conflict";
 import { isRecentMfaVerification } from "./staff-sessions";
 import { isDeliveryTenantId } from "./delivery-tenant-scope";
 
@@ -26,7 +27,9 @@ export async function provisionDeliveryGrant(db: PrismaClient, input: GrantInput
       (input.action === "SET" && (!(input.expiresAt instanceof Date) || !Number.isFinite(input.expiresAt.getTime()) || input.expiresAt <= now || input.expiresAt.getTime() - now.getTime() > maxGrantMs)) ||
       (input.action === "REVOKE" && input.expiresAt !== undefined)) throw new DeliveryGrantRejectedError();
 
-  return db.$transaction(async (tx) => {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await db.$transaction(async (tx) => {
     const [session, actor, authority] = await Promise.all([
       tx.staffSession.findUnique({ where: { id: input.staffSessionId } }),
       tx.staffUser.findUnique({ where: { id: input.actorStaffUserId }, include: { mfaCredential: true } }),
@@ -97,5 +100,15 @@ export async function provisionDeliveryGrant(db: PrismaClient, input: GrantInput
       metadata: { tenantId: input.tenantId, kind: input.kind, reasonCode: input.reasonCode, oldVersion, version, oldActive,
         oldExpiresAt: oldExpiry?.toISOString() ?? null, active: input.action === "SET", expiresAt: input.expiresAt?.toISOString() ?? null }, createdAt: now } });
     return { version, active: input.action === "SET" };
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      // Retry only definitely aborted transactions; rerun authorization and version checks.
+      if (isTransactionConflict(error) && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new DeliveryGrantRejectedError();
 }
