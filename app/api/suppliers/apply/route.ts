@@ -1,4 +1,4 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import type { SupplierAcquisitionSource } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
@@ -65,11 +65,12 @@ export async function POST(request: NextRequest) {
 
   const clientIp = resolveSignedClientIp(request);
   const pepper = process.env.AUTH_RATE_LIMIT_PEPPER ?? "";
-  if (!clientIp || Buffer.byteLength(pepper, "utf8") < 32) {
+  const trustedProxySecret = process.env.TRUSTED_PROXY_IP_HMAC_SECRET ?? "";
+  if (!clientIp || Buffer.byteLength(pepper, "utf8") < 32 || Buffer.byteLength(trustedProxySecret, "utf8") < 32) {
     return json({ submitted: false }, 503);
   }
 
-  const keyHash = createHmac("sha256", pepper).update(`supplier-application:${clientIp}`, "utf8").digest("hex");
+  const keyHash = createHash("sha256").update(`${pepper}:supplier-application:${clientIp}`, "utf8").digest("hex");
   try {
     const rate = await consumeSupplierIntakeRateLimit(db, { keyHash });
     if (!rate.allowed) {
