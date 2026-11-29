@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient } from "../db";
-import { createSupplierReferralLink } from "./create-supplier-referral-link";
+import { createSupplierReferralLink, SupplierReferralLinkRejectedError } from "./create-supplier-referral-link";
 import {
   SupplierApplicationConflictError,
   submitSupplierApplication,
@@ -66,6 +66,50 @@ describe.skipIf(!enabled)("PostgreSQL supplier referral links", () => {
     if (staffSessionId) await db.staffSession.deleteMany({ where: { id: staffSessionId } });
     if (staffUserId) await db.staffUser.deleteMany({ where: { id: staffUserId } });
     await db.$disconnect();
+  });
+
+  it("rejects a PROCUREMENT role attempting supplier referral link creation", async () => {
+    const staff = await db.staffUser.create({
+      data: {
+        email: `supplier-referral-procurement-${stamp}@example.invalid`,
+        displayName: "Procurement Referral Staff",
+        role: "PROCUREMENT",
+        status: "ACTIVE",
+        mfaEnforced: true,
+        mfaCredential: {
+          create: {
+            encryptedSecret: "integration-only-encrypted-secret",
+            encryptionKeyVersion: "integration-v1",
+            verifiedAt: now,
+            enabledAt: now,
+          },
+        },
+      },
+      select: { id: true },
+    });
+    const session = await db.staffSession.create({
+      data: {
+        staffUserId: staff.id,
+        tokenHash: (stamp + 5).toString(16).padStart(64, "0"),
+        mfaVerifiedAt: now,
+        expiresAt: new Date(now.getTime() + 60 * 60 * 1000),
+        lastSeenAt: now,
+      },
+      select: { id: true },
+    });
+    try {
+      await expect(createSupplierReferralLink(db, {
+        label: "Procurement Referral",
+        maxUses: 5,
+        actorStaffUserId: staff.id,
+        staffSessionId: session.id,
+        mfaVerifiedAt: now,
+        now,
+      })).rejects.toBeInstanceOf(SupplierReferralLinkRejectedError);
+    } finally {
+      await db.staffSession.deleteMany({ where: { id: session.id } });
+      await db.staffUser.deleteMany({ where: { id: staff.id } });
+    }
   });
 
   it("creates a hashed referral link and consumes its use only once per application", async () => {
