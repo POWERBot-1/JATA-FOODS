@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getVerifiedStaffPrincipal, hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
+import { hasStaffPermission } from "@/lib/domain/authorization";
 import { createSupplierReferralCode, SupplierReferralAuthorizationError } from "@/lib/services/create-supplier-referral-code";
 
 export const runtime = "nodejs";
@@ -45,6 +46,7 @@ export async function POST(request: NextRequest) {
 
   const verified = await getVerifiedStaffPrincipal(request);
   if (!verified) return NextResponse.json({ created: false }, { status: 401 });
+  if (!hasStaffPermission(verified.principal, "supplier:review")) return NextResponse.json({ created: false }, { status: 403 });
   let body: unknown;
   try {
     const raw = await readLimited(request);
