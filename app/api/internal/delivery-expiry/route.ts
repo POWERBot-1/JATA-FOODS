@@ -9,16 +9,19 @@ function json(body: unknown, status: number) {
   return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
 }
 
-function authorized(request: NextRequest) {
-  const expected = process.env.DELIVERY_EXPIRY_WORKER_TOKEN ?? "";
+function authorized(request: NextRequest, purpose: "monitor" | "worker") {
+  const workerToken = process.env.DELIVERY_EXPIRY_WORKER_TOKEN ?? "";
+  const monitorToken = process.env.DELIVERY_EXPIRY_MONITOR_TOKEN ?? "";
+  const expected = purpose === "monitor" ? monitorToken : workerToken;
   const supplied = /^Bearer ([A-Za-z0-9_-]{32,256})$/.exec(request.headers.get("authorization") ?? "");
+  // A monitor credential must not also authorize mutations, even through misconfiguration.
   return process.env.DELIVERY_EXPIRY_WORKER_ENABLED === "true" && /^[A-Za-z0-9_-]{32,256}$/.test(expected) &&
-    !expected.startsWith("REPLACE_") && !!supplied && supplied[1].length === expected.length &&
-    timingSafeEqual(Buffer.from(supplied[1]), Buffer.from(expected));
+    !expected.startsWith("REPLACE_") && (purpose !== "monitor" || monitorToken !== workerToken) &&
+    !!supplied && supplied[1].length === expected.length && timingSafeEqual(Buffer.from(supplied[1]), Buffer.from(expected));
 }
 
 export async function GET(request: NextRequest) {
-  if (!authorized(request)) return json({ error: "Not found" }, 404);
+  if (!authorized(request, "monitor")) return json({ error: "Not found" }, 404);
   const now = new Date();
   const countThreshold = Number(process.env.DELIVERY_EXPIRY_ALERT_COUNT ?? "50");
   const ageThreshold = Number(process.env.DELIVERY_EXPIRY_ALERT_AGE_SECONDS ?? "300");
@@ -43,7 +46,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!authorized(request)) return json({ error: "Not found" }, 404);
+  if (!authorized(request, "worker")) return json({ error: "Not found" }, 404);
   const limit = Number(request.nextUrl.searchParams.get("limit") ?? "20");
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) return json({ error: "Invalid batch limit" }, 400);
   try {
