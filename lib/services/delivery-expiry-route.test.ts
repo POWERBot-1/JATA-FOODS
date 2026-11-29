@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-const mocks = vi.hoisted(() => ({ sweep: vi.fn() }));
-vi.mock("@/lib/db", () => ({ db: {} }));
+const mocks = vi.hoisted(() => ({ sweep: vi.fn(), count: vi.fn() }));
+vi.mock("@/lib/db", () => ({ db: { deliveryAssignment: { count: mocks.count } } }));
 vi.mock("@/lib/services/expire-delivery-assignments", () => ({ sweepExpiredDeliveryAssignments: mocks.sweep }));
-import { POST } from "../../app/api/internal/delivery-expiry/route";
+import { GET, POST } from "../../app/api/internal/delivery-expiry/route";
 const token = "synthetic_token_12345678901234567890";
 const request = (authorization = `Bearer ${token}`, limit = "20") => new NextRequest(`https://example.invalid/api/internal/delivery-expiry?limit=${limit}`, { method: "POST", headers: { authorization } });
 
@@ -13,6 +13,7 @@ describe("delivery expiry worker boundary", () => {
     process.env.DELIVERY_EXPIRY_WORKER_ENABLED = "false";
     process.env.DELIVERY_EXPIRY_WORKER_TOKEN = token;
     mocks.sweep.mockResolvedValue({ scanned: 0, expired: 0, pruned: 0 });
+    mocks.count.mockResolvedValue(0);
   });
   afterEach(() => { delete process.env.DELIVERY_EXPIRY_WORKER_ENABLED; delete process.env.DELIVERY_EXPIRY_WORKER_TOKEN; });
   it("fails closed while disabled or with an invalid token", async () => {
@@ -20,6 +21,23 @@ describe("delivery expiry worker boundary", () => {
     process.env.DELIVERY_EXPIRY_WORKER_ENABLED = "true";
     expect((await POST(request(`Bearer ${"x".repeat(token.length)}`))).status).toBe(404);
     expect(mocks.sweep).not.toHaveBeenCalled();
+  });
+  it("rejects the example placeholder even if enabled", async () => {
+    process.env.DELIVERY_EXPIRY_WORKER_ENABLED = "true";
+    process.env.DELIVERY_EXPIRY_WORKER_TOKEN = "REPLACE_WITH_DIFFERENT_RANDOM_SECRET_MIN_32_BYTES";
+    expect((await POST(request(`Bearer ${process.env.DELIVERY_EXPIRY_WORKER_TOKEN}`))).status).toBe(404);
+  });
+  it("exposes aggregate backlog only to an authorized worker, and fails safely on database errors", async () => {
+    expect((await GET(request())).status).toBe(404);
+    process.env.DELIVERY_EXPIRY_WORKER_ENABLED = "true";
+    mocks.count.mockResolvedValueOnce(2).mockResolvedValueOnce(3);
+    const result = await GET(request());
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({ expiredOffers: 2, expiredProofs: 3 });
+    mocks.count.mockRejectedValueOnce(new Error("private details"));
+    const failed = await GET(request());
+    expect(failed.status).toBe(503);
+    expect(await failed.text()).not.toContain("private details");
   });
   it("enforces a bounded batch and invokes the sweep when authorized", async () => {
     process.env.DELIVERY_EXPIRY_WORKER_ENABLED = "true";

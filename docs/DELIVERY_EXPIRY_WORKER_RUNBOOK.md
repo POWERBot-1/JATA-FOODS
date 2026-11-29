@@ -1,0 +1,22 @@
+# Delivery expiry worker — non-production runbook
+
+**BLOCKED for production.** No scheduler, monitoring system or alert destination has been configured or tested. This document is not approval to activate a worker or change infrastructure.
+
+## Scope and controls
+
+- `DELIVERY_EXPIRY_WORKER_ENABLED=false` by default. Supply a unique cryptographically random server-only `DELIVERY_EXPIRY_WORKER_TOKEN`; never reuse another worker token or the checked-in example. The endpoint rejects the example placeholder. Rotate and revoke secrets through an approved secrets manager; never include bearer tokens in logs, URLs, tickets or chat.
+- `POST /api/internal/delivery-expiry?limit=20` requires the bearer secret, accepts only 1–50, and expires/prunes bounded batches. It does not send messages or dispatch couriers. Repeated or overlapping execution must be safe; the PostgreSQL suite exercises selected overlap and rollback cases.
+- `GET /api/internal/delivery-expiry` uses the same credential and returns only aggregate `expiredOffers`, `expiredProofs` and `checkedAt`. It is a backlog snapshot, **not a heartbeat**, proof that a scheduled invocation ran, or proof of successful alert delivery. Restrict access to trusted internal automation; a compromised monitoring secret also permits POST.
+- The service currently relies on external infrastructure for scheduler authentication, network controls, deadlines, alerting, monitoring and a durable heartbeat. None has been deployed or validated here.
+
+## Required non-production rehearsal before activation
+
+1. Owner approves a staging-only environment, scheduler, alert destination, operator and independent security review. Confirm target identity and non-production database. Do not run production schema-push.
+2. Configure a distinct secret, short request timeouts and a recurring POST whose interval and backlog thresholds are approved against expected throughput. Prevent overlapping schedules where feasible, but retain idempotent behavior under duplicate invocations.
+3. Record each invocation's timestamp, HTTP status, aggregate counts and duration without logging the Authorization header. Alert on failed/late or absent heartbeat, consecutive 503 responses, increasing expired backlog and unexpectedly long runtimes. Treat GET failure as a monitoring failure, not a healthy empty queue.
+4. In disposable/staging data simulate expired offers, already-processed duplicates, failed database/audit writes and a subsequent successful retry. Confirm exactly-once transition/audit behavior and recovery without affecting newer assignments. Verify alerts actually reach the on-call operator.
+5. Document observed schedule, failure-injection evidence, heartbeat, alert test, secret rotation and stop procedure with commit and timestamps. Complete independent review before requesting any production authorization.
+
+## Failure recovery
+
+Disable the worker flag or pause the scheduler if unexpected state, elevated errors or unauthorized calls are detected. Preserve request IDs and aggregate metrics, not tokens. Investigate database health and audit/assignment consistency using authorized read-only access. A batch may have committed earlier rows before a later failure; never assume an entire batch rolled back. After fixing the fault and verifying the target environment, retry bounded batches; already-expired rows should not emit another transition. Escalate inconsistent assignments or stale active deliveries to an authorized operator rather than manually rewriting state. Production recovery actions require separate owner approval.

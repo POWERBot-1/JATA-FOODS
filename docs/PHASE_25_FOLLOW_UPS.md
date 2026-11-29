@@ -6,7 +6,7 @@ These are engineering work items, not completed features or GitHub issues. Statu
 
 - Reproduce and explain the two historic failing CI test runs using the original logs; failing tests must be corrected and rerun. GitHub log access is currently blocked.
 - Exercise service, route and PostgreSQL concurrency for acceptance versus expiry/cancellation, competing offers, partner changes, stale leases and injected audit/tracking failures. Verify all terminal/reassignment cases and transactional rollback.
-- Implement secure, rate-limited, authorized offer/response route integration without leaking bearer tokens or contacting real drivers. Add verified driver-availability reconfirmation, post-pickup incident recovery, failure/return and proof verification. Define retention and access rules for proof references.
+- Implement secure, rate-limited, authorized offer/response route integration without leaking bearer tokens or contacting real drivers. Staff-attested availability and failure/return transitions are not direct driver verification, verified proof, inventory receipt or customer-service resolution. Complete those workflows and define retention and access rules for proof references.
 - Design and test scheduler, monitoring, alerts, retries and safe operational controls for the disabled expiry worker. Review database constraints for active assignments and every write path; reconcile inconsistent legacy rows before enforcing constraints.
 - Obtain independent security review and resolve findings; demonstrate exact-head CI and update Issue #31 only when permissions allow. Do not close it prematurely.
 
