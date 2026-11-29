@@ -173,6 +173,9 @@ describe.skipIf(!enabled)("disposable buyer identity authorization lab", () => {
       await locker.query("UPDATE buyer_identity_lab.membership SET status='REVOKED',revoked_at=now(),version=version+1 WHERE tenant_id=$1",[f.tenant]);
       const pid=(await c.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
       const pending=c.query("SELECT buyer_identity_lab.record_probe($1,0)",[hex()]);
+      // Attach immediately: the denied query can reject before COMMIT resolves on a busy runner.
+      // The original promise is still asserted below; this only prevents an unhandled rejection.
+      void pending.catch(() => {});
       await blocked(pid); await locker.query("COMMIT");
       await expect(pending).rejects.toMatchObject({code:"P4031"});
       expect(await count("operation",f.tenant)).toBe(0); expect(await count("audit",f.tenant)).toBe(0);
