@@ -4,6 +4,8 @@ import { createDbClient } from "../db";
 import { createDeliveryJob } from "./create-delivery-job";
 import { offerDeliveryAssignment } from "./offer-delivery-assignment";
 import { DeliveryAssignmentResponseRejectedError, respondToDeliveryAssignment } from "./respond-to-delivery-assignment";
+import { DeliveryTransitionRejectedError, transitionDelivery } from "./transition-delivery";
+import { sweepExpiredDeliveryAssignments } from "./expire-delivery-assignments";
 
 const db = createDbClient();
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
@@ -12,6 +14,7 @@ const now = new Date("2026-11-28T12:00:00.000Z");
 const later = (ms: number) => new Date(now.getTime() + ms);
 const orders: string[] = [];
 const drivers: string[] = [];
+const partners: string[] = [];
 let buyerId = "", siteId = "", productId = "", categoryId = "", staffId = "", sessionId = "";
 
 // These tests require a disposable PostgreSQL database. They create only namespaced synthetic records.
@@ -114,6 +117,30 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe("PENDING");
     expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_ASSIGNMENT_EXPIRED" } })).toBe(1);
     await offer(deliveryId, await driver(), issued.expiresAt);
+  });
+
+  it("sweeps expired offers once under concurrent workers and prunes terminal retry proofs", async () => {
+    const deliveryId = await job(), issued = await offer(deliveryId, await driver());
+    const otherDelivery = await job(), other = await offer(otherDelivery, await driver());
+    await respond(other.assignmentId, other.responseToken, "DECLINE");
+    await Promise.all([
+      sweepExpiredDeliveryAssignments(db, { limit: 50, now: issued.expiresAt }),
+      sweepExpiredDeliveryAssignments(db, { limit: 50, now: issued.expiresAt }),
+    ]);
+    expect((await db.deliveryAssignment.findUniqueOrThrow({ where: { id: issued.assignmentId } })).status).toBe("EXPIRED");
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_ASSIGNMENT_EXPIRED" } })).toBe(1);
+    expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe("PENDING");
+    expect((await db.deliveryAssignment.findUniqueOrThrow({ where: { id: other.assignmentId } })).responseTokenHash).toBeNull();
+    await expect(respond(other.assignmentId, other.responseToken, "DECLINE", issued.expiresAt)).rejects.toBeInstanceOf(DeliveryAssignmentResponseRejectedError);
+    expect((await sweepExpiredDeliveryAssignments(db, { limit: 50, now: issued.expiresAt })).expired).toBe(0);
+  });
+
+  it("sweeping a stale offer does not reset a newer assignment", async () => {
+    const deliveryId = await job(), old = await offer(deliveryId, await driver());
+    const replacementDriver = await driver(), replacement = await offer(deliveryId, replacementDriver, old.expiresAt);
+    await sweepExpiredDeliveryAssignments(db, { limit: 50, now: old.expiresAt });
+    expect(await db.delivery.findUniqueOrThrow({ where: { id: deliveryId }, select: { status: true, driverReference: true } })).toEqual({ status: "ASSIGNED", driverReference: replacementDriver });
+    expect((await respond(replacement.assignmentId, replacement.responseToken, "ACCEPT", old.expiresAt)).status).toBe("ACCEPTED");
   });
 
   it("does not let an expired old offer reset a newer assignment", async () => {

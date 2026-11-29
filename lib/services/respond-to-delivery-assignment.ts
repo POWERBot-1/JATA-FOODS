@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { expireDeliveryAssignment } from "./expire-delivery-assignments";
 
 export class DeliveryAssignmentResponseRejectedError extends Error {
   constructor(message = "Delivery assignment response is invalid or no longer available") {
@@ -92,47 +93,7 @@ export async function respondToDeliveryAssignment(
         }
 
         if (assignment.expiresAt <= now || assignment.responseTokenExpiresAt <= now) {
-          await tx.deliveryAssignment.update({
-            where: { id: assignment.id },
-            data: { status: "EXPIRED", respondedAt: now, responseTokenHash: null, responseTokenExpiresAt: null },
-          });
-          // A newer offer may already exist. An old token must never reset its delivery.
-          const replacement = await tx.deliveryAssignment.findFirst({
-            where: {
-              deliveryId: assignment.deliveryId,
-              id: { not: assignment.id },
-              OR: [{ status: "ACCEPTED" }, { status: "OFFERED", expiresAt: { gt: now } }],
-            },
-            select: { id: true },
-          });
-          const releaseDelivery = !replacement && assignment.delivery.status === "ASSIGNED" &&
-            assignment.delivery.driverReference === assignment.driverId;
-          if (releaseDelivery) {
-            await tx.delivery.update({
-              where: { id: assignment.deliveryId },
-              data: { status: "PENDING", driverReference: null },
-            });
-          }
-          await tx.deliveryTrackingEvent.create({
-            data: {
-              deliveryId: assignment.deliveryId,
-              assignmentId: assignment.id,
-              driverId: assignment.driverId,
-              status: releaseDelivery ? "PENDING" : assignment.delivery.status,
-              noteCode: "DRIVER_OFFER_EXPIRED",
-              occurredAt: now,
-              recordedAt: now,
-            },
-          });
-          await tx.auditEvent.create({
-            data: {
-              action: "DELIVERY_ASSIGNMENT_EXPIRED",
-              entityType: "DeliveryAssignment",
-              entityId: assignment.id,
-              metadata: { deliveryId: assignment.deliveryId, driverId: assignment.driverId },
-              createdAt: now,
-            },
-          });
+          await expireDeliveryAssignment(tx, assignment.id, now);
           return { assignmentId: assignment.id, deliveryId: assignment.deliveryId, status: "EXPIRED" as const };
         }
 
