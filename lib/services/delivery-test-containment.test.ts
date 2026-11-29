@@ -27,7 +27,7 @@ describe("delivery test containment", () => {
     }
   });
   it("rejects each direct mutation, match audit and expiry helper before any database access", async () => {
-    enableDeliveryTestEnvironment({ mocked: true }); process.env.NODE_ENV = "production";
+    enableDeliveryTestEnvironment({ mocked: true }); Object.assign(process.env, { NODE_ENV: "production" });
     const transaction = vi.fn(), findMany = vi.fn(), findUnique = vi.fn();
     const db = { $transaction: transaction, deliveryAssignment: { findMany, findUnique } } as unknown as PrismaClient;
     const tx = { deliveryAssignment: { findUnique } } as unknown as Prisma.TransactionClient;

@@ -132,14 +132,14 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     const audits = await db.auditEvent.count({ where: { entityId: issued.assignmentId } });
     const orderId = before.orderId, old = process.env.NODE_ENV;
     try {
-      process.env.NODE_ENV = "production";
+      Object.assign(process.env, { NODE_ENV: "production" });
       await expect(createDeliveryJob(db, { ...actor(), orderId })).rejects.toBeInstanceOf(DeliveryJobRejectedError);
       await expect(transitionDelivery(db, { ...actor(), deliveryId, assignmentId: issued.assignmentId, action: "PICK_UP" })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
       await expect(sweepExpiredDeliveryAssignments(db, { limit: 50, now: later(600000) })).rejects.toThrow("unavailable");
       expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe(before.status);
       expect((await db.customerOrder.findUniqueOrThrow({ where: { id: orderId } })).status).toBe("READY_FOR_DISPATCH");
       expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId } })).toBe(audits);
-    } finally { process.env.NODE_ENV = old; }
+    } finally { Object.assign(process.env, { NODE_ENV: old }); }
   });
 
   it("scopes job, driver matching, offers, availability and review to membership, buyer, driver and partner", async () => {

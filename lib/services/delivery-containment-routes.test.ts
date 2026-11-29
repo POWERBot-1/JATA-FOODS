@@ -12,7 +12,7 @@ import { POST as availability } from "../../app/api/staff/delivery-drivers/[driv
 import { POST as grants } from "../../app/api/staff/delivery-grants/route";
 import { POST as respond } from "../../app/api/delivery-sandbox/assignments/[assignmentId]/respond/route";
 it("blocks every delivery route in production before auth, body, or database work", async () => {
-  enableDeliveryTestEnvironment({ mocked: true }); process.env.NODE_ENV = "production";
+  enableDeliveryTestEnvironment({ mocked: true }); Object.assign(process.env, { NODE_ENV: "production" });
   const request = new NextRequest("https://example.invalid/", { method: "POST", body: "{}" });
   const d = { params: Promise.resolve({ deliveryId: "delivery" }) };
   const result = await Promise.all([job(request), drivers(request, d), offer(request, d), transition(request, d),
