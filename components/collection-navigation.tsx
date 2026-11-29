@@ -4,7 +4,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 type State = { href: string; phase: "loading" | "timeout" | "failed" };
 
-/** Probe a collection before a native document navigation: final HTTP status is never rewritten. */
+/** Bound the complete probe stream, then use a native document navigation to preserve HTTP status.
+ * The separate document request is controlled by the browser and is not bounded here. */
 export function CollectionNavigation({ children }: { children: ReactNode }) {
   const [state, setState] = useState<State | null>(null);
   const current = useRef<{ controller: AbortController; timer: ReturnType<typeof setTimeout> } | null>(null);
@@ -24,10 +25,17 @@ export function CollectionNavigation({ children }: { children: ReactNode }) {
     }, 12000);
     current.current = { controller, timer };
     setState({ href, phase: "loading" });
-    void fetch(href, { signal: controller.signal, cache: "no-store" }).then((response) => {
+    void fetch(href, { signal: controller.signal, cache: "no-store" }).then(async (response) => {
       if (current.current?.controller !== controller) return;
-      if (response.body) void response.body.cancel().catch(() => {});
       if (!response.ok) { cancel(); setState({ href, phase: "failed" }); return; }
+      // Headers do not mean that the body completed. Discard incrementally while the
+      // timeout remains armed; do not buffer a potentially large response in memory.
+      const reader = response.body?.getReader();
+      if (reader) {
+        try { while (!(await reader.read()).done) { /* drain */ } }
+        finally { reader.releaseLock(); }
+      }
+      if (current.current?.controller !== controller) return;
       cancel();
       // Re-request as a real document so a changed response can still be a real 404 or 500.
       window.location.assign(href);
