@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getVerifiedStaffPrincipal, hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
 import { hasStaffPermission } from "@/lib/domain/authorization";
-import { hasStaffPermission } from "@/lib/domain/authorization";
 import { createSupplierReferralLink, SupplierReferralLinkRejectedError } from "@/lib/services/create-supplier-referral-link";
 
 
