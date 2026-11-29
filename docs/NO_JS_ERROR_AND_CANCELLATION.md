@@ -1,5 +1,7 @@
 # Collection no-JavaScript error and cancellation safety
 
+**Capacity accounting update:** The later [hosting/pooler acceptance document](HOSTING_POOLER_AND_AT_ACCEPTANCE.md) supersedes this report's descriptions of releasing slots on any promise settlement. Database-started failures are now quarantined; local recovery following those failures requires independently checking termination and restarting the isolated test process. Historical observations below describe the earlier implementation.
+
 This increment supersedes the blank direct-collection 500 finding in [the previous resilience report](DOCUMENT_NAVIGATION_RESILIENCE.md), but does **not** close the end-to-end navigation or accessibility gates. Tests use synthetic fixtures and disposable local services; no production operation was performed.
 
 ## Error document

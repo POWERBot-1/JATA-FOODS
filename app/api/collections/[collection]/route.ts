@@ -10,7 +10,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ coll
   if (!collections.some(item => item.slug === slug)) return Response.json({ error: "not_found" }, { status: 404, headers });
   const page = parseCollectionPage(new URL(request.url).searchParams.get("page"));
   try {
-    const result = await boundedCollectionRead(() => loadCollection(slug, page));
+    const result = await boundedCollectionRead(databaseStarted => loadCollection(slug, page, databaseStarted));
     const payload: CollectionPayload = { version: 1, slug, page, result };
     return Response.json(payload, { headers });
   } catch (error) {

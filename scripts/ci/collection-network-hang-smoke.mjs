@@ -28,20 +28,39 @@ export async function collectionNetworkHangSmoke() {
   await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
   const temp = net.createServer(); await new Promise(resolve => temp.listen(0, '127.0.0.1', resolve));
   const port = temp.address().port; await new Promise(resolve => temp.close(resolve));
-  const proc = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-H', '127.0.0.1', '-p', String(port)], {
-    env: { ...process.env, NODE_ENV: 'production', DATABASE_URL: `postgresql://ci:ci@127.0.0.1:${proxy.address().port}/jata_foods_ci?schema=public` }, stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let log = ''; proc.stdout.on('data', data => { log += data; }); proc.stderr.on('data', data => { log += data; });
-  const exited = once(proc, 'exit');
-  try {
+  let proc, exited;
+  async function start() {
+    proc = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-H', '127.0.0.1', '-p', String(port)], {
+      env: { ...process.env, NODE_ENV: 'production', DATABASE_URL: `postgresql://ci:ci@127.0.0.1:${proxy.address().port}/jata_foods_ci?schema=public` }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let log = ''; proc.stdout.on('data', data => { log += data; }); proc.stderr.on('data', data => { log += data; });
+    exited = once(proc, 'exit');
     const readyBy = Date.now() + 30000;
     while (!log.includes('Ready in') && proc.exitCode === null && Date.now() < readyBy) await delay(100);
     assert(log.includes('Ready in'), `test server failed to start: ${log.slice(-1000)}`);
+  }
+  async function stop() {
+    if (proc && proc.exitCode === null && proc.signalCode === null) { proc.kill('SIGTERM'); await exited; }
+  }
+  try {
+    await start();
     const base = `http://127.0.0.1:${port}`;
-    const start = Date.now();
-    const results = await Promise.all(Array.from({ length: 8 }, () => fetch(`${base}/api/collections/eggs?page=1`, { signal: AbortSignal.timeout(12000) })));
+    const startTime = Date.now();
+    const startupControllers = Array.from({ length: 8 }, () => new AbortController());
+    const startup = startupControllers.map(controller => fetch(`${base}/api/collections/eggs?page=1`, {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
+    }).catch(error => error));
+    // Wait for actual connection attempts before disconnecting HTTP clients.
+    const handshakeBy = Date.now() + 1200;
+    while (sockets.size < 8 && Date.now() < handshakeBy) await delay(10);
+    assert.equal(sockets.size, 8, 'expected eight in-flight connection handshakes');
+    startupControllers.slice(0, 4).forEach(controller => { controller.abort(); controller.abort(); });
+    assert((await Promise.all(startup.slice(0, 4))).every(error => error.name === 'AbortError'));
+    const duringAcquire = await fetch(`${base}/api/collections/eggs?page=1`, { signal: AbortSignal.timeout(5000) });
+    assert.equal(duringAcquire.status, 503); assert.equal((await duringAcquire.json()).error, 'busy');
+    const results = await Promise.all(startup.slice(4));
     assert(results.every(r => r.status === 500 || r.status === 503));
-    assert(Date.now() - start < 10000, 'driver connect timeout did not bound the blackholed handshake in this test');
+    assert(Date.now() - startTime < 10000, 'driver connect timeout did not bound the blackholed handshake in this test');
     const until = Date.now() + 5000;
     while (sockets.size && Date.now() < until) await delay(100);
     assert.equal(sockets.size, 0, 'blackholed connection attempts remained open');
@@ -50,7 +69,13 @@ export async function collectionNetworkHangSmoke() {
     assert.equal(repeated.status, 500); assert.match(await repeated.text(), /We couldn(?:&#x27;|&#39;|')t load this collection/i);
     const untilAgain = Date.now() + 5000; while (sockets.size && Date.now() < untilAgain) await delay(100);
     assert.equal(sockets.size, 0);
+    const quarantined = await fetch(`${base}/api/collections/eggs?page=1`);
+    assert.equal(quarantined.status, 503); assert.equal((await quarantined.json()).error, 'busy');
+    // This local proxy confirmed there were no live upstream sockets. Only then
+    // recycle the isolated test process; a process restart is not universal proof.
+    await stop();
     mode = 'forward';
+    await start();
     const recovered = await fetch(`${base}/collections/fresh-produce`, { signal: AbortSignal.timeout(12000) });
     assert.equal(recovered.status, 200); assert.match(await recovered.text(), /Fresh produce/);
     // Allow the query through, but withhold its database response. The 9-second
@@ -85,9 +110,9 @@ export async function collectionNetworkHangSmoke() {
     const concurrent = await Promise.all(Array.from({ length: 8 }, () => fetch(`${base}/api/collections/eggs?page=1`, { signal: AbortSignal.timeout(10000) })));
     assert(concurrent.every(response => response.status === 200), `concurrent recovery statuses: ${concurrent.map(response => response.status)}`);
     assert(maximum <= 8, `pool exceeded 8 concurrent sockets: ${maximum}`);
-    console.log(`PASS: local DB proxy handshake cleanup; eight withheld responses survive four client disconnects and 15s stall; capacity and eight concurrent reads recover (max ${maximum} sockets)`);
+    console.log(`PASS: local DB proxy handshake failures quarantined until isolated restart; eight withheld responses survive four client disconnects and 15s stall; successful completion recovers capacity (max ${maximum} sockets)`);
   } finally {
-    if (proc.exitCode === null && proc.signalCode === null) { proc.kill('SIGTERM'); await exited; }
+    await stop();
     for (const socket of sockets) socket.destroy();
     await new Promise(resolve => proxy.close(resolve));
   }

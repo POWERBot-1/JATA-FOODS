@@ -175,7 +175,7 @@ try {
   await marketplaceKeyboardSmoke('http://127.0.0.1:3190/', process.env.CHROMIUM_PATH);
   await collectionNavigationSmoke('http://127.0.0.1:3190/', `${process.env.RUNNER_TEMP}/marketplace-screenshots`, process.env.CHROMIUM_PATH);
   await collectionStreamSmoke('http://127.0.0.1:3190/', process.env.CHROMIUM_PATH);
-  await collectionServerBoundarySmoke('http://127.0.0.1:3190', process.env.CHROMIUM_PATH);
+  await collectionServerBoundarySmoke('http://127.0.0.1:3190', process.env.CHROMIUM_PATH, async () => { await stop(); await runServer(true); });
   await collectionProcessCleanupSmoke();
   await collectionNetworkHangSmoke();
   await stop();

@@ -16,7 +16,7 @@ function assertSafeError(html) {
   assert.match(html, /Try this collection again/i);
   assert.doesNotMatch(html, /PrismaClient|P1001|P2028|postgres(?:ql)?:\/\/|node_modules|stack trace|statement_timeout|127\.0\.0\.1:5432/i);
 }
-export async function collectionServerBoundarySmoke(base, executablePath) {
+export async function collectionServerBoundarySmoke(base, executablePath, restart) {
   if (process.env.GITHUB_ACTIONS !== 'true' || process.env.DATABASE_URL !== url || new URL(base).hostname !== '127.0.0.1') throw new Error('Disposable CI database and loopback server required');
   const lock = new Client({ connectionString: url });
   const browser = await chromium.launch({ ...(executablePath ? { executablePath } : { channel: 'chrome' }), args: ['--no-sandbox'] });
@@ -36,6 +36,26 @@ export async function collectionServerBoundarySmoke(base, executablePath) {
     await lock.query('ROLLBACK');
     assert.equal((await slow).status(), 200, 'a slow but successful read should render normally');
     await page.getByRole('heading', { name: 'Fresh produce.', level: 1 }).waitFor();
+    // An HTTP disconnect is not cancellation: release the lock and observe a
+    // successful underlying query followed by restored admission capacity.
+    await lock.query('BEGIN');
+    await lock.query('LOCK TABLE "Product" IN ACCESS EXCLUSIVE MODE');
+    const disconnect = new AbortController();
+    const abandoned = fetch(`${base}/api/collections/eggs?page=1`, { signal: disconnect.signal }).catch(error => error);
+    const waitBy = Date.now() + 5000; let disconnectedPids = [];
+    while (Date.now() < waitBy && !(disconnectedPids = await blocked()).length) await delay(50);
+    assert.equal(disconnectedPids.length, 1, 'disconnected request did not enter PostgreSQL');
+    disconnect.abort(); disconnect.abort(); assert.equal((await abandoned).name, 'AbortError');
+    assert.equal((await blocked()).length, 1, 'disconnect must not cancel the SQL');
+    await lock.query('ROLLBACK');
+    const stillActive = async () => {
+      await lock.query('SELECT pg_stat_clear_snapshot()');
+      return (await lock.query("SELECT pid FROM pg_stat_activity WHERE pid=ANY($1::int[]) AND state='active'", [disconnectedPids])).rows.length;
+    };
+    const completedBy = Date.now() + 5000;
+    while (await stillActive() && Date.now() < completedBy) await delay(50);
+    assert.equal(await stillActive(), 0, 'disconnected query remained active');
+    assert.equal((await fetch(`${base}/api/collections/eggs?page=1`)).status, 200);
     await lock.query('BEGIN');
     await lock.query('LOCK TABLE "Product" IN ACCESS EXCLUSIVE MODE');
     const start = Date.now();
@@ -97,6 +117,7 @@ export async function collectionServerBoundarySmoke(base, executablePath) {
     await lock.query('SELECT pg_stat_clear_snapshot()');
     const after = await lock.query("SELECT pid, state, wait_event_type FROM pg_stat_activity WHERE pid=ANY($1::int[])", [pids]);
     console.log('Post-timeout database sessions:', JSON.stringify(after.rows));
+    assert(after.rows.every(row => row.state !== 'active'), 'a previously blocked backend is still active');
     assert.equal(await page.locator('main').count(), 1);
     assert.equal(await page.getByRole('heading', { level: 1, name: /couldn't load this collection/i }).count(), 1);
     assert.equal(await page.getByRole('link', { name: 'Try this collection again' }).getAttribute('href'), '/collections/fresh-produce?page=2');
@@ -106,13 +127,18 @@ export async function collectionServerBoundarySmoke(base, executablePath) {
     assert(await page.locator(':focus').evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'));
     if (process.env.RUNNER_TEMP) await page.screenshot({ path: `${process.env.RUNNER_TEMP}/marketplace-screenshots/no-js-collection-error.png` });
     await lock.query('ROLLBACK');
+    const held = await fetch(`${base}/api/collections/eggs?page=1`);
+    assert.equal(held.status, 503); assert.equal((await held.json()).error, 'busy', 'rejected database operations must remain quarantined');
+    // Only this local test has independently observed the original lock waiters
+    // terminate. Recycling the process elsewhere is not proof of DB termination.
+    await restart();
     const next = page.waitForNavigation({ timeout: 20000 });
     await page.keyboard.press('Enter');
-    assert.equal((await next).status(), 200, 'retry must request a fresh document after recovery');
+    assert.equal((await next).status(), 200, 'retry must request a fresh document after local restart');
     await page.getByRole('heading', { name: 'Fresh produce.', level: 1 }).waitFor();
     assert.equal(new URL(page.url()).search, '?page=2');
     const api = await fetch(`${base}/api/collections/eggs?page=1`); assert.equal(api.status, 200);
-    console.log(`PASS: PostgreSQL canceled 8 lock-waiting statements; browser abort alone retained work; capacity, no-JS HTTP 500, axe, keyboard retry and recovery verified (${elapsed}ms)`);
+    console.log(`PASS: PostgreSQL canceled 8 lock-waiting statements; disconnect did not cancel SQL; ambiguous failures retained capacity; no-JS HTTP 500, axe, keyboard retry after local restart verified (${elapsed}ms)`);
   } finally {
     await lock.query('ROLLBACK').catch(() => {});
     await lock.end(); await context.close(); await browser.close();

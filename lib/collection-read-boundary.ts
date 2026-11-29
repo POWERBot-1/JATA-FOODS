@@ -1,21 +1,26 @@
 import { acquireCollectionRead } from "@/lib/collection-read-limit";
 
-// This bounds how long this process waits for a collection read, not delivery of
-// the document or the underlying query. A timed-out query retains its slot.
+// This bounds how long this process waits, not the underlying database work.
 export const COLLECTION_READ_WAIT_MS = 9_000;
 export class CollectionReadBusy extends Error {}
 export class CollectionReadTimeout extends Error {}
 
-export async function boundedCollectionRead<T>(read: () => Promise<T>): Promise<T> {
-  const release = acquireCollectionRead();
-  if (!release) throw new CollectionReadBusy("Collection read capacity exhausted");
+export async function boundedCollectionRead<T>(read: (databaseStarted: () => void) => Promise<T>): Promise<T> {
+  const lease = acquireCollectionRead();
+  if (!lease) throw new CollectionReadBusy("Collection read capacity exhausted");
 
-  // Keep the slot until the actual work settles, even if the caller timed out.
-  // Promise.resolve also ensures a synchronous throw releases the slot.
-  const work = Promise.resolve().then(read).finally(release);
+  // A database-started rejection is ambiguous: quarantine rather than reuse.
+  // A successful read or an error before database work started can release.
+  const work = Promise.resolve().then(() => read(lease.databaseStarted)).then(
+    result => { lease.finish(true); return result; },
+    error => { lease.finish(false); throw error; },
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new CollectionReadTimeout("Collection read timed out")), COLLECTION_READ_WAIT_MS);
+    timer = setTimeout(() => {
+      lease.timedOut();
+      reject(new CollectionReadTimeout("Collection read timed out"));
+    }, COLLECTION_READ_WAIT_MS);
   });
   try {
     return await Promise.race([work, deadline]);

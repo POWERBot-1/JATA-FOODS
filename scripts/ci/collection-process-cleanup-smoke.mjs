@@ -44,7 +44,23 @@ export async function collectionProcessCleanupSmoke() {
     const until = Date.now() + 5000;
     while ((active = await sessions()).length && Date.now() < until) await delay(100);
     assert.equal(active.length, 0, 'child PostgreSQL sessions survived process exit');
-    console.log('PASS: terminating isolated application process closed its PostgreSQL sessions during a real lock wait');
+    await db.query('ROLLBACK');
+    const replacement = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-H', '127.0.0.1', '-p', String(port)], {
+      env: { ...process.env, NODE_ENV: 'production', DATABASE_URL: `${url}&application_name=${app}_replacement` }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const replacementExited = once(replacement, 'exit');
+    let replacementLog = '';
+    replacement.stdout.on('data', data => { replacementLog += data; });
+    replacement.stderr.on('data', data => { replacementLog += data; });
+    try {
+      const readyBy = Date.now() + 30000;
+      while (!replacementLog.includes('Ready in') && replacement.exitCode === null && Date.now() < readyBy) await delay(100);
+      assert(replacementLog.includes('Ready in'), 'replacement server failed to start');
+      assert.equal((await fetch(`http://127.0.0.1:${port}/collections/fresh-produce`, { signal: AbortSignal.timeout(10000) })).status, 200);
+    } finally {
+      if (replacement.exitCode === null && replacement.signalCode === null) { replacement.kill('SIGTERM'); await replacementExited; }
+    }
+    console.log('PASS: terminated local application process closed its PostgreSQL sessions during a lock wait; replacement recovered after independent session check');
   } finally {
     if (proc.exitCode === null && proc.signalCode === null) { proc.kill('SIGKILL'); await exited.catch(() => {}); }
     await db.query('ROLLBACK').catch(() => {}); await db.end();

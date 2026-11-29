@@ -1,4 +1,6 @@
-# Document navigation resilience and accessibility increment
+# Document navigation resilience
+
+**Capacity accounting update:** [The later acceptance document](HOSTING_POOLER_AND_AT_ACCEPTANCE.md) supersedes historical descriptions below: database-started failures are quarantined rather than released merely on promise rejection. and accessibility increment
 
 Synthetic fixtures and disposable PostgreSQL only. This supersedes the collection-read boundary description in [the previous marketplace record](MARKETPLACE_FINAL_ACCEPTANCE.md), not its security restrictions or its unresolved acceptance gates. No production operation was performed.
 

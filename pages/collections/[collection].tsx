@@ -19,7 +19,7 @@ export const getServerSideProps: GetServerSideProps<Props> = async ({ params, qu
   const page = parseCollectionPage(query.page);
   res.setHeader("Cache-Control", "no-store");
   try {
-    const result = await boundedCollectionRead(() => loadCollection(slug, page));
+    const result = await boundedCollectionRead(databaseStarted => loadCollection(slug, page, databaseStarted));
     return { props: { kind: "ready", slug, page, result } };
   } catch {
     // Set the real status before rendering. Never pass exception details into HTML.
