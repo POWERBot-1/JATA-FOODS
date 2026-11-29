@@ -81,7 +81,7 @@ export async function POST(request: NextRequest) {
       label: created.label,
       expiresAt: created.expiresAt.toISOString(),
       maxUses: created.maxUses,
-      referralUrl: new URL(`/suppliers/apply?ref=${created.referralUrlToken}`, base).toString(),
+      referralUrl: new URL(`/suppliers/apply?ref=${created.token}`, base).toString(),
     }, { status: 201, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof SupplierReferralLinkRejectedError) return NextResponse.json({ created: false }, { status: 403 });
