@@ -133,6 +133,10 @@ jobs:
               echo "Synthetic inventory RLS stress iteration $iteration"
               npm test -- lib/services/inventory-boundary.integration.test.ts || exit $?
             done
+            for iteration in {1..3}; do
+              echo "Supplier qualification audit chronology stress iteration $iteration"
+              npm test -- lib/services/review-supplier-application.integration.test.ts -t "requires food-safety evidence before approval" || exit $?
+            done
             # Apply only to the exact throwaway CI database, after normal test cleanup.
             node scripts/ci/install-audit-guard.mjs || exit $?
             JATA_AUDIT_GUARD_INTEGRATION=1 npm test -- lib/services/audit-append-only.integration.test.ts || exit $?

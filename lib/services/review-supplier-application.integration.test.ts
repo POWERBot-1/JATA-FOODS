@@ -80,12 +80,22 @@ describe.skipIf(!enabled)("PostgreSQL supplier qualification workflow", () => {
   it("requires food-safety evidence before approval and serializes concurrent approval", async () => {
     const supplierId = await createAppliedSupplier("approved");
     const common = { supplierId, actorStaffUserId: staffUserId, staffSessionId, mfaVerifiedAt: now, now };
-
+    // Every event uses the same injected timestamp. PostgreSQL does not promise
+    // an order for tied timestamps, so verify exact audit contents at each step.
+    async function expectAudits(expected: string[]) {
+      const events = await db.auditEvent.findMany({
+        where: { entityType: "Supplier", entityId: supplierId }, select: { action: true },
+      });
+      expect(events.map((event) => event.action).sort()).toEqual([...expected].sort());
+    }
+    await expectAudits([]);
     await expect(reviewSupplierApplication(db, { ...common, action: "APPROVE" }))
       .rejects.toBeInstanceOf(SupplierReviewRejectedError);
+    await expectAudits([]);
 
     await expect(reviewSupplierApplication(db, { ...common, action: "START_REVIEW" }))
       .resolves.toMatchObject({ status: "UNDER_REVIEW" });
+    await expectAudits(["SUPPLIER_REVIEW_STARTED"]);
 
     await expect(reviewSupplierApplication(db, {
       ...common,
@@ -93,6 +103,7 @@ describe.skipIf(!enabled)("PostgreSQL supplier qualification workflow", () => {
       evidenceRef: "r2/supplier-docs/cert-123.pdf",
       validUntil: new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000),
     })).resolves.toMatchObject({ status: "UNDER_REVIEW" });
+    await expectAudits(["SUPPLIER_REVIEW_STARTED", "SUPPLIER_FOOD_SAFETY_VERIFIED"]);
 
     const approvals = await Promise.allSettled([
       reviewSupplierApplication(db, { ...common, action: "APPROVE" }),
@@ -100,6 +111,7 @@ describe.skipIf(!enabled)("PostgreSQL supplier qualification workflow", () => {
     ]);
     expect(approvals.filter((result) => result.status === "fulfilled")).toHaveLength(1);
     expect(approvals.filter((result) => result.status === "rejected")).toHaveLength(1);
+    await expectAudits(["SUPPLIER_REVIEW_STARTED", "SUPPLIER_FOOD_SAFETY_VERIFIED", "SUPPLIER_APPROVED"]);
 
     await expect(reviewSupplierApplication(db, {
       ...common,
@@ -124,12 +136,7 @@ describe.skipIf(!enabled)("PostgreSQL supplier qualification workflow", () => {
       suspendedAt: now,
     });
 
-    const actions = await db.auditEvent.findMany({
-      where: { entityType: "Supplier", entityId: supplierId },
-      select: { action: true },
-      orderBy: { createdAt: "asc" },
-    });
-    expect(actions.map((row) => row.action)).toEqual([
+    await expectAudits([
       "SUPPLIER_REVIEW_STARTED",
       "SUPPLIER_FOOD_SAFETY_VERIFIED",
       "SUPPLIER_APPROVED",
