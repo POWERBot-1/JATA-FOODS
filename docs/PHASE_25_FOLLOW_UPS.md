@@ -1,0 +1,29 @@
+# Scoped follow-up work after Phase 25
+
+These are engineering work items, not completed features or GitHub issues. Status is NOT TESTED unless otherwise stated. Never execute live actions without the separate owner approvals and release gates.
+
+## Delivery: complete Issue #31 (critical)
+
+- Reproduce and explain the two historic failing CI test runs using the original logs; failing tests must be corrected and rerun. GitHub log access is currently blocked.
+- Exercise service, route and PostgreSQL concurrency for acceptance versus expiry/cancellation, competing offers, partner changes, stale leases and injected audit/tracking failures. Verify all terminal/reassignment cases and transactional rollback.
+- Implement secure, rate-limited, authorized offer/response route integration without leaking bearer tokens or contacting real drivers. Add verified driver-availability reconfirmation, post-pickup incident recovery, failure/return and proof verification. Define retention and access rules for proof references.
+- Design and test scheduler, monitoring, alerts, retries and safe operational controls for the disabled expiry worker. Review database constraints for active assignments and every write path; reconcile inconsistent legacy rows before enforcing constraints.
+- Obtain independent security review and resolve findings; demonstrate exact-head CI and update Issue #31 only when permissions allow. Do not close it prematurely.
+
+## Supplier and procurement (critical)
+
+- Finish verified onboarding, offer history, requisition/RFQ comparison, approvals, purchase orders, receipt/inspection and settlement record flows with role and concurrency tests. Discovery or recommendations must not authorize purchases. Reconcile owner-only approval/referral documentation with implementation.
+
+## Marketplace and commerce (critical)
+
+- Build connected vendor onboarding, basket and split-order checkout, order history/cancellation, disputes and promotion controls. Retain server-authoritative prices and consent. Verify each state transition and prevent a browser redirect from proving payment.
+
+## Inventory and warehouses (critical)
+
+- Implement and test transactional reservations, releases, stock movements, FEFO and expiry/quarantine/cold-chain checks, including concurrent checkout and reconciliation. Existing models are not evidence of these guarantees.
+
+## Data, providers and release (critical)
+
+- Follow `PRODUCTION_DATABASE_MIGRATION_AND_RECOVERY_PLAN.md`: inspect only an authorized target, review versioned migrations, rehearse in staging and test restores. CI schema push is disposable-only.
+- Independently verify official WhatsApp and Paystack sandbox configuration and workflows when authorized. No live messaging, charge, payout or deployment follows from this document.
+- Complete marketing/visual studio, secure management and end-to-end acceptance with mobile and desktop visual review before any release authorization.

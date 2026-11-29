@@ -268,6 +268,22 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe("ASSIGNED");
   });
 
+  it("serializes a competing acceptance and cancellation without a duplicate active assignment", async () => {
+    const deliveryId = await job(), driverId = await driver(), issued = await offer(deliveryId, driverId);
+    const cancellation = { deliveryId, assignmentId: issued.assignmentId, ...actor(), action: "CANCEL" as const, reasonCode: "OTHER" as const };
+    const results = await Promise.allSettled([respond(issued.assignmentId, issued.responseToken, "ACCEPT"), transitionDelivery(db, cancellation)]);
+    const assignment = await db.deliveryAssignment.findUniqueOrThrow({ where: { id: issued.assignmentId } });
+    const delivery = await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } });
+    const driverState = await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } });
+    expect(results.some((r) => r.status === "fulfilled")).toBe(true);
+    expect(assignment.status).toBe("CANCELLED");
+    expect(delivery.status).toBe("PENDING");
+    expect(delivery.driverReference).toBeNull();
+    expect(["AVAILABLE", "UNAVAILABLE"]).toContain(driverState.availabilityStatus);
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_CANCEL" } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_ASSIGNMENT_ACCEPTED" } })).toBeLessThanOrEqual(1);
+  });
+
   it("rejects unauthorized or post-pickup cancellation without side effects", async () => {
     const deliveryId = await job(), driverId = await driver();
     const issued = await offer(deliveryId, driverId);
