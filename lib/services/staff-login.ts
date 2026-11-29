@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "@/generated/prisma/client";
 import { decryptMfaSecret, matchTotpCounter, verifyPassword } from "./auth-crypto";
 import {
   clearAuthAttemptBucket,

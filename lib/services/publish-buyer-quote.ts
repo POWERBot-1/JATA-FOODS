@@ -1,4 +1,4 @@
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@/generated/prisma/client";
 
 export class QuotePublicationRejectedError extends Error {
   constructor(message = "Quote cannot be published by this staff account") {
@@ -45,6 +45,15 @@ export async function publishBuyerQuote(
       data: { status: "SENT" },
     });
     if (updated.count !== 1) throw new QuotePublicationRejectedError("Quote state changed; reload before retrying");
+
+    await tx.whatsAppConversation.updateMany({
+      where: {
+        buyerId: quote.buyerId,
+        state: "HUMAN_HANDOFF",
+        handoffReason: `QUOTE_REQUIRES_STAFF_PUBLICATION:${quote.id}`,
+      },
+      data: { state: "AUTOMATED", handoffReason: null },
+    });
 
     await tx.auditEvent.create({
       data: {

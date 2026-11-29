@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "@/generated/prisma/client";
 import { hashPassword } from "./auth-crypto";
 
 const BOOTSTRAP_STATE_ID = "initial-owner";

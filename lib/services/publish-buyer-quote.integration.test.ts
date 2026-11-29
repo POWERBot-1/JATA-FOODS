@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { PrismaClient } from "@prisma/client";
+import { createDbClient } from "../db";
 import { publishBuyerQuote } from "./publish-buyer-quote";
 
+const db = createDbClient();
+
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
-const db = new PrismaClient();
 
 describe.skipIf(!enabled)("PostgreSQL buyer quote publication", () => {
   let staffId = "";

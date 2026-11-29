@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@/generated/prisma/client";
 
 export interface ConvertAcceptedQuoteInput {
   buyerId: string;
@@ -76,7 +76,7 @@ function parseStoredResult(value: Prisma.JsonValue): ConvertedBuyerOrder {
  * current schema, so supplier-direct classification is not a stock promise.
  */
 export async function convertAcceptedQuoteToOrder(
-  db: PrismaClient,
+  db: PrismaClient | Prisma.TransactionClient,
   input: ConvertAcceptedQuoteInput,
 ): Promise<ConvertedBuyerOrder> {
   const now = input.now ?? new Date();
@@ -94,6 +94,7 @@ export async function convertAcceptedQuoteToOrder(
     throw new BuyerOrderValidationError("Buyer PO reference is too long");
   }
 
+  const isTransactionClient = !("$transaction" in db);
   const scope = `buyer-order:${input.buyerId}`;
   const requestHash = createHash("sha256").update(JSON.stringify({
     buyerId: input.buyerId,
@@ -112,7 +113,7 @@ export async function convertAcceptedQuoteToOrder(
     return parseStoredResult(existing.response);
   }
 
-  const runTransaction = () => db.$transaction(async (tx) => {
+  const execute = async (tx: Prisma.TransactionClient) => {
       await tx.idempotencyRecord.create({
         data: { scope, key: input.idempotencyKey, requestHash },
       });
@@ -268,18 +269,20 @@ export async function convertAcceptedQuoteToOrder(
         } },
       });
       return result;
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    };
 
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt < (isTransactionClient ? 1 : 3); attempt += 1) {
     try {
-      return await runTransaction();
+      return isTransactionClient
+        ? await execute(db as Prisma.TransactionClient)
+        : await (db as PrismaClient).$transaction(execute, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError &&
-          error.code === "P2034" && attempt < 2) {
+          error.code === "P2034" && !isTransactionClient && attempt < 2) {
         await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
         continue;
       }
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002" && !isTransactionClient) {
       const raced = await db.idempotencyRecord.findUnique({
         where: { scope_key: { scope, key: input.idempotencyKey } },
       });

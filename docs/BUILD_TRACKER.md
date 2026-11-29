@@ -235,3 +235,69 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [ ] CI and route-level integration tests must pass before treating this phase as accepted.
 - [ ] Reverse-proxy signing must be configured and independently tested in the deployment environment before login can operate.
 - [ ] No staff account activation, owner bootstrap endpoint, production secrets, persistent migration or deployment in this phase.
+
+
+## Phase 18 — official Meta WhatsApp Business Platform Cloud API
+- [x] Normalize the user-supplied JATA FOODS number 0724317010 to E.164 +254724317010.
+- [x] Add server-only Meta Cloud API template transport with runtime-configured Graph API version, Phone Number ID and access token.
+- [x] Require both provider selection and explicit live-send flag before any outbound Meta API call.
+- [x] Add bounded serializable transaction retries for transient order-conversion conflicts found during CI.
+- [x] Require exact active buyer WhatsApp consent before a template send.
+- [x] Add Meta GET webhook verification-token challenge.
+- [x] Verify POST webhook raw bytes with Meta App Secret and X-Hub-Signature-256 HMAC-SHA256.
+- [x] Stream and bound webhook bodies to 3 MB.
+- [x] Bind incoming webhook payloads to both the configured Meta Phone Number ID and JATA FOODS display number.
+- [x] Persist verified webhook payloads and OutboxEvent atomically with duplicate-payload receipt protection.
+- [x] Keep the application default provider mock and live WhatsApp disabled.
+- [ ] CI: Prisma validation/generation, PostgreSQL schema sync (`db push`), TypeScript, lint, tests and build.
+- [ ] Establish a complete migration baseline before any deployable migration; no partial migration was retained.
+- [ ] Route-level webhook tests and downstream inbox/order-event processing.
+- [ ] Meta Business/WABA verification, number ownership, phone-number registration and webhook subscription.
+- [ ] Opt-out handling, status reconciliation and independent security review.
+- [ ] Explicit owner approval before provider activation or any live send.
+
+
+## Phase 19 — WhatsApp inbox event normalization
+- [x] Add a pure normalizer for inbound text, interactive button replies and list replies from verified Meta webhook payloads.
+- [x] Normalize sent, delivered, read and failed message delivery-status events.
+- [x] Bound inbound text/profile lengths and reject malformed event identifiers/timestamps safely.
+- [x] Detect exact opt-out commands without matching ordinary sentences that merely contain words such as “stop”.
+- [x] Add unit tests for event normalization, malformed payloads, bounds and opt-out intent.
+- [x] Persist normalized inbound messages and append-only delivery-status events in the same transaction as the verified webhook receipt/outbox event.
+- [x] Enforce provider-message idempotency and status-event deduplication at PostgreSQL unique constraints.
+- [x] Persist opt-out intent as an explicit inbox attribute; do not infer buyer identity or silently grant/revoke consent.
+- [x] Add strict buyer-contact resolver: only one active contact attached to an ACTIVE buyer can match; ambiguous/unmatched senders remain unlinked.
+- [x] Apply exact opt-out transactionally across all matching WhatsApp consent records for the sender address, including shared/ambiguous buyer-contact cases, before webhook processing commits.
+- [x] Add outbound dispatch guard: exact buyer/channel/address consent must be GRANTED and any REVOKED WhatsApp consent record for that destination suppresses delivery.
+- [x] Implement SKIP LOCKED outbox claims, expiring lease tokens, stale-worker rejection, bounded exponential retry and dead-letter state.
+- [ ] Add event-type dispatch handlers, worker scheduling/monitoring and PostgreSQL concurrency integration tests.
+- [ ] Add authenticated buyer ordering conversation and explicit quote-acceptance interaction.
+- [ ] Add human handoff and idempotent message delivery-status reconciliation.
+- [ ] Full CI and independent security review before any customer-facing activation.
+- [ ] No live WhatsApp send, Meta number migration, production migration or deployment.
+
+
+## Phase 20 — gated WhatsApp outbox worker runtime
+- [x] Add a disabled-by-default authenticated worker endpoint with bounded batch size.
+- [x] Claim outbox events using PostgreSQL SKIP LOCKED leases; complete/reschedule only with the matching unexpired lease.
+- [x] Add bounded retry/dead-letter handling and reject unsupported event types.
+- [x] Acknowledge only webhook events whose durable receipt is present; inbox/status/opt-out persistence remains atomic in the verified webhook transaction.
+- [x] Add unit coverage for the registered event handler.
+- [ ] Disposable-PostgreSQL concurrency tests proving two workers cannot claim the same active event.
+- [ ] Monitoring, schedule configuration, dead-letter alerting and safe replay controls.
+- [ ] Buyer conversation processor, explicit quote acceptance over authenticated WhatsApp identity, human handoff and delivery-status reconciliation.
+- [ ] Keep worker disabled and live WhatsApp sending disabled until provider verification, independent review and explicit owner approval.
+
+
+## Phase 21 — WhatsApp buyer conversations and explicit order acceptance
+- [x] Persist buyer conversation state, basket and human-handoff state; record inbound processing state.
+- [x] Resolve only one active BuyerContact for an ACTIVE buyer; unmatched/shared phone numbers fail closed to staff handoff.
+- [x] Require buyer-specific GRANTED WhatsApp consent and block if any matching sender-address consent is REVOKED.
+- [x] Add deterministic catalogue search, basket add/review, delivery-site listing and draft quote commands.
+- [x] Reuse persisted quote and order conversion services; explicit ACCEPT requires a registered approver, SENT unexpired quote and buyer-owned active delivery site.
+- [x] Quote publication resumes the quote-specific conversation; staff handoff resolution requires active staff, enforced and verified MFA, an allowed role and an audit event.
+- [x] Wire verified inbound webhook events through the outbox worker to the conversation processor; status callbacks remain append-only.
+- [x] Add tests for unmatched/ambiguous identity, consent denial, opt-out, handoff pause, duplicate processing and MFA-gated handoff resolution.
+- [ ] Add per-sender transactional serialization and end-to-end PostgreSQL tests for concurrent messages, basket idempotency, quote publication and explicit acceptance.
+- [ ] Add staff UI/API routes, controlled outbound template delivery, delivery-status reconciliation, scheduler/monitoring and dead-letter alerting.
+- [ ] Keep worker/provider sends disabled pending independent security review and explicit owner approval.

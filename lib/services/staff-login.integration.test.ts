@@ -1,12 +1,13 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
-import { PrismaClient } from "@prisma/client";
+import { createDbClient } from "../db";
 import { encryptMfaSecret, generateMfaSecret, hashPassword, totpCodeAt } from "./auth-crypto";
 import { clearAuthAttemptBucket } from "./auth-protection";
 import { resolveStaffSession } from "./staff-sessions";
 import { authenticateStaffWithPasswordAndTotp } from "./staff-login";
 
+const db = createDbClient();
+
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
-const db = new PrismaClient();
 const pepper = "phase-13-integration-rate-limit-pepper-minimum-32-bytes";
 const keyHex = "b".repeat(64);
 const keyVersion = "integration-v1";
