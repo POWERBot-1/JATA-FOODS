@@ -39,7 +39,7 @@ async function browserAcceptance(productId) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-sandbox'] });
   const errors = [];
   try {
-    for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
+    for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['tablet', { width: 768, height: 1024 }], ['mobile', { width: 390, height: 844 }]]) {
       const context = await browser.newContext({ viewport, deviceScaleFactor: 1 });
       await context.route('**/*', (route) => {
         const address = new URL(route.request().url());
@@ -57,6 +57,8 @@ async function browserAcceptance(productId) {
           broken: Array.from(document.images).filter((img) => !img.complete || img.naturalWidth === 0).map((img) => img.currentSrc) }));
         if (dimensions.scroll > dimensions.width + 1) errors.push(`${name}-${label}: horizontal overflow ${dimensions.scroll}/${dimensions.width}`);
         if (dimensions.broken.length) errors.push(`${name}-${label}: broken images ${dimensions.broken.join(', ')}`);
+        const ratios = await p.locator('.product-image').evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return r.width / r.height; }));
+        if (ratios.some((ratio) => Math.abs(ratio - 4 / 3) > 0.03)) errors.push(`${name}-${label}: inconsistent product image ratio`);
         const accessibility = await new AxeBuilder({ page: p }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
         for (const violation of accessibility.violations) errors.push(`${name}-${label}: ${violation.id} ${violation.nodes.map((n) => n.target.join(' ')).join(' | ')}`);
       }
@@ -65,9 +67,15 @@ async function browserAcceptance(productId) {
       await p.keyboard.press('Tab');
       const focus = await p.evaluate(() => { const el = document.activeElement; return !!el && el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'; });
       if (!focus) errors.push(`${name}: keyboard focus not visible`);
+      if (name === 'mobile') {
+        await p.getByText('Menu', { exact: true }).click();
+        if (!(await p.getByRole('navigation', { name: 'Mobile navigation' }).getByText('For suppliers').isVisible())) errors.push(`${name}: mobile navigation missing`);
+        await p.getByText('Menu', { exact: true }).click();
+      }
       await p.getByRole('link', { name: /Fresh produce/ }).click();
-      await p.waitForURL(/q=vegetable/);
-      await capture('category-empty');
+      await p.waitForURL('**/collections/fresh-produce');
+      if (!(await p.getByRole('heading', { name: /Fresh produce/ }).isVisible())) errors.push(`${name}: collection heading missing`);
+      await capture('collection');
       await p.goto('http://127.0.0.1:3190/?q=synthetic#catalogue', { waitUntil: 'networkidle' });
       if (!(await p.getByText('Synthetic tomato smoke test').first().isVisible())) errors.push(`${name}: synthetic product not visible`);
       await capture('search-product-card');
@@ -82,7 +90,7 @@ async function browserAcceptance(productId) {
     }
   } finally { await browser.close(); }
   if (errors.length) throw new Error(`Browser acceptance failures:\n${errors.join('\n')}`);
-  console.log('PASS: desktop/mobile real Chrome, screenshots, image loads, focus, overflow and automated WCAG checks');
+  console.log('PASS: desktop/tablet/mobile real Chrome, screenshots, image loads, image ratios, focus, overflow and automated WCAG checks');
 }
 
 await db.connect();
@@ -107,6 +115,8 @@ try {
   assert((await fetch(`http://127.0.0.1:3190/products/${draftId}`)).status === 404, 'Draft detail exposed');
   assert((await fetch(`http://127.0.0.1:3190/products/${expiredId}`)).status === 404, 'Expired stock detail exposed');
   assert(!html.includes('Secret draft smoke test'), 'Draft product exposed');
+  assert((await page('/collections/fresh-produce')).includes('Synthetic tomato smoke test'), 'Collection did not filter published listings');
+  assert((await fetch('http://127.0.0.1:3190/collections/not-a-collection')).status === 404, 'Unknown collection did not return 404');
   const noResults = await page('/?q=zzzz-nothing');
   assert(noResults.includes('No listings found'), 'Search did not filter catalogue');
   assert((await fetch('http://127.0.0.1:3190/images/market.jpg')).ok, 'Local market image unavailable');
@@ -119,13 +129,16 @@ try {
   assert((await page(`/products/${productId}`)).includes('We can'), 'Unavailable detail state missing');
   const unavailableBrowser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-sandbox'] });
   try {
-    for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
-      const p = await unavailableBrowser.newPage({ viewport });
+    for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['tablet', { width: 768, height: 1024 }], ['mobile', { width: 390, height: 844 }]]) {
+      const context = await unavailableBrowser.newContext({ viewport });
+      const p = await context.newPage();
       await p.goto('http://127.0.0.1:3190/', { waitUntil: 'networkidle' });
       await p.screenshot({ path: `${process.env.RUNNER_TEMP}/marketplace-screenshots/${name}-unavailable.png`, fullPage: true });
       await p.goto(`http://127.0.0.1:3190/products/${productId}`, { waitUntil: 'networkidle' });
       await p.screenshot({ path: `${process.env.RUNNER_TEMP}/marketplace-screenshots/${name}-product-unavailable.png`, fullPage: true });
-      await p.close();
+      const axe = await new AxeBuilder({ page: p }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+      assert(axe.violations.length === 0, `${name} unavailable product accessibility: ${axe.violations.map(v => v.id).join(', ')}`);
+      await context.close();
     }
   } finally { await unavailableBrowser.close(); }
   console.log('PASS: synthetic catalogue, search, draft exclusion, local image, credits and unavailable state');
