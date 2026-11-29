@@ -37,7 +37,7 @@ describe.skipIf(!enabled)("PostgreSQL supplier qualification workflow", () => {
       data: {
         email: `supplier-procurement-${stamp}@example.invalid`,
         displayName: "Supplier Procurement Reviewer",
-        role: "PROCUREMENT",
+        role: "OWNER",
         status: "ACTIVE",
         mfaEnforced: true,
         mfaCredential: {
