@@ -63,7 +63,7 @@ export async function createSupplierReferralLink(
             !actor.mfaCredential?.verifiedAt || !actor.mfaCredential.enabledAt ||
             input.mfaVerifiedAt < actor.mfaCredential.verifiedAt ||
             input.mfaVerifiedAt < actor.mfaCredential.enabledAt ||
-            (actor.role !== "OWNER" && actor.role !== "PROCUREMENT")) {
+            actor.role !== "OWNER" && actor.role !== "PROCUREMENT") {
           throw new SupplierReferralLinkRejectedError();
         }
 
