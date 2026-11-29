@@ -173,13 +173,20 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
   it("provisions scoped grants with explicit authority, expiry, conflict detection and atomic audit", async () => {
     const owner = await db.staffUser.create({ data: { email: `grant-owner-${randomUUID()}@example.invalid`, displayName: "Synthetic owner", role: "OWNER", status: "ACTIVE", mfaEnforced: true,
       mfaCredential: { create: { encryptedSecret: "test", encryptionKeyVersion: "test", verifiedAt: now, enabledAt: now } } } });
-    const target = await db.staffUser.create({ data: { email: `grant-target-${randomUUID()}@example.invalid`, displayName: "New synthetic operator", role: "OPERATIONS", status: "ACTIVE" } });
+    const target = await db.staffUser.create({ data: { email: `grant-target-${randomUUID()}@example.invalid`, displayName: "New synthetic operator", role: "OPERATIONS", status: "ACTIVE", mfaEnforced: true,
+      mfaCredential: { create: { encryptedSecret: "test", encryptionKeyVersion: "test", verifiedAt: now, enabledAt: now } } } });
+    const targetSession = await db.staffSession.create({ data: { staffUserId: target.id, tokenHash: randomBytes(32).toString("hex"), mfaVerifiedAt: now, expiresAt: later(3600000) } });
     const session = await db.staffSession.create({ data: { staffUserId: owner.id, tokenHash: randomBytes(32).toString("hex"), mfaVerifiedAt: now, expiresAt: later(3600000) } });
     await db.deliveryEvidenceMembership.create({ data: { tenantId, staffId: owner.id, active: true, canProvisionDelivery: true, provisionExpiresAt: later(86400000) } });
     const admin = { tenantId, actorStaffUserId: owner.id, staffSessionId: session.id, mfaVerifiedAt: now, now };
     const base = { ...admin, kind: "STAFF" as const, subjectId: target.id, action: "SET" as const, expectedVersion: null, expiresAt: later(3600000), reasonCode: "ONBOARDING" as const };
     const driverId = await driver();
+    const partner = await db.deliveryPartner.create({ data: { legalName: "Synthetic scoped partner", phoneE164: `+254${randomBytes(6).toString("hex")}`, county: "Nairobi", locality: "Westlands" } });
+    partners.push(partner.id);
+    const orderId = await order();
+    const targetActor = { tenantId, actorStaffUserId: target.id, staffSessionId: targetSession.id, mfaVerifiedAt: now, now };
     try {
+      await expect(createDeliveryJob(db, { orderId, ...targetActor })).rejects.toBeInstanceOf(DeliveryJobRejectedError);
       await expect(provisionDeliveryGrant(db, { ...base, tenantId: "other-tenant" })).rejects.toBeInstanceOf(DeliveryGrantRejectedError);
       await expect(provisionDeliveryGrant(db, { ...base, subjectId: owner.id })).rejects.toBeInstanceOf(DeliveryGrantRejectedError);
       await expect(provisionDeliveryGrant(db, { ...base, actorStaffUserId: staffId, staffSessionId: sessionId })).rejects.toBeInstanceOf(DeliveryGrantRejectedError);
@@ -193,20 +200,27 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
       expect(await provisionDeliveryGrant(db, base)).toEqual({ version: 1, active: true });
       const member = await db.deliveryEvidenceMembership.findUniqueOrThrow({ where: { tenantId_staffId: { tenantId, staffId: target.id } } });
       expect(member).toMatchObject({ canManageDelivery: true, canSubmit: false, canReview: false, canProvisionDelivery: false });
+      const created = await createDeliveryJob(db, { orderId, ...targetActor });
+      expect(created.replayed).toBe(false);
       await expect(provisionDeliveryGrant(db, base)).rejects.toBeInstanceOf(DeliveryGrantRejectedError);
       const revoke = { ...admin, kind: "STAFF" as const, subjectId: target.id, action: "REVOKE" as const, expectedVersion: 1, reasonCode: "ACCESS_REMOVED" as const };
       expect(await provisionDeliveryGrant(db, revoke)).toEqual({ version: 2, active: false });
+      await expect(createDeliveryJob(db, { orderId, ...targetActor })).rejects.toBeInstanceOf(DeliveryJobRejectedError);
       await expect(provisionDeliveryGrant(db, revoke)).rejects.toBeInstanceOf(DeliveryGrantRejectedError);
       const change = { ...admin, kind: "DRIVER" as const, subjectId: driverId, action: "SET" as const, expectedVersion: 0, expiresAt: later(3600000), reasonCode: "RENEWAL" as const };
       const races = await Promise.allSettled([provisionDeliveryGrant(db, change), provisionDeliveryGrant(db, change)]);
       expect(races.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-      const audit = await db.auditEvent.findMany({ where: { entityType: "DeliveryGrant", entityId: { in: [target.id, driverId] } }, orderBy: { createdAt: "asc" } });
-      expect(audit).toHaveLength(3);
+      const partnerGrant = { ...admin, kind: "PARTNER" as const, subjectId: partner.id, action: "SET" as const, expectedVersion: null, expiresAt: later(3600000), reasonCode: "ONBOARDING" as const };
+      expect(await provisionDeliveryGrant(db, partnerGrant)).toEqual({ version: 1, active: true });
+      expect(await provisionDeliveryGrant(db, { ...admin, kind: "PARTNER", subjectId: partner.id, action: "REVOKE", expectedVersion: 1, reasonCode: "ACCESS_REMOVED" })).toEqual({ version: 2, active: false });
+      const audit = await db.auditEvent.findMany({ where: { entityType: "DeliveryGrant", entityId: { in: [target.id, driverId, partner.id] } }, orderBy: { createdAt: "asc" } });
+      expect(audit).toHaveLength(5);
       expect(audit.every((event) => event.actorId === owner.id && (event.metadata as { tenantId: string }).tenantId === tenantId)).toBe(true);
       await db.deliveryEvidenceMembership.update({ where: { tenantId_staffId: { tenantId, staffId: owner.id } }, data: { provisionExpiresAt: now } });
       await expect(provisionDeliveryGrant(db, { ...change, expectedVersion: 1 })).rejects.toBeInstanceOf(DeliveryGrantRejectedError);
     } finally {
-      await db.auditEvent.deleteMany({ where: { entityType: "DeliveryGrant", entityId: { in: [target.id, driverId] } } });
+      await db.auditEvent.deleteMany({ where: { entityType: "DeliveryGrant", entityId: { in: [target.id, driverId, partner.id] } } });
+      await db.auditEvent.deleteMany({ where: { actorId: target.id } });
       await db.deliveryEvidenceMembership.deleteMany({ where: { tenantId, staffId: { in: [owner.id, target.id] } } });
       await db.staffUser.deleteMany({ where: { id: { in: [owner.id, target.id] } } });
     }
@@ -248,10 +262,21 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     expect((await rankEligibleDeliveryDrivers(db, { deliveryId, ...actor() })).some((row) => row.driverId === driverId)).toBe(false);
     await expect(offer(deliveryId, driverId)).rejects.toBeInstanceOf(DeliveryAssignmentRejectedError);
     await db.deliveryTenantDriver.update({ where: key, data: { expiresAt: later(86400000) } });
+    const partner = await db.deliveryPartner.create({ data: { legalName: "Synthetic partner", phoneE164: `+254${randomBytes(6).toString("hex")}`, county: "Nairobi", locality: "Westlands", status: "APPROVED", foodHandlingVerified: true, foodHandlingValidUntil: later(86400000) } });
+    partners.push(partner.id);
+    await db.deliveryDriver.update({ where: { id: driverId }, data: { partnerId: partner.id } });
+    const partnerKey = { tenantId_partnerId: { tenantId, partnerId: partner.id } };
+    await db.deliveryTenantPartner.create({ data: { tenantId, partnerId: partner.id, active: true, expiresAt: now } });
+    expect((await rankEligibleDeliveryDrivers(db, { deliveryId, ...actor() })).some((row) => row.driverId === driverId)).toBe(false);
+    await expect(offer(deliveryId, driverId)).rejects.toBeInstanceOf(DeliveryAssignmentRejectedError);
+    await db.deliveryTenantPartner.update({ where: partnerKey, data: { expiresAt: later(86400000) } });
     const issued = await offer(deliveryId, driverId);
+    await db.deliveryTenantPartner.update({ where: partnerKey, data: { expiresAt: now } });
+    await expect(respond(issued.assignmentId, issued.responseToken, "ACCEPT")).rejects.toBeInstanceOf(DeliveryAssignmentResponseRejectedError);
     await db.deliveryTenantDriver.update({ where: key, data: { expiresAt: now } });
     const preview = await previewSyntheticDeliveryGrants(buyerId, now);
     expect(preview.driversMissingActiveGrant).toContain(driverId);
+    expect(preview.partnersMissingActiveGrant).toContain(partner.id);
     expect(preview.staffRequirements).toBe("NOT_INFERRED");
     await expect(respond(issued.assignmentId, issued.responseToken, "ACCEPT")).rejects.toBeInstanceOf(DeliveryAssignmentResponseRejectedError);
     expect((await db.deliveryAssignment.findUniqueOrThrow({ where: { id: issued.assignmentId } })).status).toBe("OFFERED");

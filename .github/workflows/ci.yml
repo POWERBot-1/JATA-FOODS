@@ -69,6 +69,10 @@ jobs:
               npm test -- lib/services/delivery-assignment.integration.test.ts -t "serializes membership revocation with a transition" || exit $?
             done
             for iteration in {1..3}; do
+              echo "Grant provisioning conflict stress iteration $iteration"
+              npm test -- lib/services/delivery-assignment.integration.test.ts -t "provisions scoped grants with explicit authority" || exit $?
+            done
+            for iteration in {1..3}; do
               echo "Evidence terminal-decision stress iteration $iteration"
               npm test -- lib/services/delivery-evidence.integration.test.ts -t "serializes competing integrity acceptance and rejection" || exit $?
             done
