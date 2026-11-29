@@ -1,6 +1,6 @@
 # Programme consolidation and release blockers
 
-Snapshot: 2026-11-29. This is an integration draft, **not a release approval**. Historical phase documents and their CI snapshots apply to their stated commits only; they do not certify this integrated branch.
+Snapshot: 2026-11-29. This is an integration draft, **not a release approval**. Historical phase documents and their CI snapshots apply to their stated commits only; they do not certify this integrated branch. The exact integration-head CI evidence below is run #46241551373 on commit `82bad7305089699f75234ccd4dfd151ee41735c9`.
 
 ## Dependency reconciliation
 
@@ -13,10 +13,10 @@ These merges are **only on the integration branch**. No upstream PR or productio
 | Gate | Status | Evidence / next action |
 | --- | --- | --- |
 | Branch ancestry integration | PASS | Above tips merged locally in dependency order; no independent downstream PR merge. Recheck tips before release. |
-| Reproducible installation | NOT TESTED | A `package-lock.json` is included and CI uses `npm ci`; verify clean install in CI. |
-| Dependency audit | PASS | Local `npm audit --audit-level=high` after install: 0 vulnerabilities on 2026-11-29. Re-run against the final commit. |
-| Lint | PASS | Local `npm run lint`: 0 errors, 2 warnings before the unused import cleanup. Re-run on final commit. |
-| Prisma validate/generate, typecheck, tests, build | PASS | PR CI run [46241384698](https://github.com/POWERBot-1/JATA-FOODS/actions/runs/46241384698) passed these steps for head `deffafcfb0f72ec50394585309035b867e1153ef` in the PR merge context. The final exact-head push CI must also pass. Locally, Prisma validation could not download its schema engine from `binaries.prisma.sh`; the local full test run had 21 failed suites due to the missing generated client and 13 suites / 56 tests passed. |
+| Reproducible installation | PASS | Exact integration-head CI run [#46241551373](https://github.com/POWERBot-1/JATA-FOODS/actions/runs/46241551373), commit `82bad7305089699f75234ccd4dfd151ee41735c9`, completed `npm ci` successfully. |
+| Dependency audit | PASS | Exact integration-head CI run [#46241551373](https://github.com/POWERBot-1/JATA-FOODS/actions/runs/46241551373) completed the audit report and high/critical audit gate successfully on commit `82bad7305089699f75234ccd4dfd151ee41735c9`. |
+| Lint | PASS | Exact integration-head CI run [#46241551373](https://github.com/POWERBot-1/JATA-FOODS/actions/runs/46241551373) completed `npm run lint` successfully on commit `82bad7305089699f75234ccd4dfd151ee41735c9`. |
+| Prisma validate/generate, typecheck, tests, build | PASS | Exact integration-head CI run [#46241551373](https://github.com/POWERBot-1/JATA-FOODS/actions/runs/46241551373) completed Prisma validation/generation, ephemeral PostgreSQL schema push, TypeScript, lint, full tests and production build successfully on commit `82bad7305089699f75234ccd4dfd151ee41735c9`. Earlier local test limitations remain historical and are not the final-head acceptance evidence. |
 | PostgreSQL integration and existing concurrency tests | PASS | The same PR CI run passed the test suite using PostgreSQL. No PostgreSQL server was available locally. CI uses `prisma db push` against an ephemeral database; it is not a production migration or proof of every required concurrency scenario. |
 | Schema migrations and recovery | BLOCKED | No checked-in Prisma migration history in the integrated tree. Design, review and test an upgrade/baseline and restore/rollback plan before any persistent-environment change. Never run CI's destructive schema-push procedure against production. |
 | Security review | NOT TESTED | Independent review remains required. In particular, validate authorization and concurrency across merged branches, supplier and driver eligibility, consent/opt-out and idempotency. |
