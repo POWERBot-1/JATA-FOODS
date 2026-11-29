@@ -42,6 +42,7 @@ export async function respondToDeliveryAssignment(
               select: {
                 id: true,
                 status: true,
+                driverReference: true,
                 estimatedWeightKg: true,
                 requiresColdChain: true,
                 order: {
@@ -77,14 +78,15 @@ export async function respondToDeliveryAssignment(
           throw new DeliveryAssignmentResponseRejectedError();
         }
         if (assignment.status !== "OFFERED") {
-          if (assignment.status === "ACCEPTED") {
-            return { assignmentId: assignment.id, deliveryId: assignment.deliveryId, status: "ACCEPTED" as const };
-          }
-          if (assignment.status === "DECLINED") {
-            return { assignmentId: assignment.id, deliveryId: assignment.deliveryId, status: "DECLINED" as const };
-          }
-          if (assignment.status === "EXPIRED") {
-            return { assignmentId: assignment.id, deliveryId: assignment.deliveryId, status: "EXPIRED" as const };
+          // The hash is a bounded retry proof, not a reusable authorization token.
+          // Only the original decision may be replayed, and only within its original lifetime.
+          if (assignment.responseTokenExpiresAt > now && assignment.expiresAt > now) {
+            if (assignment.status === "ACCEPTED" && input.decision === "ACCEPT") {
+              return { assignmentId: assignment.id, deliveryId: assignment.deliveryId, status: "ACCEPTED" as const };
+            }
+            if (assignment.status === "DECLINED" && input.decision === "DECLINE") {
+              return { assignmentId: assignment.id, deliveryId: assignment.deliveryId, status: "DECLINED" as const };
+            }
           }
           throw new DeliveryAssignmentResponseRejectedError();
         }
@@ -92,18 +94,31 @@ export async function respondToDeliveryAssignment(
         if (assignment.expiresAt <= now || assignment.responseTokenExpiresAt <= now) {
           await tx.deliveryAssignment.update({
             where: { id: assignment.id },
-            data: { status: "EXPIRED", respondedAt: now },
+            data: { status: "EXPIRED", respondedAt: now, responseTokenHash: null, responseTokenExpiresAt: null },
           });
-          await tx.delivery.update({
-            where: { id: assignment.deliveryId },
-            data: { status: "PENDING", driverReference: null },
+          // A newer offer may already exist. An old token must never reset its delivery.
+          const replacement = await tx.deliveryAssignment.findFirst({
+            where: {
+              deliveryId: assignment.deliveryId,
+              id: { not: assignment.id },
+              OR: [{ status: "ACCEPTED" }, { status: "OFFERED", expiresAt: { gt: now } }],
+            },
+            select: { id: true },
           });
+          const releaseDelivery = !replacement && assignment.delivery.status === "ASSIGNED" &&
+            assignment.delivery.driverReference === assignment.driverId;
+          if (releaseDelivery) {
+            await tx.delivery.update({
+              where: { id: assignment.deliveryId },
+              data: { status: "PENDING", driverReference: null },
+            });
+          }
           await tx.deliveryTrackingEvent.create({
             data: {
               deliveryId: assignment.deliveryId,
               assignmentId: assignment.id,
               driverId: assignment.driverId,
-              status: "PENDING",
+              status: releaseDelivery ? "PENDING" : assignment.delivery.status,
               noteCode: "DRIVER_OFFER_EXPIRED",
               occurredAt: now,
               recordedAt: now,
@@ -122,9 +137,12 @@ export async function respondToDeliveryAssignment(
         }
 
         if (input.decision === "DECLINE") {
+          if (assignment.delivery.status !== "ASSIGNED" || assignment.delivery.driverReference !== assignment.driverId) {
+            throw new DeliveryAssignmentResponseRejectedError();
+          }
           await tx.deliveryAssignment.update({
             where: { id: assignment.id },
-            data: { status: "DECLINED", respondedAt: now, responseTokenHash: null, responseTokenExpiresAt: null },
+            data: { status: "DECLINED", respondedAt: now },
           });
           await tx.delivery.update({
             where: { id: assignment.deliveryId },
@@ -157,7 +175,7 @@ export async function respondToDeliveryAssignment(
         const driver = assignment.driver;
         const validServiceArea = driver.serviceAreas.some((area) =>
           area.isActive && area.county === site.county && (area.locality === site.locality || area.locality === "*"));
-        if (assignment.delivery.status !== "ASSIGNED" ||
+        if (assignment.delivery.status !== "ASSIGNED" || assignment.delivery.driverReference !== driver.id ||
             assignment.delivery.order.status !== "READY_FOR_DISPATCH" ||
             driver.status !== "APPROVED" || driver.availabilityStatus !== "AVAILABLE" ||
             !driver.availabilityConfirmedAt || driver.availabilityConfirmedAt <= new Date(now.getTime() - 10 * 60 * 1000) ||
@@ -206,8 +224,6 @@ export async function respondToDeliveryAssignment(
             status: "ACCEPTED",
             acceptedAt: now,
             respondedAt: now,
-            responseTokenHash: null,
-            responseTokenExpiresAt: null,
           },
         });
         await tx.delivery.update({

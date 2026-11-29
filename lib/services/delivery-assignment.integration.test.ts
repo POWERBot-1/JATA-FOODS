@@ -1,0 +1,202 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createDbClient } from "../db";
+import { createDeliveryJob } from "./create-delivery-job";
+import { offerDeliveryAssignment } from "./offer-delivery-assignment";
+import { DeliveryAssignmentResponseRejectedError, respondToDeliveryAssignment } from "./respond-to-delivery-assignment";
+
+const db = createDbClient();
+const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
+const tag = randomUUID();
+const now = new Date("2026-11-28T12:00:00.000Z");
+const later = (ms: number) => new Date(now.getTime() + ms);
+const orders: string[] = [];
+const drivers: string[] = [];
+let buyerId = "", siteId = "", productId = "", categoryId = "", staffId = "", sessionId = "";
+
+// These tests require a disposable PostgreSQL database. They create only namespaced synthetic records.
+describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", () => {
+  const actor = () => ({ actorStaffUserId: staffId, staffSessionId: sessionId, mfaVerifiedAt: now, now });
+  beforeAll(async () => {
+    const staff = await db.staffUser.create({ data: {
+      email: `delivery-${tag}@example.invalid`, displayName: "Test operator", role: "OPERATIONS", status: "ACTIVE", mfaEnforced: true,
+      mfaCredential: { create: { encryptedSecret: "test", encryptionKeyVersion: "test", verifiedAt: now, enabledAt: now } },
+    } });
+    staffId = staff.id;
+    sessionId = (await db.staffSession.create({ data: {
+      staffUserId: staffId, tokenHash: randomBytes(32).toString("hex"), mfaVerifiedAt: now, expiresAt: later(3600000),
+    } })).id;
+    buyerId = (await db.buyer.create({ data: { legalName: "Delivery test buyer", businessType: "TEST", status: "ACTIVE" } })).id;
+    siteId = (await db.deliverySite.create({ data: { buyerId, label: "Test", county: "Nairobi", locality: "Westlands", addressText: "Test" } })).id;
+    categoryId = (await db.productCategory.create({ data: { name: `Delivery ${tag}`, slug: `delivery-${tag}` } })).id;
+    productId = (await db.product.create({ data: {
+      categoryId, sku: `DEL-${tag}`, name: "Test chilled food", baseUnit: "kg", storageType: "CHILLED",
+      status: "ACTIVE", unitWeightKg: "2", requiresColdChain: true,
+    } })).id;
+  });
+
+  afterAll(async () => {
+    const deliveries = await db.delivery.findMany({ where: { orderId: { in: orders } }, select: { id: true } });
+    const deliveryIds = deliveries.map((d) => d.id);
+    const assignments = await db.deliveryAssignment.findMany({ where: { deliveryId: { in: deliveryIds } }, select: { id: true } });
+    await db.auditEvent.deleteMany({ where: { OR: [
+      { entityType: "Delivery", entityId: { in: deliveryIds } },
+      { entityType: "DeliveryAssignment", entityId: { in: assignments.map((a) => a.id) } },
+    ] } });
+    await db.deliveryTrackingEvent.deleteMany({ where: { deliveryId: { in: deliveryIds } } });
+    await db.deliveryAssignment.deleteMany({ where: { deliveryId: { in: deliveryIds } } });
+    await db.delivery.deleteMany({ where: { id: { in: deliveryIds } } });
+    await db.customerOrder.deleteMany({ where: { id: { in: orders } } });
+    await db.deliveryDriver.deleteMany({ where: { id: { in: drivers } } });
+    await db.product.deleteMany({ where: { id: productId } });
+    await db.productCategory.deleteMany({ where: { id: categoryId } });
+    await db.deliverySite.deleteMany({ where: { id: siteId } });
+    await db.buyer.deleteMany({ where: { id: buyerId } });
+    await db.staffUser.deleteMany({ where: { id: staffId } });
+    await db.$disconnect();
+  });
+
+  async function order() {
+    const value = await db.customerOrder.create({ data: {
+      orderNumber: `DEL-${randomUUID()}`, buyerId, deliverySiteId: siteId, status: "READY_FOR_DISPATCH",
+      subtotal: "20", total: "20", lines: { create: { productId, quantity: "2", unitPrice: "10", lineTotal: "20", fulfilmentMode: "JATA_STOCK" } },
+    } });
+    orders.push(value.id);
+    return value.id;
+  }
+  async function job() { return (await createDeliveryJob(db, { orderId: await order(), ...actor() })).deliveryId; }
+  async function driver() {
+    const value = await db.deliveryDriver.create({ data: {
+      fullName: "Synthetic driver", phoneE164: `+254${randomBytes(6).toString("hex")}`, county: "Nairobi", locality: "Westlands",
+      status: "APPROVED", vehicleType: "VAN", vehicleRegistration: randomUUID(), capacityKg: "10", coldChainCapable: true,
+      availabilityStatus: "AVAILABLE", availabilityConfirmedAt: now, licenceValidUntil: later(86400000),
+      insuranceValidUntil: later(86400000), foodHandlingValidUntil: later(86400000),
+      serviceAreas: { create: { county: "Nairobi", locality: "Westlands" } },
+    } });
+    drivers.push(value.id);
+    return value.id;
+  }
+  async function offer(deliveryId: string, driverId: string, at = now) {
+    return offerDeliveryAssignment(db, { deliveryId, driverId, ...actor(), now: at });
+  }
+  const respond = (assignmentId: string, responseToken: string, decision: "ACCEPT" | "DECLINE", at = now) =>
+    respondToDeliveryAssignment(db, { assignmentId, responseToken, decision, now: at });
+
+  it("creates one job and replays a duplicate without another audit event", async () => {
+    const orderId = await order();
+    const [a, b] = await Promise.all([createDeliveryJob(db, { orderId, ...actor() }), createDeliveryJob(db, { orderId, ...actor() })]);
+    expect(a.deliveryId).toBe(b.deliveryId);
+    expect(await db.delivery.count({ where: { orderId } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { entityType: "Delivery", entityId: a.deliveryId, action: "DELIVERY_JOB_CREATED" } })).toBe(1);
+  });
+
+  it.each(["ACCEPT", "DECLINE"] as const)("replays %s only for the same decision within the original token lifetime", async (decision) => {
+    const deliveryId = await job(), driverId = await driver();
+    const issued = await offer(deliveryId, driverId);
+    const result = await respond(issued.assignmentId, issued.responseToken, decision);
+    expect(result.status).toBe(decision === "ACCEPT" ? "ACCEPTED" : "DECLINED");
+    expect(await respond(issued.assignmentId, issued.responseToken, decision, later(1000))).toEqual(result);
+    await expect(respond(issued.assignmentId, issued.responseToken, decision === "ACCEPT" ? "DECLINE" : "ACCEPT")).rejects.toBeInstanceOf(DeliveryAssignmentResponseRejectedError);
+    await expect(respond(issued.assignmentId, issued.responseToken, decision, issued.expiresAt)).rejects.toBeInstanceOf(DeliveryAssignmentResponseRejectedError);
+    await expect(respond(issued.assignmentId, "x".repeat(32), decision)).rejects.toBeInstanceOf(DeliveryAssignmentResponseRejectedError);
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: `DELIVERY_ASSIGNMENT_${decision === "ACCEPT" ? "ACCEPTED" : "DECLINED"}` } })).toBe(1);
+    expect(await db.deliveryTrackingEvent.count({ where: { assignmentId: issued.assignmentId } })).toBe(2);
+    expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe(decision === "ACCEPT" ? "BUSY" : "AVAILABLE");
+    if (decision === "DECLINE") expect((await offer(deliveryId, await driver())).assignmentId).not.toBe(issued.assignmentId);
+  });
+
+  it("expires an offer once and permits reassignment", async () => {
+    const deliveryId = await job();
+    const issued = await offer(deliveryId, await driver());
+    expect((await respond(issued.assignmentId, issued.responseToken, "ACCEPT", issued.expiresAt)).status).toBe("EXPIRED");
+    await expect(respond(issued.assignmentId, issued.responseToken, "ACCEPT", issued.expiresAt)).rejects.toBeInstanceOf(DeliveryAssignmentResponseRejectedError);
+    expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe("PENDING");
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_ASSIGNMENT_EXPIRED" } })).toBe(1);
+    await offer(deliveryId, await driver(), issued.expiresAt);
+  });
+
+  it("does not let an expired old offer reset a newer assignment", async () => {
+    const deliveryId = await job();
+    const old = await offer(deliveryId, await driver());
+    const replacementDriver = await driver();
+    const replacement = await offer(deliveryId, replacementDriver, old.expiresAt);
+    expect((await respond(old.assignmentId, old.responseToken, "ACCEPT", old.expiresAt)).status).toBe("EXPIRED");
+    expect(await db.delivery.findUniqueOrThrow({ where: { id: deliveryId }, select: { status: true, driverReference: true } })).toEqual({ status: "ASSIGNED", driverReference: replacementDriver });
+    expect((await respond(replacement.assignmentId, replacement.responseToken, "ACCEPT", old.expiresAt)).status).toBe("ACCEPTED");
+  });
+
+  it("permits only one competing offer per delivery and one per driver", async () => {
+    const deliveryId = await job(), first = await driver(), second = await driver();
+    const race = await Promise.allSettled([offer(deliveryId, first), offer(deliveryId, second)]);
+    expect(race.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(await db.deliveryAssignment.count({ where: { deliveryId, status: "OFFERED" } })).toBe(1);
+    const driverId = await driver(), [deliveryA, deliveryB] = await Promise.all([job(), job()]);
+    const secondRace = await Promise.allSettled([offer(deliveryA, driverId), offer(deliveryB, driverId)]);
+    expect(secondRace.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(await db.deliveryAssignment.count({ where: { driverId, status: "OFFERED" } })).toBe(1);
+  });
+
+  it("prevents concurrent acceptance by competing drivers even if conflicting offers exist", async () => {
+    const deliveryId = await job(), firstDriver = await driver(), secondDriver = await driver();
+    const first = await offer(deliveryId, firstDriver);
+    // Simulate a legacy/inconsistent row, not an offer created by the service.
+    const token = randomBytes(24).toString("base64url");
+    const second = await db.deliveryAssignment.create({ data: {
+      deliveryId, driverId: secondDriver, status: "OFFERED", offeredAt: now, expiresAt: later(300000),
+      responseTokenHash: createHash("sha256").update(token).digest("hex"), responseTokenExpiresAt: later(300000),
+    } });
+    const results = await Promise.allSettled([
+      respond(first.assignmentId, first.responseToken, "ACCEPT"), respond(second.id, token, "ACCEPT"),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(await db.deliveryAssignment.count({ where: { deliveryId, status: "ACCEPTED" } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { entityId: { in: [first.assignmentId, second.id] }, action: "DELIVERY_ASSIGNMENT_ACCEPTED" } })).toBe(1);
+  });
+
+  it("does not accept incompatible simultaneous jobs for one driver", async () => {
+    const [deliveryA, deliveryB, driverId] = await Promise.all([job(), job(), driver()]);
+    const first = await offer(deliveryA, driverId);
+    const token = randomBytes(24).toString("base64url");
+    const second = await db.deliveryAssignment.create({ data: {
+      deliveryId: deliveryB, driverId, status: "OFFERED", offeredAt: now, expiresAt: later(300000),
+      responseTokenHash: createHash("sha256").update(token).digest("hex"), responseTokenExpiresAt: later(300000),
+    } });
+    await db.delivery.update({ where: { id: deliveryB }, data: { status: "ASSIGNED", driverReference: driverId } });
+    await Promise.allSettled([respond(first.assignmentId, first.responseToken, "ACCEPT"), respond(second.id, token, "ACCEPT")]);
+    expect(await db.deliveryAssignment.count({ where: { driverId, status: "ACCEPTED" } })).toBeLessThanOrEqual(1);
+    expect(await db.auditEvent.count({ where: { entityId: { in: [first.assignmentId, second.id] }, action: "DELIVERY_ASSIGNMENT_ACCEPTED" } })).toBeLessThanOrEqual(1);
+  });
+
+  it("rejects acceptance after the service area is disabled", async () => {
+    const deliveryId = await job(), driverId = await driver(), issued = await offer(deliveryId, driverId);
+    await db.deliveryServiceArea.updateMany({ where: { driverId }, data: { isActive: false } });
+    await expect(respond(issued.assignmentId, issued.responseToken, "ACCEPT")).rejects.toBeInstanceOf(DeliveryAssignmentResponseRejectedError);
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_ASSIGNMENT_ACCEPTED" } })).toBe(0);
+  });
+
+  it("idempotently handles concurrent same-token acceptance without duplicate audit or tracking", async () => {
+    const deliveryId = await job(), driverId = await driver();
+    const issued = await offer(deliveryId, driverId);
+    const results = await Promise.all([respond(issued.assignmentId, issued.responseToken, "ACCEPT"), respond(issued.assignmentId, issued.responseToken, "ACCEPT")]);
+    expect(results[0]).toEqual(results[1]);
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_ASSIGNMENT_ACCEPTED" } })).toBe(1);
+    expect(await db.deliveryTrackingEvent.count({ where: { assignmentId: issued.assignmentId, noteCode: "DRIVER_ACCEPTED" } })).toBe(1);
+    expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("BUSY");
+  });
+
+  it.each([
+    ["suspension", { status: "SUSPENDED" as const }],
+    ["capacity", { capacityKg: "1" }],
+    ["cold chain", { coldChainCapable: false }],
+    ["stale availability", { availabilityConfirmedAt: later(-600001) }],
+    ["licence expiry", { licenceValidUntil: now }],
+    ["insurance expiry", { insuranceValidUntil: now }],
+    ["food handling expiry", { foodHandlingValidUntil: now }],
+  ])("rejects acceptance if driver %s changes after offer", async (_label, change) => {
+    const deliveryId = await job(), driverId = await driver(), issued = await offer(deliveryId, driverId);
+    await db.deliveryDriver.update({ where: { id: driverId }, data: change });
+    await expect(respond(issued.assignmentId, issued.responseToken, "ACCEPT")).rejects.toBeInstanceOf(DeliveryAssignmentResponseRejectedError);
+    expect((await db.deliveryAssignment.findUniqueOrThrow({ where: { id: issued.assignmentId } })).status).toBe("OFFERED");
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_ASSIGNMENT_ACCEPTED" } })).toBe(0);
+  });
+});
