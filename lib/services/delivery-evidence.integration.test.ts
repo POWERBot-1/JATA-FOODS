@@ -1,9 +1,13 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { createDbClient, db as applicationDb } from "../db";
 import { MockDeliveryEvidenceStore } from "./delivery-evidence-storage";
-import { DeliveryEvidenceRejectedError, readDeliveryEvidence, submitDeliveryEvidence, transitionDeliveryEvidence } from "./delivery-evidence";
+import { LocalTestDeliveryEvidenceStore } from "./delivery-evidence-local-test-storage";
+import { checkDeliveryEvidenceAudit, DeliveryEvidenceRejectedError, readDeliveryEvidence, readDeliveryEvidenceBytes, revokeDeliveryEvidenceReference, submitDeliveryEvidence, transitionDeliveryEvidence } from "./delivery-evidence";
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
 const db = createDbClient();
@@ -50,6 +54,7 @@ describe.skipIf(!enabled)("sandbox evidence scoped PostgreSQL workflow", () => {
   afterAll(async () => {
     const evidence = await db.deliveryEvidence.findMany({ where: { tenantId: { in: tenantIds } }, select: { id: true } });
     await db.auditEvent.deleteMany({ where: { entityType: "DeliveryEvidence", entityId: { in: evidence.map((row) => row.id) } } });
+    await db.deliveryEvidenceDecision.deleteMany({ where: { tenantId: { in: tenantIds } } });
     await db.deliveryEvidence.deleteMany({ where: { tenantId: { in: tenantIds } } });
     await db.deliveryAssignment.deleteMany({ where: { deliveryId: { in: deliveryIds } } });
     await db.delivery.deleteMany({ where: { id: { in: deliveryIds } } });
@@ -110,6 +115,77 @@ describe.skipIf(!enabled)("sandbox evidence scoped PostgreSQL workflow", () => {
     finally { process.env.JATA_FOODS_ENV = "test"; }
   });
 
+  it("persists synthetic objects across test-adapter instances with authorized, audited content retrieval", async () => {
+    const root = await mkdtemp(join(tmpdir(), "jata-evidence-integration-"));
+    try {
+      const persistent = await LocalTestDeliveryEvidenceStore.open(root);
+      const result = await submitDeliveryEvidence(db, persistent, { ...context(a, a.submitter), assignmentId: a.assignmentId, kind: "PHOTO", bytes: Buffer.from(`persistent-${tag}`) });
+      const reopened = await LocalTestDeliveryEvidenceStore.open(root);
+      const reader = { ...context(a, a.reviewer), reference: result.reference };
+      expect(Buffer.from(await readDeliveryEvidenceBytes(db, reopened, reader)).toString()).toBe(`persistent-${tag}`);
+      await expect(readDeliveryEvidenceBytes(db, reopened, { ...context(b, b.reviewer), deliveryId: a.deliveryId, reference: result.reference })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+      await expect(transitionDeliveryEvidence(db, reopened, { ...context(b, b.reviewer), deliveryId: a.deliveryId, reference: result.reference, action: "REJECT", reasonCode: "OTHER" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+      const evidence = await db.deliveryEvidence.findFirstOrThrow({ where: { referenceHash: createHash("sha256").update(result.reference).digest("hex") } });
+      expect(await db.auditEvent.count({ where: { entityId: evidence.id, action: "DELIVERY_EVIDENCE_CONTENT_READ" } })).toBe(1);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("honors membership revocation and allows only a serially prior read during a concurrent revocation", async () => {
+    const result = await submit(a, `membership-${tag}`);
+    const reader = { ...context(a, a.reviewer), reference: result.reference };
+    const membershipKey = { tenantId_staffId: { tenantId: a.tenantId, staffId: a.reviewer.actorStaffUserId } };
+    const outcomes = await Promise.allSettled([
+      db.deliveryEvidenceMembership.update({ where: membershipKey, data: { active: false } }),
+      readDeliveryEvidence(db, store, reader),
+    ]);
+    expect(outcomes[0].status).toBe("fulfilled");
+    try {
+      await expect(readDeliveryEvidence(db, store, reader)).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+      await expect(transitionDeliveryEvidence(db, store, { ...reader, action: "REVIEW" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+      await expect(revokeDeliveryEvidenceReference(db, store, { ...reader, reasonCode: "ACCESS_REVOKED" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+      await expect(readDeliveryEvidence(db, store, { ...reader, tenantId: "" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    } finally { await db.deliveryEvidenceMembership.update({ where: membershipKey, data: { active: true } }); }
+  });
+
+  it("retains separate reviewer decisions and revokes a reference without deleting evidence", async () => {
+    const result = await submit(a, `decision-${tag}`);
+    const otherReviewer = await makeActor();
+    await db.deliveryEvidenceMembership.create({ data: { tenantId: a.tenantId, staffId: otherReviewer.actorStaffUserId, active: true, canReview: true } });
+    const reviewer = { ...context(a, a.reviewer), reference: result.reference };
+    const rejector = { ...context(a, otherReviewer), reference: result.reference };
+    await transitionDeliveryEvidence(db, store, { ...reviewer, action: "REVIEW" });
+    await transitionDeliveryEvidence(db, store, { ...rejector, action: "REJECT", reasonCode: "OTHER" });
+    const evidence = await db.deliveryEvidence.findFirstOrThrow({ where: { referenceHash: createHash("sha256").update(result.reference).digest("hex") } });
+    expect(evidence.reviewedById).toBe(a.reviewer.actorStaffUserId);
+    const decisions = await db.deliveryEvidenceDecision.findMany({ where: { evidenceId: evidence.id } });
+    expect(decisions.map((d) => [d.action, d.actorId])).toEqual(expect.arrayContaining([["REVIEWED", a.reviewer.actorStaffUserId], ["REJECTED", otherReviewer.actorStaffUserId]]));
+    await expect(revokeDeliveryEvidenceReference(db, store, { ...context(b, b.reviewer), deliveryId: a.deliveryId, reference: result.reference, reasonCode: "OTHER" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    expect(await revokeDeliveryEvidenceReference(db, store, { ...reviewer, reasonCode: "COMPROMISED" })).toEqual({ revoked: true });
+    await expect(readDeliveryEvidenceBytes(db, store, reviewer)).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    await expect(revokeDeliveryEvidenceReference(db, store, { ...reviewer, reasonCode: "COMPROMISED" })).rejects.toBeInstanceOf(DeliveryEvidenceRejectedError);
+    expect(await db.deliveryEvidence.count({ where: { id: evidence.id, referenceRevokedAt: now } })).toBe(1);
+    expect(await db.deliveryEvidenceDecision.count({ where: { evidenceId: evidence.id, action: "REFERENCE_REVOKED" } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { entityId: evidence.id, action: "DELIVERY_EVIDENCE_REFERENCE_REVOKED" } })).toBe(1);
+    expect(await store.read(a.tenantId, evidence.objectKey)).not.toBeNull();
+  });
+
+  it("detects one-sided audit tampering and decision deletion, but not privileged coordinated rewriting", async () => {
+    const result = await submit(a, `audit-integrity-${tag}`);
+    const reviewer = { ...context(a, a.reviewer), reference: result.reference };
+    await transitionDeliveryEvidence(db, store, { ...reviewer, action: "REVIEW" });
+    expect(await checkDeliveryEvidenceAudit(db, store, reviewer)).toEqual({ consistent: true, decisionsChecked: 1 });
+    const evidence = await db.deliveryEvidence.findFirstOrThrow({ where: { referenceHash: createHash("sha256").update(result.reference).digest("hex") } });
+    const event = await db.auditEvent.findFirstOrThrow({ where: { entityId: evidence.id, action: "DELIVERY_EVIDENCE_REVIEWED" } });
+    const decision = await db.deliveryEvidenceDecision.findFirstOrThrow({ where: { evidenceId: evidence.id } });
+    await expect(db.deliveryEvidenceDecision.create({ data: { evidenceId: evidence.id, tenantId: b.tenantId, deliveryId: a.deliveryId, actorId: b.reviewer.actorStaffUserId, action: "REVIEWED", correlationId: randomUUID() } })).rejects.toThrow();
+    await db.auditEvent.update({ where: { id: event.id }, data: { actorId: a.submitter.actorStaffUserId } });
+    expect((await checkDeliveryEvidenceAudit(db, store, reviewer)).consistent).toBe(false);
+    await db.auditEvent.update({ where: { id: event.id }, data: { actorId: a.reviewer.actorStaffUserId } });
+    expect((await checkDeliveryEvidenceAudit(db, store, reviewer)).consistent).toBe(true);
+    await db.deliveryEvidenceDecision.delete({ where: { id: decision.id } });
+    expect((await checkDeliveryEvidenceAudit(db, store, reviewer)).consistent).toBe(false);
+  });
+
   it("stores and audits only one of two concurrent duplicate submissions", async () => {
     const content = `duplicate-race-${tag}`;
     const outcomes = await Promise.allSettled([submit(a, content), submit(a, content)]);
@@ -128,6 +204,8 @@ describe.skipIf(!enabled)("sandbox evidence scoped PostgreSQL workflow", () => {
     const action = { ...context(a, a.reviewer), reference: result.reference, action: "REJECT" as const, reasonCode: "OTHER" as const };
     await expect(transitionDeliveryEvidence(failingDb, store, action)).rejects.toThrow("synthetic audit outage");
     expect((await readDeliveryEvidence(db, store, action)).state).toBe("SUBMITTED");
+    const before = await db.deliveryEvidence.findFirstOrThrow({ where: { referenceHash: createHash("sha256").update(result.reference).digest("hex") } });
+    expect(await db.deliveryEvidenceDecision.count({ where: { evidenceId: before.id } })).toBe(0);
     expect((await transitionDeliveryEvidence(db, store, action)).state).toBe("REJECTED");
     const evidence = await db.deliveryEvidence.findFirstOrThrow({ where: { referenceHash: createHash("sha256").update(result.reference).digest("hex") } });
     const event = await db.auditEvent.findFirstOrThrow({ where: { entityId: evidence.id, action: "DELIVERY_EVIDENCE_REJECTED" } });

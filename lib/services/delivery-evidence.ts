@@ -3,6 +3,8 @@ import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 import { isRecentMfaVerification } from "./staff-sessions";
 import { isDeliveryTransactionConflict } from "./delivery-transaction-conflict";
 import { MockDeliveryEvidenceStore, type DeliveryEvidenceStore } from "./delivery-evidence-storage";
+import { LocalTestDeliveryEvidenceStore } from "./delivery-evidence-local-test-storage";
+import { evidenceAuditConsistent } from "./delivery-evidence-audit-integrity";
 
 /** Internal sandbox only; no HTTP API, external storage or production verification. */
 export class DeliveryEvidenceRejectedError extends Error {
@@ -17,7 +19,9 @@ function checkBoundary(input: Context, store: DeliveryEvidenceStore): Date {
   const now = input.now ?? new Date();
   if (process.env.NODE_ENV === "production" || process.env.ENABLE_DELIVERY_EVIDENCE_SANDBOX !== "true" || process.env.DELIVERY_PROVIDER !== "mock" ||
       !["development", "test", "staging"].includes(process.env.JATA_FOODS_ENV ?? "") ||
-      !(store instanceof MockDeliveryEvidenceStore) || Object.getPrototypeOf(store) !== MockDeliveryEvidenceStore.prototype || !safeId(input.tenantId) || !safeId(input.deliveryId) ||
+      !((store instanceof MockDeliveryEvidenceStore && Object.getPrototypeOf(store) === MockDeliveryEvidenceStore.prototype) ||
+        (process.env.NODE_ENV === "test" && store instanceof LocalTestDeliveryEvidenceStore && Object.getPrototypeOf(store) === LocalTestDeliveryEvidenceStore.prototype)) ||
+      !safeId(input.tenantId) || !safeId(input.deliveryId) ||
       !safeId(input.actorStaffUserId) || !safeId(input.staffSessionId) ||
       typeof input.correlationId !== "string" || !/^[A-Za-z0-9_-]{16,64}$/.test(input.correlationId) ||
       !(input.mfaVerifiedAt instanceof Date) || !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now)) {
@@ -49,9 +53,10 @@ function validateReference(reference: unknown): asserts reference is string {
   }
 }
 
-async function audit(tx: Prisma.TransactionClient, input: Context, eventId: string, action: string, now: Date, reasonCode?: string) {
+async function audit(tx: Prisma.TransactionClient, input: Context, eventId: string, action: string, now: Date, reasonCode?: string, decisionId?: string) {
   await tx.auditEvent.create({ data: { actorId: input.actorStaffUserId, entityType: "DeliveryEvidence", entityId: eventId, action,
-    metadata: { tenantId: input.tenantId, deliveryId: input.deliveryId, correlationId: input.correlationId, ...(reasonCode ? { reasonCode } : {}) }, createdAt: now } });
+    metadata: { tenantId: input.tenantId, deliveryId: input.deliveryId, correlationId: input.correlationId,
+      ...(reasonCode ? { reasonCode } : {}), ...(decisionId ? { decisionId } : {}) }, createdAt: now } });
 }
 
 /** Returns a random opaque reference once; references alone confer no access. */
@@ -89,7 +94,7 @@ export async function submitDeliveryEvidence(db: PrismaClient, store: DeliveryEv
 async function scopedEvidence(tx: Prisma.TransactionClient, input: Context, reference: string, buyerId: string, now: Date) {
   const evidence = await tx.deliveryEvidence.findFirst({ where: { tenantId: input.tenantId, deliveryId: input.deliveryId, referenceHash: hash(reference) },
     include: { assignment: { include: { delivery: { include: { order: true } } } } } });
-  if (!evidence || evidence.referenceExpiresAt <= now || evidence.assignment.deliveryId !== input.deliveryId || evidence.assignment.delivery.order.buyerId !== buyerId) throw new DeliveryEvidenceRejectedError();
+  if (!evidence || evidence.referenceExpiresAt <= now || evidence.referenceRevokedAt || evidence.assignment.deliveryId !== input.deliveryId || evidence.assignment.delivery.order.buyerId !== buyerId) throw new DeliveryEvidenceRejectedError();
   return evidence;
 }
 
@@ -118,10 +123,14 @@ export async function transitionDeliveryEvidence(db: PrismaClient, store: Delive
           if (!bytes || bytes.byteLength !== evidence.sizeBytes || hash(bytes) !== evidence.digest) throw new DeliveryEvidenceRejectedError();
         }
         const state = input.action === "REVIEW" ? "REVIEWED" : input.action === "REJECT" ? "REJECTED" : "INTEGRITY_VERIFIED";
-        const changed = await tx.deliveryEvidence.updateMany({ where: { id: evidence.id, state: evidence.state }, data: { state,
-          ...(input.action === "REVIEW" || input.action === "REJECT" ? { reviewedById: input.actorStaffUserId, reviewedAt: now } : { verifiedAt: now }) } });
+        const changed = await tx.deliveryEvidence.updateMany({ where: { id: evidence.id, state: evidence.state, referenceRevokedAt: null }, data: { state,
+          ...(input.action === "REVIEW" ? { reviewedById: input.actorStaffUserId, reviewedAt: now } : {}),
+          ...(input.action === "VERIFY_INTEGRITY" ? { verifiedAt: now } : {}) } });
         if (changed.count !== 1) throw new DeliveryEvidenceRejectedError();
-        await audit(tx, input, evidence.id, `DELIVERY_EVIDENCE_${state}`, now, input.action === "REJECT" ? input.reasonCode : undefined);
+        const decision = await tx.deliveryEvidenceDecision.create({ data: { evidenceId: evidence.id, tenantId: input.tenantId,
+          deliveryId: input.deliveryId, actorId: input.actorStaffUserId, action: state, correlationId: input.correlationId,
+          ...(input.action === "REJECT" ? { reasonCode: input.reasonCode } : {}), createdAt: now } });
+        await audit(tx, input, evidence.id, `DELIVERY_EVIDENCE_${state}`, now, input.action === "REJECT" ? input.reasonCode : undefined, decision.id);
         return { state };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
@@ -130,6 +139,59 @@ export async function transitionDeliveryEvidence(db: PrismaClient, store: Delive
     }
   }
   throw new DeliveryEvidenceRejectedError();
+}
+
+/** Revocation denies future use without deleting evidence or changing its review state. */
+export async function revokeDeliveryEvidenceReference(db: PrismaClient, store: DeliveryEvidenceStore, input: Context & {
+  reference: string; reasonCode: "COMPROMISED" | "ACCESS_REVOKED" | "OTHER";
+}) {
+  const now = checkBoundary(input, store);
+  validateReference(input.reference);
+  if (!["COMPROMISED", "ACCESS_REVOKED", "OTHER"].includes(input.reasonCode)) throw new DeliveryEvidenceRejectedError();
+  return db.$transaction(async (tx) => {
+    const buyerId = await authorize(tx, input, now, "review");
+    const evidence = await scopedEvidence(tx, input, input.reference, buyerId, now);
+    if (evidence.submittedById === input.actorStaffUserId) throw new DeliveryEvidenceRejectedError();
+    const changed = await tx.deliveryEvidence.updateMany({ where: { id: evidence.id, referenceRevokedAt: null }, data: { referenceRevokedAt: now } });
+    if (changed.count !== 1) throw new DeliveryEvidenceRejectedError();
+    const decision = await tx.deliveryEvidenceDecision.create({ data: { evidenceId: evidence.id, tenantId: input.tenantId,
+      deliveryId: input.deliveryId, actorId: input.actorStaffUserId, action: "REFERENCE_REVOKED", correlationId: input.correlationId,
+      reasonCode: input.reasonCode, createdAt: now } });
+    await audit(tx, input, evidence.id, "DELIVERY_EVIDENCE_REFERENCE_REVOKED", now, input.reasonCode, decision.id);
+    return { revoked: true };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+}
+
+/** Returns a checked copy only after authorization and its access audit commit. */
+export async function readDeliveryEvidenceBytes(db: PrismaClient, store: DeliveryEvidenceStore, input: Context & { reference: string }) {
+  const now = checkBoundary(input, store);
+  validateReference(input.reference);
+  return db.$transaction(async (tx) => {
+    const buyerId = await authorize(tx, input, now, "read");
+    const evidence = await scopedEvidence(tx, input, input.reference, buyerId, now);
+    const bytes = await store.read(input.tenantId, evidence.objectKey);
+    if (!bytes || bytes.byteLength !== evidence.sizeBytes || hash(bytes) !== evidence.digest) throw new DeliveryEvidenceRejectedError();
+    await audit(tx, input, evidence.id, "DELIVERY_EVIDENCE_CONTENT_READ", now);
+    return Uint8Array.from(bytes);
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+}
+
+/** Detects mismatched decision/audit pairs; not tamper-proof against privileged writers. */
+export async function checkDeliveryEvidenceAudit(db: PrismaClient, store: DeliveryEvidenceStore, input: Context & { reference: string }) {
+  const now = checkBoundary(input, store);
+  validateReference(input.reference);
+  return db.$transaction(async (tx) => {
+    const buyerId = await authorize(tx, input, now, "review");
+    const evidence = await scopedEvidence(tx, input, input.reference, buyerId, now);
+    const [decisions, events] = await Promise.all([
+      tx.deliveryEvidenceDecision.findMany({ where: { evidenceId: evidence.id } }),
+      tx.auditEvent.findMany({ where: { entityType: "DeliveryEvidence", entityId: evidence.id,
+        action: { in: ["DELIVERY_EVIDENCE_SUBMITTED", "DELIVERY_EVIDENCE_REVIEWED", "DELIVERY_EVIDENCE_REJECTED", "DELIVERY_EVIDENCE_INTEGRITY_VERIFIED", "DELIVERY_EVIDENCE_REFERENCE_REVOKED"] } } }),
+    ]);
+    const consistent = evidenceAuditConsistent(evidence, decisions, events);
+    await audit(tx, input, evidence.id, "DELIVERY_EVIDENCE_AUDIT_CHECKED", now);
+    return { consistent, decisionsChecked: decisions.length };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
 export async function readDeliveryEvidence(db: PrismaClient, store: DeliveryEvidenceStore, input: Context & { reference: string }) {

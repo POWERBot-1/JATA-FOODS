@@ -1,5 +1,7 @@
-// The future trusted adapter contract. This interface does not imply that an
-// implementation has been approved, is durable, encrypted or tamper-resistant.
+// Adapter contract: production implementations must separately prove durable,
+// versioned retention, tenant-scoped authorization, integrity checks, safe
+// deletion, encryption, availability and recovery. This interface grants none
+// of those properties. Callers must authorize access before invoking it.
 export interface DeliveryEvidenceStore {
   put(tenantId: string, objectKey: string, bytes: Uint8Array): Promise<void>;
   read(tenantId: string, objectKey: string): Promise<Uint8Array | null>;

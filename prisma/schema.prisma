@@ -161,6 +161,12 @@ enum DeliveryEvidenceKind {
   HANDOVER_STATEMENT
   PHOTO
 }
+enum DeliveryEvidenceDecisionType {
+  REVIEWED
+  REJECTED
+  INTEGRITY_VERIFIED
+  REFERENCE_REVOKED
+}
 
 enum ConsentChannel {
   WHATSAPP
@@ -193,6 +199,7 @@ model StaffUser {
   evidenceMemberships DeliveryEvidenceMembership[]
   evidenceSubmissions DeliveryEvidence[] @relation("EvidenceSubmitter")
   evidenceReviews DeliveryEvidence[] @relation("EvidenceReviewer")
+  evidenceDecisions DeliveryEvidenceDecision[]
   supplierReferralCodes SupplierReferralCode[]
   deliveryPartnerReviews DeliveryPartner[] @relation("DeliveryPartnerReviewer")
   deliveryPartnerApprovals DeliveryPartner[] @relation("DeliveryPartnerApprover")
@@ -717,6 +724,7 @@ model DeliveryEvidence {
   state         DeliveryEvidenceState @default(SUBMITTED)
   referenceHash String @unique
   referenceExpiresAt DateTime
+  referenceRevokedAt DateTime?
   objectKey     String @unique
   digest        String
   sizeBytes     Int
@@ -730,8 +738,27 @@ model DeliveryEvidence {
   assignment    DeliveryAssignment @relation(fields: [assignmentId, deliveryId], references: [id, deliveryId])
   submittedBy   StaffUser @relation("EvidenceSubmitter", fields: [submittedById], references: [id])
   reviewedBy    StaffUser? @relation("EvidenceReviewer", fields: [reviewedById], references: [id])
+  decisions     DeliveryEvidenceDecision[]
+  @@unique([id, tenantId, deliveryId])
   @@unique([tenantId, digest])
   @@index([tenantId, deliveryId, state])
+}
+
+// Decision records retain actor, tenant and delivery linkage; not immutable without DB controls.
+model DeliveryEvidenceDecision {
+  id            String @id @default(cuid())
+  evidenceId    String
+  tenantId      String
+  deliveryId    String
+  actorId       String
+  action        DeliveryEvidenceDecisionType
+  reasonCode    String?
+  correlationId String
+  createdAt     DateTime @default(now())
+  evidence      DeliveryEvidence @relation(fields: [evidenceId, tenantId, deliveryId], references: [id, tenantId, deliveryId], onDelete: Restrict)
+  actor         StaffUser @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  @@index([tenantId, deliveryId, createdAt])
+  @@index([evidenceId, createdAt])
 }
 
 model DeliveryTrackingEvent {
