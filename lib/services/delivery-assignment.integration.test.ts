@@ -139,6 +139,21 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     expect((await sweepExpiredDeliveryAssignments(db, { limit: 50, now: issued.expiresAt })).expired).toBe(0);
   });
 
+  it("rolls back a failed expiry audit and recovers on the next sweep", async () => {
+    const deliveryId = await job(), issued = await offer(deliveryId, await driver());
+    const failingDb = db.$extends({ query: { auditEvent: { async create({ args, query }) {
+      if (args.data.entityId === issued.assignmentId && args.data.action === "DELIVERY_ASSIGNMENT_EXPIRED") throw new Error("synthetic expiry audit outage");
+      return query(args);
+    } } } }) as unknown as PrismaClient;
+    await expect(sweepExpiredDeliveryAssignments(failingDb, { limit: 50, now: issued.expiresAt })).rejects.toThrow("synthetic expiry audit outage");
+    expect((await db.deliveryAssignment.findUniqueOrThrow({ where: { id: issued.assignmentId } })).status).toBe("OFFERED");
+    expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe("ASSIGNED");
+    expect(await db.deliveryTrackingEvent.count({ where: { assignmentId: issued.assignmentId, noteCode: "DRIVER_OFFER_EXPIRED" } })).toBe(0);
+    await sweepExpiredDeliveryAssignments(db, { limit: 50, now: issued.expiresAt });
+    expect((await db.deliveryAssignment.findUniqueOrThrow({ where: { id: issued.assignmentId } })).status).toBe("EXPIRED");
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_ASSIGNMENT_EXPIRED" } })).toBe(1);
+  });
+
   it("sweeping a stale offer does not reset a newer assignment", async () => {
     const deliveryId = await job(), old = await offer(deliveryId, await driver());
     const replacementDriver = await driver(), replacement = await offer(deliveryId, replacementDriver, old.expiresAt);
@@ -270,6 +285,30 @@ describe.skipIf(!enabled)("PostgreSQL delivery jobs and assignment responses", (
     await offer(deliveryId, await driver());
     expect((await transitionDelivery(db, cancellation)).replayed).toBe(true);
     expect((await db.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).status).toBe("ASSIGNED");
+  });
+
+  it("keeps a failed post-pickup job in custody until staff-attested return", async () => {
+    const deliveryId = await job(), driverId = await driver(), issued = await offer(deliveryId, driverId);
+    await respond(issued.assignmentId, issued.responseToken, "ACCEPT");
+    const common = { deliveryId, assignmentId: issued.assignmentId, ...actor() };
+    await transitionDelivery(db, { ...common, action: "PICK_UP" });
+    const fail = { ...common, action: "FAIL" as const, reasonCode: "DAMAGED" as const };
+    expect((await transitionDelivery(db, fail)).status).toBe("FAILED");
+    expect((await transitionDelivery(db, fail)).replayed).toBe(true);
+    await expect(transitionDelivery(db, { ...fail, reasonCode: "OTHER" })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+    expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("BUSY");
+    await expect(offer(deliveryId, await driver())).rejects.toThrow();
+    const returned = { ...common, action: "RETURN" as const, returnEvidenceRef: "returns/test-123", goodsReturnedConfirmed: true as const };
+    const [a, b] = await Promise.all([transitionDelivery(db, returned), transitionDelivery(db, returned)]);
+    expect([a, b].filter((item) => !item.replayed)).toHaveLength(1);
+    await expect(transitionDelivery(db, { ...returned, returnEvidenceRef: "returns/other-123" })).rejects.toBeInstanceOf(DeliveryTransitionRejectedError);
+    const delivery = await db.delivery.findUniqueOrThrow({ where: { id: deliveryId }, include: { order: true } });
+    expect(delivery.status).toBe("RETURNED");
+    // Returned goods need separate inventory and customer-service handling; no refund or restock is inferred.
+    expect(delivery.order.status).toBe("DISPATCHED");
+    expect((await db.deliveryDriver.findUniqueOrThrow({ where: { id: driverId } })).availabilityStatus).toBe("UNAVAILABLE");
+    expect(await db.auditEvent.count({ where: { entityId: issued.assignmentId, action: "DELIVERY_RETURN" } })).toBe(1);
+    expect(await db.deliveryTrackingEvent.count({ where: { assignmentId: issued.assignmentId, noteCode: "STAFF_RETURN" } })).toBe(1);
   });
 
   it("reconfirms an eligible driver's availability exactly once after cancellation", async () => {

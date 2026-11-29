@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isRecentMfaVerification } from "./staff-sessions";
 
@@ -5,7 +6,9 @@ type Action =
   | { action: "PICK_UP" }
   | { action: "IN_TRANSIT" }
   | { action: "COMPLETE"; proofOfDeliveryRef: string; recipientAcknowledged: true }
-  | { action: "CANCEL"; reasonCode: "DRIVER_UNAVAILABLE" | "DISPATCH_ERROR" | "OTHER" };
+  | { action: "CANCEL"; reasonCode: "DRIVER_UNAVAILABLE" | "DISPATCH_ERROR" | "OTHER" }
+  | { action: "FAIL"; reasonCode: "CUSTOMER_UNAVAILABLE" | "DAMAGED" | "OTHER" }
+  | { action: "RETURN"; returnEvidenceRef: string; goodsReturnedConfirmed: true };
 
 export class DeliveryTransitionRejectedError extends Error {
   constructor() {
@@ -26,16 +29,20 @@ export async function transitionDelivery(db: PrismaClient, input: Action & {
   const now = input.now ?? new Date();
   if (!input.assignmentId.trim() || !input.deliveryId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
       !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now) ||
-      !["PICK_UP", "IN_TRANSIT", "COMPLETE", "CANCEL"].includes(input.action)) {
+      !["PICK_UP", "IN_TRANSIT", "COMPLETE", "CANCEL", "FAIL", "RETURN"].includes(input.action)) {
     throw new DeliveryTransitionRejectedError();
   }
   if (input.action === "COMPLETE" && (input.recipientAcknowledged !== true ||
       typeof input.proofOfDeliveryRef !== "string" ||
       !/^[A-Za-z0-9/_ .-]{8,512}$/.test(input.proofOfDeliveryRef) ||
       input.proofOfDeliveryRef.trim() !== input.proofOfDeliveryRef)) throw new DeliveryTransitionRejectedError();
-  if (input.action === "CANCEL" && !["DRIVER_UNAVAILABLE", "DISPATCH_ERROR", "OTHER"].includes(input.reasonCode)) {
+  if ((input.action === "CANCEL" && !["DRIVER_UNAVAILABLE", "DISPATCH_ERROR", "OTHER"].includes(input.reasonCode)) ||
+      (input.action === "FAIL" && !["CUSTOMER_UNAVAILABLE", "DAMAGED", "OTHER"].includes(input.reasonCode))) {
     throw new DeliveryTransitionRejectedError();
   }
+  if (input.action === "RETURN" && (input.goodsReturnedConfirmed !== true || typeof input.returnEvidenceRef !== "string" ||
+      !/^[A-Za-z0-9/_ .-]{8,512}$/.test(input.returnEvidenceRef) ||
+      input.returnEvidenceRef.trim() !== input.returnEvidenceRef)) throw new DeliveryTransitionRejectedError();
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       return await db.$transaction(async (tx) => {
@@ -71,9 +78,20 @@ export async function transitionDelivery(db: PrismaClient, input: Action & {
             delivery.proofOfDeliveryRef === input.proofOfDeliveryRef) return result("DELIVERED", true);
         if (input.action === "PICK_UP" && assignment.status === "ACCEPTED" && delivery.status === "PICKED_UP") return result("PICKED_UP", true);
         if (input.action === "IN_TRANSIT" && assignment.status === "ACCEPTED" && delivery.status === "IN_TRANSIT") return result("IN_TRANSIT", true);
+        if (input.action === "FAIL" && assignment.status === "ACCEPTED" && delivery.status === "FAILED") {
+          const event = await tx.auditEvent.findFirst({ where: { entityType: "DeliveryAssignment", entityId: assignment.id, action: "DELIVERY_FAIL" }, select: { metadata: true } });
+          if (event?.metadata && typeof event.metadata === "object" && !Array.isArray(event.metadata) && event.metadata.reasonCode === input.reasonCode) return result("FAILED", true);
+          throw new DeliveryTransitionRejectedError();
+        }
+        if (input.action === "RETURN" && assignment.status === "CANCELLED" && delivery.status === "RETURNED") {
+          const event = await tx.auditEvent.findFirst({ where: { entityType: "DeliveryAssignment", entityId: assignment.id, action: "DELIVERY_RETURN" }, select: { metadata: true } });
+          const hash = createHash("sha256").update(input.returnEvidenceRef).digest("hex");
+          if (event?.metadata && typeof event.metadata === "object" && !Array.isArray(event.metadata) && event.metadata.returnEvidenceHash === hash) return result("RETURNED", true);
+          throw new DeliveryTransitionRejectedError();
+        }
         if (delivery.driverReference !== assignment.driverId) throw new DeliveryTransitionRejectedError();
 
-        let next: "PENDING" | "PICKED_UP" | "IN_TRANSIT" | "DELIVERED";
+        let next: "PENDING" | "PICKED_UP" | "IN_TRANSIT" | "DELIVERED" | "FAILED" | "RETURNED";
         if (input.action === "CANCEL") {
           if (!((assignment.status === "OFFERED" && delivery.status === "ASSIGNED") ||
                 (assignment.status === "ACCEPTED" && delivery.status === "ACCEPTED")) ||
@@ -85,21 +103,27 @@ export async function transitionDelivery(db: PrismaClient, input: Action & {
         } else if (input.action === "IN_TRANSIT") {
           if (assignment.status !== "ACCEPTED" || delivery.status !== "PICKED_UP" || delivery.order.status !== "DISPATCHED") throw new DeliveryTransitionRejectedError();
           next = "IN_TRANSIT";
-        } else {
+        } else if (input.action === "COMPLETE") {
           if (assignment.status !== "ACCEPTED" || delivery.status !== "IN_TRANSIT" || delivery.order.status !== "DISPATCHED") throw new DeliveryTransitionRejectedError();
           next = "DELIVERED";
+        } else if (input.action === "FAIL") {
+          if (assignment.status !== "ACCEPTED" || !["PICKED_UP", "IN_TRANSIT"].includes(delivery.status) || delivery.order.status !== "DISPATCHED") throw new DeliveryTransitionRejectedError();
+          next = "FAILED";
+        } else {
+          if (assignment.status !== "ACCEPTED" || delivery.status !== "FAILED" || delivery.order.status !== "DISPATCHED") throw new DeliveryTransitionRejectedError();
+          next = "RETURNED";
         }
 
-        if ((input.action === "CANCEL" && assignment.status === "ACCEPTED") || input.action === "COMPLETE") {
+        if ((input.action === "CANCEL" && assignment.status === "ACCEPTED") || input.action === "COMPLETE" || input.action === "RETURN") {
           const other = await tx.deliveryAssignment.findFirst({ where: { id: { not: assignment.id }, driverId: assignment.driverId, status: "ACCEPTED" }, select: { id: true } });
           if (other) throw new DeliveryTransitionRejectedError();
           // A driver must explicitly reconfirm availability after a job; do not revive suspended drivers.
           await tx.deliveryDriver.updateMany({ where: { id: assignment.driverId, availabilityStatus: "BUSY" }, data: { availabilityStatus: "UNAVAILABLE", availabilityConfirmedAt: null } });
         }
-        if (input.action === "CANCEL" || input.action === "COMPLETE") {
+        if (input.action === "CANCEL" || input.action === "COMPLETE" || input.action === "RETURN") {
           await tx.deliveryAssignment.update({ where: { id: assignment.id }, data: {
-            status: input.action === "CANCEL" ? "CANCELLED" : "COMPLETED",
-            ...(input.action === "COMPLETE" ? { completedAt: now } : {}),
+            status: input.action === "COMPLETE" ? "COMPLETED" : "CANCELLED",
+            ...(input.action === "COMPLETE" || input.action === "RETURN" ? { completedAt: now } : {}),
             responseTokenHash: null, responseTokenExpiresAt: null,
           } });
         }
@@ -120,7 +144,8 @@ export async function transitionDelivery(db: PrismaClient, input: Action & {
         await tx.auditEvent.create({ data: {
           actorId: actor.id, action: `DELIVERY_${input.action}`, entityType: "DeliveryAssignment", entityId: assignment.id,
           metadata: { deliveryId: assignment.deliveryId, driverId: assignment.driverId, fromStatus: delivery.status, toStatus: next,
-            ...(input.action === "CANCEL" ? { reasonCode: input.reasonCode } : {}) }, createdAt: now,
+            ...(input.action === "CANCEL" || input.action === "FAIL" ? { reasonCode: input.reasonCode } : {}),
+            ...(input.action === "RETURN" ? { returnEvidenceHash: createHash("sha256").update(input.returnEvidenceRef).digest("hex"), attestedReturned: true } : {}) }, createdAt: now,
         } });
         return result(next, false);
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });

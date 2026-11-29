@@ -59,6 +59,10 @@ export async function POST(request: NextRequest, context: { params: Promise<{ de
       result = await transitionDelivery(db, { ...common, action: "COMPLETE", proofOfDeliveryRef: data.proofOfDeliveryRef, recipientAcknowledged: true });
     } else if (data.action === "CANCEL" && (data.reasonCode === "DRIVER_UNAVAILABLE" || data.reasonCode === "DISPATCH_ERROR" || data.reasonCode === "OTHER")) {
       result = await transitionDelivery(db, { ...common, action: "CANCEL", reasonCode: data.reasonCode });
+    } else if (data.action === "FAIL" && (data.reasonCode === "CUSTOMER_UNAVAILABLE" || data.reasonCode === "DAMAGED" || data.reasonCode === "OTHER")) {
+      result = await transitionDelivery(db, { ...common, action: "FAIL", reasonCode: data.reasonCode });
+    } else if (data.action === "RETURN" && typeof data.returnEvidenceRef === "string" && data.goodsReturnedConfirmed === true) {
+      result = await transitionDelivery(db, { ...common, action: "RETURN", returnEvidenceRef: data.returnEvidenceRef, goodsReturnedConfirmed: true });
     } else return json({ updated: false }, 400);
     return json({ updated: true, ...result }, 200);
   } catch (error) {
