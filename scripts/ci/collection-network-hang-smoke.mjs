@@ -56,18 +56,36 @@ export async function collectionNetworkHangSmoke() {
     // Allow the query through, but withhold its database response. The 9-second
     // application wait must not free its slot while the driver is still waiting.
     mode = 'stall-query';
-    const waiting = Array.from({ length: 8 }, () => fetch(`${base}/api/collections/eggs?page=1`, { signal: AbortSignal.timeout(16000) }));
-    const stalled = await Promise.all(waiting);
-    for (const response of stalled) { assert.equal(response.status, 503); assert.equal((await response.json()).error, 'timeout'); }
+    const controllers = Array.from({ length: 8 }, () => new AbortController());
+    const waiting = controllers.map(controller => fetch(`${base}/api/collections/eggs?page=1`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(22000)]) }).catch(error => error));
+    const heldBy = Date.now() + 6000;
+    while ([...connections].filter(c => c.hold).length < 8 && Date.now() < heldBy) await delay(50);
     assert.equal([...connections].filter(c => c.hold).length, 8, 'expected eight withheld query responses');
-    const busy = await fetch(`${base}/api/collections/eggs?page=1`); assert.equal(busy.status, 503); assert.equal((await busy.json()).error, 'busy');
+    // Disconnect half the HTTP clients only after their reads have entered the proxy.
+    controllers.slice(0, 4).forEach(controller => controller.abort());
+    const aborted = await Promise.all(waiting.slice(0, 4));
+    assert(aborted.every(error => error.name === 'AbortError'));
+    const checkBusy = async () => {
+      const response = await fetch(`${base}/api/collections/eggs?page=1`, { signal: AbortSignal.timeout(5000) });
+      assert.equal(response.status, 503); assert.equal((await response.json()).error, 'busy');
+    };
+    await checkBusy();
+    const stalled = await Promise.all(waiting.slice(4));
+    for (const response of stalled) { assert.equal(response.status, 503); assert.equal((await response.json()).error, 'timeout'); }
+    // Continue withholding well past the application wait: neither caller timeout
+    // nor disconnect is permission to admit more work while promises are pending.
+    await delay(6000);
+    assert.equal([...connections].filter(c => c.hold).length, 8);
+    await checkBusy();
     mode = 'forward';
     for (const connection of connections) { connection.hold = false; for (const data of connection.buffered) connection.socket.write(data); connection.buffered = []; }
     const untilRecovered = Date.now() + 6000; let final;
-    do { final = await fetch(`${base}/api/collections/eggs?page=1`); if (final.status !== 200) await delay(100); } while (final.status !== 200 && Date.now() < untilRecovered);
+    do { final = await fetch(`${base}/api/collections/eggs?page=1`, { signal: AbortSignal.timeout(5000) }); if (final.status !== 200) await delay(100); } while (final.status !== 200 && Date.now() < untilRecovered);
     assert.equal(final.status, 200, 'capacity did not recover after withheld responses were delivered');
+    const concurrent = await Promise.all(Array.from({ length: 8 }, () => fetch(`${base}/api/collections/eggs?page=1`, { signal: AbortSignal.timeout(10000) })));
+    assert(concurrent.every(response => response.status === 200), `concurrent recovery statuses: ${concurrent.map(response => response.status)}`);
     assert(maximum <= 8, `pool exceeded 8 concurrent sockets: ${maximum}`);
-    console.log(`PASS: DB handshake timeouts closed sockets; withheld query responses retained 8 slots until delivery; local proxy recovery (max ${maximum} sockets)`);
+    console.log(`PASS: local DB proxy handshake cleanup; eight withheld responses survive four client disconnects and 15s stall; capacity and eight concurrent reads recover (max ${maximum} sockets)`);
   } finally {
     if (proc.exitCode === null && proc.signalCode === null) { proc.kill('SIGTERM'); await exited; }
     for (const socket of sockets) socket.destroy();
