@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isTransactionConflict } from "./transaction-conflict";
 import { Prisma, PrismaClient, type SupplierAcquisitionSource } from "@/generated/prisma/client";
 
 export interface SubmitSupplierApplicationInput {
@@ -187,7 +188,7 @@ export async function submitSupplierApplication(
         return response;
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && attempt < 2) {
+      if (isTransactionConflict(error) && attempt < 2) {
         await new Promise((resolve) => setTimeout(resolve, 20 * (attempt + 1)));
         continue;
       }

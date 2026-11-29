@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { isTransactionConflict } from "./transaction-conflict";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isRecentMfaVerification } from "./staff-sessions";
 
@@ -91,7 +92,7 @@ export async function createSupplierReferralLink(
         return { referralCodeId: referral.id, token, expiresAt, maxUses };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && attempt < 2) {
+      if (isTransactionConflict(error) && attempt < 2) {
         await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
         continue;
       }

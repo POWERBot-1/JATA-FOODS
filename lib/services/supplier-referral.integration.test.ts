@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient } from "../db";
 import { createSupplierReferralLink, SupplierReferralLinkRejectedError } from "./create-supplier-referral-link";
@@ -193,4 +193,30 @@ describe.skipIf(!enabled)("PostgreSQL supplier referral links", () => {
       idempotencyKey: idempotencyKeys[1],
     })).rejects.toBeInstanceOf(SupplierApplicationConflictError);
   });
+  it("serializes competing retries of one referral application without double consumption", async () => {
+    const link = await createSupplierReferralLink(db, { label: "Synthetic race", maxUses: 1, actorStaffUserId: staffUserId, staffSessionId, mfaVerifiedAt: now, now });
+    const phoneE164 = `+1999${String(randomInt(100000000, 999999999))}`;
+    const key = `synthetic-referral-${randomUUID()}`;
+    const input = { legalName: "Synthetic referral race", supplierType: "TEST", productCategories: ["TEST"], phoneE164,
+      county: "Test", locality: "Test", acquisitionSource: "REFERRAL" as const, referralCodeId: link.referralCodeId, idempotencyKey: key, now };
+    try {
+      const results = await Promise.allSettled([submitSupplierApplication(db, input), submitSupplierApplication(db, input)]);
+      expect(results.every((r) => r.status === "fulfilled")).toBe(true);
+      const values = results.flatMap((r) => r.status === "fulfilled" ? [r.value] : []);
+      expect(new Set(values.map((v) => v.supplierId)).size).toBe(1);
+      expect(values.filter((v) => !v.replayed)).toHaveLength(1);
+      expect((await db.supplierReferralCode.findUniqueOrThrow({ where: { id: link.referralCodeId } })).useCount).toBe(1);
+      expect(await db.auditEvent.count({ where: { entityType: "Supplier", entityId: values[0].supplierId, action: "SUPPLIER_APPLICATION_SUBMITTED" } })).toBe(1);
+    } finally {
+      const supplier = await db.supplier.findUnique({ where: { phoneE164 } });
+      if (supplier) {
+        await db.auditEvent.deleteMany({ where: { entityType: "Supplier", entityId: supplier.id } });
+        await db.supplier.delete({ where: { id: supplier.id } });
+      }
+      await db.idempotencyRecord.deleteMany({ where: { scope: "supplier.application", key } });
+      await db.auditEvent.deleteMany({ where: { entityType: "SupplierReferralCode", entityId: link.referralCodeId } });
+      await db.supplierReferralCode.delete({ where: { id: link.referralCodeId } });
+    }
+  });
+
 });
