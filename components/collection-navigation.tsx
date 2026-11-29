@@ -76,6 +76,7 @@ export function CollectionNavigation({ children }: { children: ReactNode }) {
   }
   function dismissProgress() {
     const wasFocused = progressRoot.current?.contains(document.activeElement);
+    nextProgressFocus.current = null;
     cancel(); setProgress(null);
     if (wasFocused) requestAnimationFrame(() => requestFocus.current?.focus());
   }
@@ -85,6 +86,12 @@ export function CollectionNavigation({ children }: { children: ReactNode }) {
     nextProgressFocus.current = null;
     progressRoot.current?.querySelector<HTMLButtonElement>(`[data-progress-focus="${target}"]`)?.focus();
   }, [progress]);
+  // Focus only after React has committed the new collection heading to the DOM.
+  useEffect(() => {
+    if (!view) return;
+    window.scrollTo(0, 0);
+    document.getElementById("collection-heading")?.focus();
+  }, [view]);
 
   function cancel() {
     const request = current.current;
@@ -124,9 +131,9 @@ export function CollectionNavigation({ children }: { children: ReactNode }) {
           history.pushState(null, "", `${location.pathname}${location.search}${key}`);
           lastLocation.current = location.href;
         }
+        nextProgressFocus.current = null;
         viewRef.current = payload; setView(payload); setProgress(null);
         document.title = `${collections.find(c => c.slug === target.slug)?.name} | JATA FOODS`;
-        requestAnimationFrame(() => { window.scrollTo(0, 0); document.getElementById("collection-heading")?.focus(); });
       } catch {
         if (current.current?.controller !== controller) return;
         focusProgressOnChange("retry"); cancel(); setProgress({ target, phase: "failed" });
@@ -134,7 +141,7 @@ export function CollectionNavigation({ children }: { children: ReactNode }) {
     })();
   }
   function restoreHome(focus: boolean) {
-    cancel(); desired.current = null; viewRef.current = null; setView(null); setProgress(null);
+    cancel(); nextProgressFocus.current = null; desired.current = null; viewRef.current = null; setView(null); setProgress(null);
     document.title = "JATA FOODS | Your Kitchen. Our Supply.";
     if (focus) requestAnimationFrame(() => originFocus.current?.focus());
   }
