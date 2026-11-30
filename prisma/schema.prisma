@@ -134,6 +134,13 @@ enum SupplierReceiptStatus {
   REJECTED
   CANCELLED
 }
+
+enum StockReservationStatus {
+  ACTIVE
+  RELEASED
+  CONSUMED
+  EXPIRED
+}
 enum DeliveryStatus {
   PENDING
   ASSIGNED
@@ -531,6 +538,9 @@ model PurchaseOrder {
   total          Decimal            @db.Decimal(12, 2)
   approvedById   String?
   approvedAt     DateTime?
+  acknowledgedAt DateTime?
+  acknowledgedByPrincipalId String?
+  acknowledgedByPrincipal CommercePrincipal? @relation("PurchaseOrderAcknowledgement", fields: [acknowledgedByPrincipalId], references: [id], onDelete: Restrict)
   supplier       Supplier           @relation(fields: [supplierId], references: [id])
   customerOrder  CustomerOrder?     @relation(fields: [customerOrderId], references: [id])
   lines          PurchaseOrderLine[]
@@ -560,6 +570,7 @@ model InventoryLocation {
   custodianSupplier Supplier? @relation("LocationCustodian", fields: [custodianSupplierId], references: [id], onDelete: Restrict)
   lots        StockLot[]
   movements   StockMovement[]
+  reservations StockReservation[]
   supplierReceipts SupplierStockReceipt[]
 }
 
@@ -574,6 +585,10 @@ model StockLot {
   lotCode         String
   quantityReceived Decimal    @db.Decimal(12, 3)
   quantityAvailable Decimal   @db.Decimal(12, 3)
+  quantityReserved Decimal   @default(0) @db.Decimal(12, 3)
+  qualityReleasedAt DateTime?
+  qualityReleasedByStaffUserId String?
+  qualityReleaseReference String?
   expiryAt        DateTime?
   receivedAt      DateTime    @default(now())
   status          LotStatus   @default(QUARANTINE)
@@ -581,8 +596,29 @@ model StockLot {
   product         Product     @relation(fields: [productId], references: [id])
   location        InventoryLocation @relation(fields: [locationId], references: [id])
   movements       StockMovement[]
+  reservations    StockReservation[]
   @@index([productId, status, expiryAt])
   @@unique([locationId, lotCode, productId])
+}
+
+
+model StockReservation {
+  id             String   @id @default(cuid())
+  idempotencyKey String   @unique
+  lotId          String
+  locationId     String
+  orderLineId    String?
+  quantity       Decimal  @db.Decimal(12, 3)
+  status         StockReservationStatus @default(ACTIVE)
+  expiresAt      DateTime
+  releasedAt     DateTime?
+  consumedAt     DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  lot            StockLot @relation(fields: [lotId], references: [id], onDelete: Restrict)
+  location       InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  @@index([lotId, status, expiresAt])
+  @@index([locationId, status])
 }
 
 model StockMovement {
@@ -1117,6 +1153,7 @@ model CommercePrincipal {
   supplierMemberships SupplierMembership[]
   supplierStockReceipts SupplierStockReceipt[]
   supplierAuditEvents SupplierAuditEvent[]
+  acknowledgedPurchaseOrders PurchaseOrder[] @relation("PurchaseOrderAcknowledgement")
   @@index([kind, status])
 }
 
