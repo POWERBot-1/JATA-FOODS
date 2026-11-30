@@ -18,6 +18,7 @@ const actor: BuyerAuthorizationContext = {
 };
 function makeDb() {
   const tx = {
+    commerceTenant: { findUnique: vi.fn().mockResolvedValue({ id: "tenant_1", buyerId: "buyer_1", status: "ACTIVE" }) },
     buyerInvitation: {
       findUnique: vi.fn(), update: vi.fn(),
     },
@@ -30,6 +31,7 @@ function makeDb() {
     tx,
     db: {
       ...tx,
+      commerceTenant: tx.commerceTenant,
       $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
     },
   };
