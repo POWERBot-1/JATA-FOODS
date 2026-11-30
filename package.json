@@ -12,6 +12,7 @@
     "db:generate": "prisma generate",
     "test": "vitest run",
     "test:watch": "vitest",
+    "demo:dual-commerce": "node scripts/ci/dual-commerce-demo.mjs",
     "whatsapp:preflight": "node scripts/whatsapp/preflight.mjs"
   },
   "dependencies": {
