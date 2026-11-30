@@ -1,4 +1,4 @@
-import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { PrismaClient } from "@/generated/prisma/client";
 import {
   createCommerceSessionToken,
   hashCommerceSessionToken,
@@ -6,8 +6,6 @@ import {
 } from "./commerce-session-crypto";
 
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
-
-type CommerceDb = PrismaClient | Prisma.TransactionClient;
 
 export interface VerifiedCommerceIdentity {
   /** Exact issuer and subject from a cryptographically verified OIDC assertion. */
