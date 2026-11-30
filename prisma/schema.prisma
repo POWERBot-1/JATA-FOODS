@@ -454,6 +454,7 @@ model SupplierProduct {
   priceValidUntil   DateTime?
   supplier          Supplier @relation(fields: [supplierId], references: [id])
   product           Product  @relation(fields: [productId], references: [id])
+  purchaseOrderLines PurchaseOrderLine[]
   updatedAt         DateTime @updatedAt
   @@unique([supplierId, productId])
   @@index([productId, available])
@@ -525,12 +526,14 @@ model OrderLine {
   specification  String?
   order          CustomerOrder  @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product        Product        @relation(fields: [productId], references: [id])
+  procurementLine PurchaseOrderLine?
   @@index([productId, fulfilmentMode])
 }
 
 model PurchaseOrder {
   id             String             @id @default(cuid())
   poNumber       String             @unique
+  procurementPlanKey String? @unique
   supplierId     String
   customerOrderId String?
   status         PurchaseOrderStatus @default(DRAFT)
@@ -553,11 +556,15 @@ model PurchaseOrderLine {
   id               String       @id @default(cuid())
   purchaseOrderId  String
   productId        String
+  customerOrderLineId String? @unique
+  supplierProductId String?
   quantity         Decimal      @db.Decimal(12, 3)
   unitCost         Decimal      @db.Decimal(12, 2)
   lineTotal        Decimal      @db.Decimal(12, 2)
   purchaseOrder    PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
   product          Product      @relation(fields: [productId], references: [id])
+  customerOrderLine OrderLine? @relation(fields: [customerOrderLineId], references: [id], onDelete: Restrict)
+  supplierProduct SupplierProduct? @relation(fields: [supplierProductId], references: [id], onDelete: Restrict)
 }
 
 model InventoryLocation {
