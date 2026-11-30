@@ -55,6 +55,18 @@ describe("WhatsApp buyer conversation identity and safety gates", () => {
     expect(db.whatsAppInboundMessage.updateMany).toHaveBeenCalled();
   });
 
+  it("routes unsupported content to a human instead of silently treating it as handled", async () => {
+    const { db, message } = setup();
+    message.kind = "unsupported";
+    message.text = "";
+    await expect(processWhatsAppInboundMessage(db, { providerMessageId: "wamid.test-1" }))
+      .resolves.toEqual({ outcome: "handoff", reason: "UNSUPPORTED_MESSAGE_TYPE" });
+    expect(db.whatsAppConversation.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      create: expect.objectContaining({ state: "HUMAN_HANDOFF", handoffReason: "UNSUPPORTED_MESSAGE_TYPE" }),
+    }));
+    expect(db.whatsAppInboundMessage.updateMany).toHaveBeenCalled();
+  });
+
   it("does not guess when a phone number matches multiple active buyer contacts", async () => {
     const contacts = [
       { id: "contact-1", buyerId: "buyer-1", isApprover: true },

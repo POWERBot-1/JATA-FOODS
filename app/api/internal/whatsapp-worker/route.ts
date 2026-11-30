@@ -43,16 +43,22 @@ export async function POST(request: NextRequest) {
       if (completed) result.completed += 1;
       else result.leaseLost += 1;
     } catch (error) {
-      const failure = await failOutboxEvent(db, {
-        id: event.id,
-        leaseToken: event.leaseToken,
-        scope,
-        error,
-        maxAttempts: 8,
-      });
-      if (failure === "rescheduled") result.rescheduled += 1;
-      else if (failure === "dead-lettered") result.deadLettered += 1;
-      else result.leaseLost += 1;
+      try {
+        const failure = await failOutboxEvent(db, {
+          id: event.id,
+          leaseToken: event.leaseToken,
+          scope,
+          error,
+          maxAttempts: 8,
+        });
+        if (failure === "rescheduled") result.rescheduled += 1;
+        else if (failure === "dead-lettered") result.deadLettered += 1;
+        else result.leaseLost += 1;
+      } catch {
+        // Do not surface database or webhook payload details. An expired lease
+        // is safely reclaimed by a later worker invocation.
+        return NextResponse.json({ error: "Worker temporarily unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } });
+      }
     }
   }
 

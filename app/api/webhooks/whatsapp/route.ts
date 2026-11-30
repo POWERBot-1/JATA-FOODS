@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { verifyWhatsAppWebhookToken } from "@/lib/integrations/whatsapp/cloud-api";
+import { resolveWhatsAppAppSecret, resolveWhatsAppPhoneNumberId, resolveWhatsAppVerifyToken, verifyWhatsAppWebhookToken } from "@/lib/integrations/whatsapp/cloud-api";
 import { ingestVerifiedWhatsAppWebhook, WhatsAppWebhookIngestError } from "@/lib/services/whatsapp-webhook-ingest";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-const MAX_WEBHOOK_BYTES = 3_000_000;
+// Meta documents webhook payloads up to 3 MB. Accept at least that much,
+// including the common binary-MiB interpretation, while still bounding memory.
+const MAX_WEBHOOK_BYTES = 3 * 1024 * 1024;
 
 function response(body: string, status: number, contentType = "application/json") {
   return new NextResponse(body, {
@@ -19,7 +21,7 @@ export async function GET(request: NextRequest) {
   const mode = params.get("hub.mode");
   const suppliedToken = params.get("hub.verify_token");
   const challenge = params.get("hub.challenge");
-  const expectedToken = process.env.WHATSAPP_VERIFY_TOKEN ?? "";
+  const expectedToken = resolveWhatsAppVerifyToken();
 
   if (mode !== "subscribe" || !challenge || challenge.length > 1024 ||
       !verifyWhatsAppWebhookToken(suppliedToken, expectedToken)) {
@@ -57,7 +59,7 @@ async function readBodyLimited(request: NextRequest): Promise<Buffer | null> {
 }
 
 export async function POST(request: NextRequest) {
-  if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) {
+  if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")) {
     return response("Unsupported media type", 415, "text/plain; charset=utf-8");
   }
   const declaredLength = Number(request.headers.get("content-length") ?? "0");
@@ -72,9 +74,9 @@ export async function POST(request: NextRequest) {
     const result = await ingestVerifiedWhatsAppWebhook(db, {
       rawBody,
       signatureHeader: request.headers.get("x-hub-signature-256"),
-      appSecret: process.env.WHATSAPP_APP_SECRET ?? "",
+      appSecret: resolveWhatsAppAppSecret(),
       businessPhoneE164: process.env.WHATSAPP_BUSINESS_PHONE_E164 ?? "",
-      phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID ?? "",
+      phoneNumberId: resolveWhatsAppPhoneNumberId(),
     });
     return response(result === "duplicate" ? "EVENT_ALREADY_RECEIVED" : "EVENT_ACCEPTED", 200, "text/plain; charset=utf-8");
   } catch (error) {

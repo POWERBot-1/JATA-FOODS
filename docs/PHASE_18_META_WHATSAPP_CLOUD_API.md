@@ -1,7 +1,7 @@
 # Phase 18 — official Meta WhatsApp Business Platform integration
 
 ## Provider choice
-JATA FOODS uses the official Meta WhatsApp Business Platform Cloud API. The Agent Messenger connector is not the application transport and is not treated as Meta Cloud API authorization. Do not use WhatsApp Web/QR-session automation for the production JATA FOODS customer channel.
+The intended provider is the official Meta WhatsApp Business Platform Cloud API; no live connection is established. The Agent Messenger connector is not the application transport and is not treated as Meta Cloud API authorization. Do not use WhatsApp Web/QR-session automation for the production JATA FOODS customer channel.
 
 ## Approved business number
 - User-supplied number: `0724317010`
@@ -11,15 +11,15 @@ JATA FOODS uses the official Meta WhatsApp Business Platform Cloud API. The Agen
 ## Implemented
 - Server-only Meta Graph API template transport. Graph API version, Phone Number ID and access token are runtime configuration; no version or credential is hardcoded.
 - Outbound sends are template-only. This avoids exposing free-form sends outside the customer-service window.
-- The transport fails closed unless both `WHATSAPP_PROVIDER=meta_cloud_api` and `ENABLE_LIVE_WHATSAPP=true`; the checked-in environment example keeps mock mode and live sending disabled.
-- Outbound service requires an active `MessagingConsent` row for the buyer, channel WHATSAPP and exact E.164 destination.
+- The owner-initiated service requires `WHATSAPP_PROVIDER=meta_cloud_api`, `ENABLE_LIVE_WHATSAPP=true` and `WHATSAPP_OUTBOUND_ENABLED=true`, plus the owner-confirmed `cloud_api` number location. The checked-in example keeps these paths disabled.
+- Outbound service requires an active `MessagingConsent` row for the buyer, channel WHATSAPP and exact E.164 destination, an unambiguous active contact, and no unreviewed phone-less inbound or recorded STOP.
 - GET webhook verification uses the Meta verify-token challenge.
 - POST webhook verification checks `X-Hub-Signature-256` HMAC-SHA256 against the raw request bytes using the Meta App Secret.
-- Request body is streamed with a 3 MB limit. Meta documents webhook retries for failed deliveries for up to seven days and warns that duplicate notifications can occur; exact-payload receipt deduplication is therefore enabled.
+- Request body is streamed with a 3 MiB application limit. Meta documents webhook retries for failed deliveries for up to seven days and warns that duplicate notifications can occur; exact-payload receipt deduplication is therefore enabled. Hosting limits are unverified.
 - Verified webhook payloads are persisted transactionally as an idempotent receipt and an OutboxEvent. Duplicate exact payloads return HTTP 200 without creating another event.
 - Webhook routing checks both the Meta Phone Number ID and the display number against the configured JATA FOODS number.
 - Template sends require recorded buyer opt-in; Meta requires opt-in and approved templates for messages outside the customer-service window.
-- No public message-send endpoint is exposed. No message is sent by webhook receipt.
+- The send endpoint is owner-authenticated, not public. No message is sent by webhook receipt. Coexistence synchronization and full business-scoped user ID support are not implemented and block activation.
 
 ## Required secret-manager configuration
 - `WHATSAPP_BUSINESS_PHONE_E164=+254724317010`
@@ -28,18 +28,18 @@ JATA FOODS uses the official Meta WhatsApp Business Platform Cloud API. The Agen
 - `WHATSAPP_ACCESS_TOKEN` — a server-side system-user token with least-privilege WhatsApp messaging permissions
 - `WHATSAPP_APP_SECRET` — Meta app secret used for webhook signatures
 - `WHATSAPP_VERIFY_TOKEN` — a unique random secret configured identically in the Meta webhook dashboard
-- Keep `WHATSAPP_PROVIDER=mock` and `ENABLE_LIVE_WHATSAPP=false` until the owner approves activation after verification.
+- Keep `WHATSAPP_PROVIDER=mock`, `ENABLE_LIVE_WHATSAPP=false` and `WHATSAPP_OUTBOUND_ENABLED=false` until the implementation gaps are resolved and the owner separately approves activation.
 
 Never commit any real credential to Git, paste it into chat, or expose it to browser code.
 
 ## Meta onboarding still required
 1. Confirm the Meta Business Portfolio and WhatsApp Business Account are controlled by JATA FOODS.
-2. Add/verify the supplied phone number in WhatsApp Manager. Confirm whether it is currently registered to WhatsApp Business App or another API provider before migration; do not deregister or migrate it without an explicit owner decision.
+2. Inspect the supplied phone number in WhatsApp Manager and confirm its actual registration/location. Do not add, verify, deregister or migrate it without an explicit owner-approved path.
 3. Complete business verification and display-name review if Meta requires them.
 4. Obtain the Phone Number ID, WABA ID and a durable system-user access token with `whatsapp_business_messaging` and the minimum additional permissions required for webhooks.
-5. Configure the HTTPS callback URL `/api/webhooks/whatsapp` and the same verify token in Meta Developers.
-6. Subscribe the app to the WABA webhook `messages` field.
-7. Provision the credentials through the deployment secret manager, then test Meta's webhook handshake and a controlled sandbox/test-recipient template.
+5. Only after an approved deployment and verified HTTPS, configure callback `/api/webhooks/whatsapp` and the verify token in Meta Developers with separate owner approval.
+6. After separate approval, subscribe the app to the WABA webhook `messages` field; unsupported coexistence fields require additional implementation first.
+7. After the gaps are resolved and the owner approves, provision credentials through the deployment secret manager, then test Meta's webhook handshake and a controlled sandbox/test-recipient template.
 8. Only after successful tests and explicit owner approval may live WhatsApp sending be enabled.
 
 ## Current boundaries
@@ -49,8 +49,9 @@ Never commit any real credential to Git, paste it into chat, or expose it to bro
 - No production environment variable was changed.
 - No WhatsApp message, campaign or notification was sent.
 - No marketing broadcast or free-form message route exists.
-- The webhook stores verified payloads in the outbox; downstream order/chat workflow processing is a subsequent phase.
-- Buyer consent is checked before template sending; opt-out processing and delivery-status reconciliation remain follow-up work.
+- Verified webhook payloads are persisted and queued for inbound handoff processing; buyer-scoped automation remains disabled.
+- Consent and STOP revocation are checked before owner-initiated template sending. Delivery statuses are persisted as events; no production activation or live reconciliation test has occurred.
+- The owner-only outbound and handoff endpoints require a verified recent-MFA session; outbound additionally requires three explicit switches. See the current provisioning runbook for scope and limitations.
 
 ## Acceptance checklist
 - [ ] Prisma schema validation and PostgreSQL CI (`db push`)
@@ -72,7 +73,7 @@ The Meta Business Portfolio belongs to the registered business, and the trading 
 | --- | --- | --- |
 | Registered legal identity (portfolio legal name) | **JATA ATLAS** | Meta business verification, portfolio legal name, payment/profile fields |
 | Trading / operating brand | **JATA FOODS** | Display name candidates, storefront copy, message templates |
-| Proprietor (Meta owner, verification submitter) | **Geoffrey Kariuki Gitanya** | Portfolio admin, identity verification |
+| Proprietor | Registered proprietor; personal details are intentionally omitted | Portfolio admin, identity verification |
 
 JATA FOODS must never be entered as a separately registered company, and a portfolio must not be created
 "for JATA FOODS" as though it were the legal person. Where Meta asks for the registered business name, the
@@ -85,10 +86,11 @@ Certificate of Registration and the business's KRA PIN certificate). A certifica
 does not support the submission and must not be uploaded; the correct document set is a precondition, not a
 workaround.
 
-The Certificate of Registration was supplied and assessed on 2026-11-30: business name, business number,
-proprietor and registered address all match the brief, and the instrument and issuing authority are the correct
-ones. It is **not stored in this repository** — the repository is public and the certificate is personal data.
-The business's own KRA PIN certificate remains outstanding.
+The owner supplied a registration certificate and the registered proprietor's KRA PIN certificate for
+assessment. JATA ATLAS is a sole proprietorship: the proprietor's personal KRA PIN is the correct tax
+identity for this business structure, not an unrelated third party's, and no corporate PIN should be
+requested. Keep the personal PIN, personal details and certificate images out of public files and Git.
+Only the owner may submit documents to Meta.
 
 ### Preflight
 
@@ -105,6 +107,8 @@ Boundaries this preflight deliberately keeps:
   OTP is not measurable without contacting Meta.
 - **Owner gates are `HUMAN`, not `PASS`.** Portfolio ownership, business verification, terms acceptance, OTP
   and display-name approval cannot be satisfied by configuration and are never inferred from a green run.
+- **Business-scoped user ID support remains blocked.** Owner assertions cannot substitute for the missing identity, consent and status implementation. This is a preflight-only finding, not a runtime kill switch; keep outbound disarmed.
 - **Live sending armed before the gates is a blocking fault**, not a warning.
-- **A number still on the WhatsApp Business mobile app blocks readiness.** Migration erases that app's chat
-  history and is an owner action.
+- **A number still on the WhatsApp Business mobile app blocks readiness until the path is confirmed.**
+  Coexistence eligibility and any migration effects must be checked with Meta; do not delete or disconnect
+  the app without explicit owner approval.

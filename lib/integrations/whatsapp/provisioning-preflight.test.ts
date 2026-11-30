@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import {
   evaluatePreflight,
@@ -11,13 +12,13 @@ import {
 } from "./provisioning-preflight";
 
 /**
- * A complete, plausible configuration. Every test starts from a *ready* baseline
- * and breaks exactly one thing, so a passing test proves that one check works
- * rather than that the aggregate happened to be false.
+ * A structurally complete, synthetic configuration. Meta connectivity is not
+ * tested, and business-scoped identity support remains an unconditional blocker.
+ * Individual tests inspect each finding rather than relying on the aggregate.
  */
 const READY_VALUES: Record<string, string> = {
   WHATSAPP_BUSINESS_PHONE_E164: "+254724317010",
-  WHATSAPP_NUMBER_CURRENT_LOCATION: "not_on_whatsapp",
+  WHATSAPP_NUMBER_CURRENT_LOCATION: "cloud_api",
   WHATSAPP_PHONE_NUMBER_ID: "109876543210987",
   WHATSAPP_CLOUD_API_VERSION: "v21.0",
   WHATSAPP_ACCESS_TOKEN: "EAAG" + "x".repeat(120),
@@ -40,13 +41,13 @@ function statusOf(report: ReturnType<typeof evaluatePreflight>, key: string) {
 }
 
 describe("WhatsApp provisioning preflight", () => {
-  it("passes a complete configuration with every owner gate acknowledged", () => {
+  it("keeps identity support blocked even with a complete configuration and all owner assertions", () => {
     const report = evaluatePreflight({
       values: READY_VALUES,
       ownerAssertions: ALL_GATES_ACKNOWLEDGED,
     });
-    expect(report.findings.filter((f) => f.status !== "PASS")).toEqual([]);
-    expect(report.ready).toBe(true);
+    expect(report.findings.filter((f) => f.status !== "PASS").map((f) => f.key)).toEqual(["business_scoped_identity"]);
+    expect(report.ready).toBe(false);
   });
 
   it("is not ready while any owner-only gate is outstanding, even if everything else passes", () => {
@@ -92,8 +93,11 @@ describe("WhatsApp provisioning preflight", () => {
     expect(statusOf(report, "number_migrated")).toBe("BLOCKED");
     expect(report.ready).toBe(false);
 
+    expect(report.findings.find((f) => f.key === "number_migrated")?.remedy).toMatch(/do not delete or disconnect/i);
     expect(statusOf(withValues({ WHATSAPP_NUMBER_CURRENT_LOCATION: undefined }), "number_migrated")).toBe("BLOCKED");
     expect(statusOf(withValues({ WHATSAPP_NUMBER_CURRENT_LOCATION: "cloud_api" }), "number_migrated")).toBe("PASS");
+    expect(statusOf(withValues({ WHATSAPP_NUMBER_CURRENT_LOCATION: "coexistence" }), "number_migrated")).toBe("BLOCKED");
+    expect(statusOf(withValues({ WHATSAPP_NUMBER_CURRENT_LOCATION: "not_on_whatsapp" }), "number_migrated")).toBe("BLOCKED");
   });
 
   it("treats live sending armed before the owner gates as a blocking fault", () => {
@@ -104,13 +108,15 @@ describe("WhatsApp provisioning preflight", () => {
     // Both switches are required: one alone must not arm anything.
     expect(statusOf(withValues({ WHATSAPP_PROVIDER: "meta_cloud_api" }), "live_sending_disarmed")).toBe("PASS");
     expect(statusOf(withValues({ ENABLE_LIVE_WHATSAPP: "true" }), "live_sending_disarmed")).toBe("PASS");
+    expect(statusOf(withValues({ WHATSAPP_OUTBOUND_ENABLED: "true" }), "live_sending_disarmed")).toBe("BLOCKED");
 
     const armedAndApproved = evaluatePreflight({
       values: { ...READY_VALUES, WHATSAPP_PROVIDER: "meta_cloud_api", ENABLE_LIVE_WHATSAPP: "true" },
       ownerAssertions: ALL_GATES_ACKNOWLEDGED,
     });
     expect(statusOf(armedAndApproved, "live_sending_disarmed")).toBe("PASS");
-    expect(armedAndApproved.ready).toBe(true);
+    expect(statusOf(armedAndApproved, "business_scoped_identity")).toBe("BLOCKED");
+    expect(armedAndApproved.ready).toBe(false);
   });
 
   it("never echoes a credential value, only its presence", () => {
@@ -129,6 +135,8 @@ describe("WhatsApp provisioning preflight", () => {
     const notes = report.notes.join(" ");
     expect(notes).toMatch(/not a statement about Meta/i);
     expect(notes).toMatch(/eligibility/i);
+    expect(notes).toMatch(/not a runtime kill switch/i);
+    expect(notes).toMatch(/outbound service can still be armed/i);
   });
 
   it("validates the individual shapes the runbook tells the operator to produce", () => {
@@ -139,7 +147,63 @@ describe("WhatsApp provisioning preflight", () => {
     expect(isVerifyToken("c".repeat(31))).toBe(false);
     expect(isVerifyToken("c".repeat(32))).toBe(true);
     expect(isAppSecret("f".repeat(32))).toBe(true);
+    expect(isAppSecret("f".repeat(257))).toBe(false);
     expect(isPhoneNumberId("12345")).toBe(true);
     expect(isPhoneNumberId("+254724317010")).toBe(false);
+  });
+});
+
+describe("preflight accepts the same aliases as the runtime", () => {
+  it("reports PASS when the values arrive only under META_* names", () => {
+    const metaOnly: Record<string, string> = {
+      WHATSAPP_BUSINESS_PHONE_E164: "+254724317010",
+      WHATSAPP_NUMBER_CURRENT_LOCATION: "cloud_api",
+      META_PHONE_NUMBER_ID: "109876543210987",
+      META_API_VERSION: "v21.0",
+      META_ACCESS_TOKEN: "EAAG" + "x".repeat(120),
+      META_APP_SECRET: "a".repeat(32),
+      META_VERIFY_TOKEN: "b".repeat(40),
+      WHATSAPP_PROVIDER: "mock",
+      ENABLE_LIVE_WHATSAPP: "false",
+    };
+    const report = evaluatePreflight({
+      values: metaOnly,
+      ownerAssertions: Object.fromEntries(HUMAN_GATES.map((g) => [g, true])) as never,
+    });
+    expect(report.findings.filter((f) => f.status !== "PASS").map((f) => f.key)).toEqual(["business_scoped_identity"]);
+    expect(report.ready).toBe(false);
+  });
+
+  it("prefers the existing repository name when both are present, so preflight matches runtime", () => {
+    const report = evaluatePreflight({
+      values: {
+        ...READY_VALUES,
+        META_ACCESS_TOKEN: "REPLACE_WITH_META_SYSTEM_USER_ACCESS_TOKEN",
+      },
+      ownerAssertions: ALL_GATES_ACKNOWLEDGED,
+    });
+    // The placeholder alias must not win over the real deployed value.
+    expect(report.findings.find((f) => f.key === "access_token")?.status).toBe("PASS");
+  });
+
+  it("passes aliases through the actual CLI without printing values", () => {
+    const token = "synthetic-token-" + "x".repeat(80);
+    const result = spawnSync(process.execPath, ["scripts/whatsapp/preflight.mjs", ...HUMAN_GATES.flatMap((gate) => ["--assert-gate", gate])], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH, NODE_ENV: "test",
+        WHATSAPP_BUSINESS_PHONE_E164: "+254724317010", WHATSAPP_NUMBER_CURRENT_LOCATION: "cloud_api",
+        META_PHONE_NUMBER_ID: "109876543210987", META_API_VERSION: "v21.0", META_ACCESS_TOKEN: token,
+        META_APP_SECRET: "a".repeat(32), META_VERIFY_TOKEN: "b".repeat(40),
+        WHATSAPP_PROVIDER: "mock", ENABLE_LIVE_WHATSAPP: "false",
+      },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("phone_number_id: present, shape valid");
+    expect(result.stdout).toContain("access_token: present, shape valid");
+    expect(result.stdout).toContain("business_scoped_identity: phone-less business-scoped users require manual review");
+    expect(result.stdout).toContain("not a runtime kill switch");
+    expect(result.stdout).toContain("PREFLIGHT NOT READY");
+    expect(result.stdout).not.toContain(token);
   });
 });

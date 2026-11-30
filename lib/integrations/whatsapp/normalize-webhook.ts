@@ -23,6 +23,8 @@ export interface NormalizedWhatsAppStatus {
 export interface NormalizedWhatsAppEvents {
   inbound: NormalizedWhatsAppInbound[];
   statuses: NormalizedWhatsAppStatus[];
+  /** Non-identifying counts of events that require manual review of the durable receipt. */
+  unhandled: { inbound: number; statuses: number; other: number; explicitOptOut: number };
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -36,7 +38,7 @@ function stringValue(value: unknown): string | null {
 }
 
 function phone(value: unknown): string | null {
-  if (typeof value !== "string" || !/^\d{8,15}$/.test(value)) return null;
+  if (typeof value !== "string" || !/^[1-9]\d{7,14}$/.test(value)) return null;
   return `+${value}`;
 }
 
@@ -46,6 +48,10 @@ function eventDate(value: unknown): Date | null {
   if (!Number.isSafeInteger(milliseconds)) return null;
   const date = new Date(milliseconds);
   return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function isExplicitOptOut(text: string | null): boolean {
+  return /^(stop|unsubscribe|cancel|end|quit)$/i.test(text?.trim() ?? "");
 }
 
 function extractText(message: Record<string, unknown>): {
@@ -62,14 +68,14 @@ function extractText(message: Record<string, unknown>): {
     const button = record(interactive.button_reply);
     if (button) return {
       kind: "button_reply",
-      text: stringValue(button.title),
-      interactiveId: stringValue(button.id),
+      text: stringValue(button.title)?.slice(0, 4096) ?? null,
+      interactiveId: stringValue(button.id)?.slice(0, 512) ?? null,
     };
     const list = record(interactive.list_reply);
     if (list) return {
       kind: "list_reply",
-      text: stringValue(list.title),
-      interactiveId: stringValue(list.id),
+      text: stringValue(list.title)?.slice(0, 4096) ?? null,
+      interactiveId: stringValue(list.id)?.slice(0, 512) ?? null,
     };
   }
   return { kind: "unsupported", text: null, interactiveId: null };
@@ -88,6 +94,7 @@ export function normalizeWhatsAppWebhook(payload: unknown): NormalizedWhatsAppEv
 
   const inbound: NormalizedWhatsAppInbound[] = [];
   const statuses: NormalizedWhatsAppStatus[] = [];
+  const unhandled = { inbound: 0, statuses: 0, other: 0, explicitOptOut: 0 };
 
   for (const rawEntry of root.entry) {
     const entry = record(rawEntry);
@@ -98,6 +105,14 @@ export function normalizeWhatsAppWebhook(payload: unknown): NormalizedWhatsAppEv
       if (!change || change.field !== "messages") continue;
       const value = record(change.value);
       if (!value) continue;
+      // Meta can report asynchronous errors at change.value.errors, outside
+      // messages and statuses. Keep them visible for review, without copying
+      // their potentially sensitive text into audit metadata.
+      if ("errors" in value) {
+        unhandled.other += Array.isArray(value.errors) ? value.errors.length : 1;
+      } else if (!("messages" in value) && !("statuses" in value)) {
+        unhandled.other += 1;
+      }
 
       const contacts = Array.isArray(value.contacts) ? value.contacts : [];
       const profileByPhone = new Map<string, string>();
@@ -109,37 +124,47 @@ export function normalizeWhatsAppWebhook(payload: unknown): NormalizedWhatsAppEv
         if (waId && name) profileByPhone.set(waId, name.slice(0, 160));
       }
 
+      if ("messages" in value && !Array.isArray(value.messages)) unhandled.inbound += 1;
       if (Array.isArray(value.messages)) {
         for (const rawMessage of value.messages) {
           const message = record(rawMessage);
-          if (!message) continue;
+          if (!message) { unhandled.inbound += 1; continue; }
           const id = stringValue(message.id);
           const from = phone(message.from);
           const timestamp = eventDate(message.timestamp);
-          if (!id || !from || !timestamp) continue;
+          // Meta may omit the phone number for a business-scoped user ID. Do not
+          // invent an E.164 identity or silently discard the original event.
+          if (!id || id.length > 1024 || !from || !timestamp) {
+            unhandled.inbound += 1;
+            if (isExplicitOptOut(extractText(message).text)) unhandled.explicitOptOut += 1;
+            continue;
+          }
           const extracted = extractText(message);
-          const normalizedText = extracted.text?.trim() ?? "";
           inbound.push({
             providerMessageId: id,
             fromE164: from,
             timestamp,
             ...extracted,
             profileName: profileByPhone.get(from) ?? null,
-            requestsOptOut: /^(stop|unsubscribe|cancel|end|quit)$/i.test(normalizedText),
+            requestsOptOut: isExplicitOptOut(extracted.text),
           });
         }
       }
 
+      if ("statuses" in value && !Array.isArray(value.statuses)) unhandled.statuses += 1;
       if (Array.isArray(value.statuses)) {
         for (const rawStatus of value.statuses) {
           const status = record(rawStatus);
-          if (!status) continue;
+          if (!status) { unhandled.statuses += 1; continue; }
           const id = stringValue(status.id);
           const recipient = phone(status.recipient_id);
           const timestamp = eventDate(status.timestamp);
           const state = status.status;
-          if (!id || !recipient || !timestamp ||
-              (state !== "sent" && state !== "delivered" && state !== "read" && state !== "failed")) continue;
+          if (!id || id.length > 1024 || !recipient || !timestamp ||
+              (state !== "sent" && state !== "delivered" && state !== "read" && state !== "failed")) {
+            unhandled.statuses += 1;
+            continue;
+          }
           const errors = Array.isArray(status.errors) ? status.errors : [];
           const firstError = record(errors[0]);
           const errorCode = firstError && (typeof firstError.code === "string" || typeof firstError.code === "number")
@@ -151,5 +176,5 @@ export function normalizeWhatsAppWebhook(payload: unknown): NormalizedWhatsAppEv
     }
   }
 
-  return { inbound, statuses };
+  return { inbound, statuses, unhandled };
 }

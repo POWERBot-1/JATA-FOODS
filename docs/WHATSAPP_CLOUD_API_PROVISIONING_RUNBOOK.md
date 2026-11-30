@@ -1,391 +1,254 @@
-# WhatsApp Cloud API provisioning runbook — JATA FOODS on JATA ATLAS
+# WhatsApp Cloud API provisioning runbook — JATA FOODS / JATA ATLAS
 
-Owner-facing checklist for standing up the official Meta WhatsApp Business Platform
-integration for **JATA FOODS** (trading brand) under **JATA ATLAS** (registered business).
+**Status: preparation only.** This branch does not create, change, verify or register Meta assets,
+change DNS, deploy, send to customers, migrate a number, or activate production messaging. The
+owner must separately authorize those actions. The official Meta WhatsApp Business Platform Cloud
+API is the intended provider; WhatsApp Web automation and unofficial gateways are not used.
 
-**Status of this document: NOT EXECUTED.** Nothing in Meta has been created or changed by
-the repository or by any agent. Every step below is either already true in code, or must be
-performed by the portfolio owner in Meta's own interfaces.
+## 1. Current observations and boundaries
 
-Read the whole document before starting. Steps are ordered; several later steps are
-irreversible.
+The owner reports portfolio **JATA ATLAS** (`992070250648990`), WhatsApp account and display name
+**Jata Atlas**, number `+254724317010`, phone status **PENDING**, unavailable quality and messaging
+limits, one person with access and no partners. The number is also reported to be in the WhatsApp
+Business mobile app. These are owner observations, not independent proof of Cloud API registration,
+eligibility, verification or activation. JATA FOODS is the trading brand; JATA ATLAS is the registered
+business name. The business is a sole proprietorship, so the registered proprietor's personal KRA PIN
+certificate is the relevant tax identity; do not demand a corporate PIN or publish the PIN, personal
+information or certificate images in the repository.
 
----
+**Do not deregister, delete, disconnect, migrate, trigger an OTP, change a PIN, remove an asset,
+submit a display-name change or legal declaration, deploy, register a live webhook, or send a real
+customer message without the owner's explicit instruction.** Identity verification, OTPs, PINs and
+Meta declarations are owner-only. An irreversible action requires a specific owner decision first.
 
-## 0. Evidence gate — read this first
+## 2. Investigate PENDING without changing the number
 
-The business-verification submission must be supported by **JATA ATLAS's own** documents:
+`PENDING` alone does not establish its cause or mean the number is connected. The owner should open
+the existing phone-number details in WhatsApp Manager and record the exact status and any error code,
+then check:
 
-| Document required | Who issues it | What it must show |
+1. Whether the number is registered with this WABA and the Cloud API, or is awaiting a registration step.
+2. Whether display-name review is pending, approved or rejected.
+3. Whether Meta requests business verification, phone verification, a payment method or another action.
+4. Whether an existing WhatsApp Business app, another WABA or another provider affects this number.
+5. Whether Meta offers **coexistence** for this exact number, account and region, and which app features,
+   chat history, onboarding actions and rollback limitations apply.
+
+These are possibilities to investigate, not diagnosed causes. If the interface is unclear, ask Meta
+support using the displayed error code. Do not blindly repeat registration or attempt migration. A
+successful registration HTTP response by itself is not evidence of a usable, approved live number.
+
+If Meta actually returns an error, the owner can compare its numeric code with the current
+[Meta error reference](https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes/).
+For example, `190` concerns invalid/expired authorization, `3`/`10` may indicate permissions,
+`133006` indicates a number requires verification before registration, and `133016` indicates a
+registration/deregistration attempt limit. These are examples, **not observed errors or diagnoses**.
+Do not request the owner's OTP, PIN or token; only the owner may resolve those steps through Meta.
+
+## 3. Protect the number: decision before any cutover
+
+| Decision | What must be checked with Meta | Safety boundary |
 | --- | --- | --- |
-| Business Name Certificate of Registration | Business Registration Service (Kenya) | Name **JATA ATLAS**, number **BN-L3SMRP7B**, proprietor **Geoffrey Kariuki Gitanya** |
-| KRA PIN certificate — proprietor | Kenya Revenue Authority | The **proprietor's** personal PIN. Correct for a sole proprietorship, where the business's tax identity is the individual's. A corporate PIN is not applicable. |
-| Proof of address (if Meta asks) | Utility bill, lease, or bank letter | An address matching the registration certificate |
+| Coexistence | Eligibility for this number and WABA; app and API functionality; how existing chats, history sync and rollback work | Do not assume availability, full history transfer or reversibility. The owner must approve the actual onboarding steps. |
+| Migration without coexistence | Whether app disconnection/deletion is required; impact on app functionality, existing chats/media, downtime, recovery and any restore limits | It may be destructive or irreversible. Stop and obtain explicit owner approval before disconnecting, deleting or migrating anything. |
+| No approved path | Leave the existing app and number unchanged | Cloud API activation remains blocked. |
 
-**Do not submit:** a KRA PIN certificate belonging to an individual who is *not* the registered
-proprietor, a document for a different business, or a certificate whose details do not match the
-portfolio's stated legal identity. A sole proprietorship's tax identity **is** the proprietor's personal
-PIN — that match is required, not a defect. Meta compares the submitted legal name against the document; a mismatch is rejected
-at best and can permanently restrict the portfolio at worst. If the only document available
-names a different taxpayer, stop — the registration must be corrected or reissued first.
+Meta's [current migration guidance](https://developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/migrate-existing-whatsapp-number-to-a-business-account)
+warns that the API-only deletion path loses existing messaging history and prevents use of the number
+in the Business app while it remains registered on Cloud API. Meta describes partner-supported
+coexistence as retaining app use and history, but the account's eligibility is not known here.
 
-> The first upload in this session was a KRA PIN certificate for an unrelated individual
-> taxpayer — the wrong file. It was never uploaded to Meta and its contents are not recorded
-> here. The owner then supplied the correct Certificate of Registration, assessed below, and the
-proprietor's own KRA PIN certificate, which is the correct tax identity for this business structure.
+Meta's [coexistence guidance](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users/)
+requires a qualified partner/provider and WhatsApp Business app version 2.24.17 or newer. It describes
+material feature changes: group chats do not sync to Cloud API; disappearing messages, view-once and
+live location are disabled in individual chats; existing app broadcast lists become read-only; companion
+devices are unlinked during onboarding. Eligible recent individual history can be synchronized subject
+to owner choice. Meta describes a 24-hour window and one-time initiation for contacts and history sync;
+its flow skips phone registration because the coexistence number is already registered. Its guidance
+also says app-sent echoes must be digested and displayed. Verify current details and rollback with Meta
+before deciding; none of those onboarding or synchronization requests has been made here.
 
-### Certificate of Registration — assessed 2026-11-30
+**Repository gap:** coexistence's `history`, `smb_app_state_sync`, `smb_message_echoes` and
+`account_update` webhooks and onboarding/synchronization flow are not implemented. The webhook
+accepts `messages` only and rejects mixed unsupported fields rather than silently discarding them.
+Coexistence must remain blocked until those paths are implemented and tested. The outbound switch also
+refuses `coexistence` or `business_app` as the configured number location. A mixed supported/unsupported
+callback is rejected in its entirety with HTTP 403; the `messages` portion is **not** persisted. Even
+a valid STOP in that mixed callback is not recorded by that delivery and does not itself block sends.
+Meta says non-200 deliveries are retried with decreasing frequency for up to seven days, after which events may be lost.
+Do not subscribe to unsupported fields or attempt coexistence before implementing them.
+This retry policy is documented by [Meta](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/overview/),
+not observed through a live callback in this session.
 
-| Field | Certificate | Brief | Match |
-| --- | --- | --- | --- |
-| Document | Certificate of Registration, Registration of Business Names Act (Cap. 499, s.14) | Certificate of Registration | **yes** |
-| Business name | JATA ATLAS | JATA ATLAS | **yes** |
-| Business number | BN-L3SMRP7B | BN-L3SMRP7B | **yes** |
-| Proprietor | Geoffrey Kariuki Gitanya | Geoffrey Kariuki Gitanya | **yes** |
-| Address | Floor 1 Room 1 Makadara, Makadara, Machakos Athi River District Athi River, P.O. Box 280, 00204 — Athi River | same | **yes** |
-| Date / place | Nairobi, Tue 08 September 2026 | 8 September 2026 | **yes** (that date is a Tuesday) |
+Before considering a destructive path, the owner should independently verify backups/exports and
+Meta's current recovery instructions. A backup does not establish that chats can be restored in Cloud
+API. This repository cannot determine eligibility or restore app history. Meta's separate
+[WABA-to-WABA migration guide](https://developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/support/migrating-phone-numbers-among-solution-partners-programmatically/)
+uses `migrate_phone_number=true` for an actual eligible migration between accounts, not as a generic
+fix for `PENDING` or app coexistence. Do not set it speculatively, and do not initiate migration.
 
-Assessment: **consistent with the brief** — a Business Name registration certificate is the correct
-instrument for a sole proprietorship trading as JATA ATLAS, and it is issued by the Business Registration Service,
-not KRA. Before submitting to Meta:
+## 4. Owner checklist: Meta assets and verification
 
-1. **Validate it independently.** The certificate carries its own instruction: *"To validate this document send
-   the word BRS to 21546."* This repository has no SMS capability and cannot perform that check. The owner should
-   run it and keep the reply.
-2. **Do not crop or edit it.** Meta accepts scans, but a cropped or annotated image reads as tampered.
-3. **Personal KRA PIN of the proprietor — supplied and assessed 2026-11-30.** JATA ATLAS is a sole
-   proprietorship, so its tax identity *is* the proprietor's personal KRA PIN. The certificate names
-   **Geoffrey Kariuki Gitanya**, the registered proprietor — exactly the relationship Meta must see. A separate
-   corporate PIN must **not** be demanded; demanding one would misclassify a sole proprietorship as a limited
-   company. The PIN and certificate date are not recorded here.
+Inspect and reuse existing assets; do not create, replace or remove them merely because a checklist
+mentions them. Do not make display-name or legal submissions without approval.
 
-The image itself is deliberately **not** committed: this repository is public and the certificate is personal
-data. Store it with the owner, not in Git. Document SHA-256 as received: `b7e17a824507437d70ced4cc5f1675121fba63f8d7c68af555cb8022bc0cb3f7f`
-(recorded so the owner can prove which file was assessed; the hash reveals nothing about the contents).
+1. **Developer app:** confirm the intended Meta app and record its App ID (`META_APP_ID` is an owner
+   reference; the current transport does not read it).
+2. **WhatsApp product:** confirm the product is added to that app and inspect its configuration.
+3. **Business portfolio:** confirm the app and WhatsApp assets are associated with the owner-controlled
+   JATA ATLAS portfolio. The reported portfolio ID is not a WABA ID.
+4. **WABA ID:** obtain it from WhatsApp Manager and confirm the account association. Optional runtime
+   reference: `WHATSAPP_BUSINESS_ACCOUNT_ID` (aliases `META_WABA_ID`, `WHATSAPP_WABA_ID`).
+5. **Phone Number ID:** obtain the numeric ID associated with the intended number; do not substitute
+   the E.164 phone number. Set `WHATSAPP_PHONE_NUMBER_ID` (alias `META_PHONE_NUMBER_ID`).
+6. **Webhook callback URL:** after an approved deployment with verified public HTTPS, use
+   `https://<verified-public-host>/api/webhooks/whatsapp`. The URL is not registered by this branch.
+7. **Verify token:** generate a unique 32–256-character URL-safe random token in the owner's secret
+   manager; configure the identical value in Meta and `WHATSAPP_VERIFY_TOKEN` (alias `META_VERIFY_TOKEN`).
+   Never post its value in chat, logs or Git.
+8. **Webhook subscription:** after separate owner approval, verify the callback and subscribe the app
+   to the WABA's `messages` field. Check Meta's actual subscription and handshake results.
+9. **Access token:** provision a server-side token with the minimum Meta permissions needed for the
+   approved operations (normally `whatsapp_business_messaging` and, where needed,
+   `whatsapp_business_management`). Store it as `WHATSAPP_ACCESS_TOKEN`; do not share it in chat.
+10. **Display name:** inspect Meta's approval for the existing `Jata Atlas` name. The JATA FOODS brand
+    is not permission to submit a change; the owner decides any change and Meta decides approval.
+11. **Phone registration:** determine the correct coexistence or migration path and its consequences
+    first. Meta's [standard registration guidance](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/registration)
+    distinguishes adding/verifying a number from API registration; its coexistence flow says to skip
+    registration because that number is already registered. Only the owner may approve and complete
+    any required registration, OTP or PIN step. Meta documents a 10-request moving 72-hour limit for
+    the registration endpoint and error `133016` on exhaustion; never blindly retry.
+12. **Business and phone verification:** the owner checks Meta's requirements and decisions and
+    personally performs any identity/document/phone verification and legal declarations.
 
----
+## 5. Runtime configuration and preflight
 
-## 1. Meta account prerequisites (owner only)
+Set server-side configuration only in the deployment's secret manager, after owner authorization.
+Do not print, commit or paste secret values. Existing `WHATSAPP_*` names take precedence over aliases.
 
-Meta requires a **personal Facebook account** as the human owner. A business portfolio cannot
-exist without one, and it cannot be operated through an API alone.
-
-1. Sign in as **Geoffrey Kariuki Gitanya** with the personal Facebook account that will own
-   the portfolio. Do not use a shared, staff, or agency account.
-2. Turn on two-factor authentication on that account before creating anything. Losing this
-   account means losing the portfolio, the WABA and the number.
-3. Confirm the account is not already an admin of another business portfolio you do not
-   control.
-
-**Owner action required. Nothing here can be automated.**
-
----
-
-## 2. Create the Meta Business Portfolio
-
-Use <https://business.facebook.com> → *Business settings* → *Accounts* → *Business portfolio*.
-
-| Field | Value |
+| Canonical variable | Alias / purpose |
 | --- | --- |
-| Business portfolio name | `JATA ATLAS` |
-| Your name | Geoffrey Kariuki Gitanya |
-| Business email | a mailbox the owner controls and will keep |
-| Legal business name | `JATA ATLAS` |
-| Business address | Floor 1, Room 1, Makadara, Machakos Athi River District, Athi River, P.O. Box 280, 00204, Kenya |
-| Business phone | a line the owner answers |
-| Website | the JATA FOODS storefront domain, if it is live |
-
-**Registered legal identity = JATA ATLAS. Trading brand = JATA FOODS.** Enter JATA ATLAS as the
-legal business name. Do **not** enter JATA FOODS as the legal entity: it is the operating brand,
-not a separately registered company, and presenting it as one is a false declaration.
-
-**Owner action required.**
-
----
-
-## 3. Business verification
-
-Business settings → *Security centre* → *Business verification*.
-
-Submit the correct JATA ATLAS document set from step 0. Meta may additionally require:
-
-- a phone or email confirmation on the business contact,
-- a domain-ownership check if a website is supplied,
-- a selfie/liveness check or government ID for the named admin (this is normal, and it is
-  the point at which many operators are surprised — have the ID ready).
-
-Record the **verification case ID** and the final decision. Do not proceed to sending until
-the decision is *verified*.
-
-**Owner action required. This is the gate that most commonly blocks activation for days.**
-
----
-
-## 4. Create the Meta developer app
-
-Use <https://developers.facebook.com> → *My Apps* → *Create app*.
-
-1. App type: **Business**.
-2. Link the app to the **JATA ATLAS** portfolio created in step 2 — not to a personal
-   portfolio, or the app cannot be claimed by the business later.
-3. Add the **WhatsApp** product to the app.
-4. Note the **App ID** (safe to record). The **App Secret** is a credential: keep it in the
-   secret manager, never in Git, never in chat.
-
-**Owner action required** (creating an app requires an authenticated browser session).
-
----
-
-## 5. Create the WhatsApp Business Account and register the number
-
-WhatsApp Manager → *Accounts* → *WhatsApp accounts* → create a WABA inside JATA ATLAS.
-
-Then add the dedicated number **+254724317010**.
-
-### 5a. Migration gate — this step destroys data
-
-The number is currently registered on the **WhatsApp Business mobile app**. Meta permits only
-one registration per number: to use it on Cloud API it must first be **deleted from the app**.
-Deletion **erases the app's chat history and media**, and it is not reversible.
-
-Before deleting anything:
-
-1. In the WhatsApp Business app: *Settings* → *Chats* → *Chat backup* → back up to Google
-   Drive, and confirm the backup completed with a visible timestamp.
-2. Export any conversation the business needs for records.
-3. Confirm the app's catalog, quick replies, labels and away messages; these do **not** carry
-   over and must be recreated.
-4. Decide the cutover window. During migration the number cannot receive messages on either
-   platform.
-
-Then delete the number from the app and add it in WhatsApp Manager.
-
-**Owner action required. No agent and no script may perform this step.** The repository
-configuration `WHATSAPP_NUMBER_CURRENT_LOCATION` is set to `business_app` until the owner
-changes it, and the preflight refuses to report ready while it is.
-
-### 5b. Verify the number
-
-WhatsApp Manager sends an **OTP by SMS or voice**. Enter it in the UI; this is the *number
-verification* step. It is separate from the *registration* PIN below.
-
-### 5c. Set the two-step verification PIN
-
-Choose a six-digit PIN. It is used to register the number against the Cloud API and to
-re-register after any reset. Store it in the password manager — Meta cannot display it again,
-and a lost PIN requires waiting out a reset period. Never send it in chat.
-
-**Owner action required for 5b and 5c.**
-
-### 5d. Record the identifiers
-
-From WhatsApp Manager, copy into the secret manager:
-
-- **WhatsApp Business Account ID** (WABA ID)
-- **Phone Number ID** — a long numeric ID, *not* the phone number itself
-- Display name as submitted, and whether it was approved
-
----
-
-## 6. System-user token (least privilege)
-
-Business settings → *Users* → *System users* → add a system user named e.g.
-`jata-foods-cloud-api`, role **Employee**, then *Assign assets*: the JATA ATLAS WABA (full
-control) and the Meta app (develop app).
-
-Generate a token with the minimum scopes:
-
-```
-whatsapp_business_messaging
-whatsapp_business_management
-```
-
-Use the app secret from step 4 for webhook signature verification. A **temporary user token
-from the Graph API Explorer expires within hours** and must never be deployed; the repository
-requires a system-user token of at least 40 characters and refuses placeholders.
-
-**Owner action required.**
-
----
-
-## 7. Environment configuration
-
-Set these in the deployment's secret manager — never in Git, never in a `.env` committed to
-the repository, never in client-visible variables:
-
-```dotenv
-WHATSAPP_BUSINESS_PHONE_E164=+254724317010
-WHATSAPP_NUMBER_CURRENT_LOCATION=cloud_api       # only after step 5a is complete
-WHATSAPP_PHONE_NUMBER_ID=<from step 5d>
-WHATSAPP_CLOUD_API_VERSION=v21.0                 # pin an actually-supported version
-WHATSAPP_ACCESS_TOKEN=<system-user token>
-WHATSAPP_APP_SECRET=<32+ char app secret>
-WHATSAPP_VERIFY_TOKEN=<32+ random URL-safe chars you generate>
-
-# Keep disarmed until every gate is confirmed:
-WHATSAPP_PROVIDER=mock
-ENABLE_LIVE_WHATSAPP=false
-```
-
-Generate the verify token locally so it is never chosen by a model:
-
-```bash
-node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
-```
-
-Then verify the whole set without exposing any value:
-
-```bash
-npm run whatsapp:preflight
-```
-
-Every `[BLOCKED]` finding names the exact remedy. `[HUMAN]` findings are the owner gates in
-step 9 — they cannot be satisfied by configuration, only asserted with `--assert-gate` once
-genuinely true.
-
----
-
-## 8. Webhook configuration
-
-Meta app → *WhatsApp* → *Configuration* → *Webhook*.
-
-| Field | Value |
-| --- | --- |
-| Callback URL | `https://<deployment-host>/api/webhooks/whatsapp` |
-| Verify token | the same `WHATSAPP_VERIFY_TOKEN` value |
-| Subscribed fields | `messages` (required); add `message_template_status_update` if template status is needed |
-
-The route already:
-
-- answers Meta's GET challenge **only** when `hub.mode=subscribe`, a challenge of at most
-  1024 characters, and a 32–256 character URL-safe verify token match (`403` otherwise);
-- verifies `X-Hub-Signature-256` as HMAC-SHA256 over the **raw** request bytes with the app
-  secret, rejecting short secrets, malformed headers and mismatches;
-- caps the body at 3 MB and requires `application/json`;
-- deduplicates exact payloads transactionally, returning `EVENT_ALREADY_RECEIVED` on replay;
-- checks both the Phone Number ID **and** the display number against configuration;
-- never sends a message in response to a webhook.
-
-The callback host must be public HTTPS. A tunnel is acceptable for a smoke test, but its URL
-changes and Meta will retry against a stale URL; use a stable host for the real subscription.
-
-**Owner action required: enter the URL and token in Meta's UI, then press Verify and Save.**
-
----
-
-## 9. Owner-only gates
-
-These cannot be completed by code, by an agent, or by any credential:
-
-| Gate | Where | Evidence to keep |
-| --- | --- | --- |
-| Portfolio owned by the operator | Business settings | Portfolio ID + admin name |
-| Business verification approved | Security centre | Decision + case ID |
-| Meta Business Terms and WhatsApp Business Terms accepted | Business settings / WhatsApp Manager | Date accepted |
-| Number OTP confirmed | WhatsApp Manager | Timestamp |
-| Display name approved | WhatsApp Manager | Decision |
-| Number deleted from the WhatsApp Business app, with backup confirmed | WhatsApp Business app | Backup timestamp |
-
-Only after each is genuinely true:
-
-```bash
-npm run whatsapp:preflight -- \
-  --assert-gate portfolio_owned_by_operator \
-  --assert-gate business_identity_verified \
-  --assert-gate legal_terms_accepted \
-  --assert-gate number_otp_confirmed \
-  --assert-gate display_name_approved
-```
-
-Asserting a gate that is not true makes the preflight lie, and the preflight is the only thing
-standing between a misconfiguration and a message sent to a real customer.
-
----
-
-## 10. Activation sequence
-
-Activate only after the preflight is fully green **and** the owner has approved activation in
-writing.
-
-1. Set `WHATSAPP_PROVIDER=meta_cloud_api` and `ENABLE_LIVE_WHATSAPP=true` in the secret
-   manager. Both are required; either one alone is deliberately insufficient.
-2. Deploy and confirm the webhook verify handshake succeeds from Meta's side.
-3. Send a template message **to the owner's own number first**, and confirm delivery, the
-   webhook echo, and the delivery-status event.
-4. Only then widen to other consenting recipients.
-
-## 11. Rollback
-
-Set `ENABLE_LIVE_WHATSAPP=false` (or `WHATSAPP_PROVIDER=mock`) and redeploy. The transport
-fails closed; no in-flight message is retried by the application. Do not delete the WABA or
-the number to "reset" a problem — deletion is irreversible and loses the number.
-
----
-
-## What remains blocked in this repository
-
-| Item | Status |
-| --- | --- |
-| Meta Business Portfolio creation | **BLOCKED** — owner-only, no network path from the build environment |
-| Business verification submission | **BLOCKED** — requires JATA ATLAS's own documents |
-| WABA and developer app creation | **BLOCKED** — owner-only |
-| Number migration off the WhatsApp Business app | **BLOCKED** — destructive, owner-only |
-| Cloud API registration and OTP | **BLOCKED** — owner-only |
-| Live sending transport | **NOT IMPLEMENTED** — `sendWhatsAppTemplate` throws by design |
-| Webhook receive path | **PASS** — implemented and tested |
-
----
-
-## Evidence assessment — proprietor KRA PIN certificate (2026-11-30)
-
-| Question | Answer |
-| --- | --- |
-| Does it belonging to an individual disqualify it? | **No.** JATA ATLAS is a sole proprietorship under the Business Names Act; its tax identity *is* the proprietor's personal PIN. |
-| Does the name match the registered proprietor? | **Yes** — the certificate names Geoffrey Kariuki Gitanya, who is the proprietor named on BN-L3SMRP7B. |
-| Is a separate corporate PIN required? | **No**, and demanding one would misclassify the business. |
-| Is the address consistent? | **Consistent** — same postal code and Machakos/Athi River locality as the registration certificate. |
-| Is it committed to the repository? | **No.** The PIN, certificate date and email are not recorded, here or anywhere in the tree. |
-
-Privacy handling: the certificate and PIN are **not** in the repository, its history, its working
-tree, or any public PR comment (verified across all four). They stay with the owner and are
-uploaded only through Meta's own verification interface.
-
-## Acceptance-gate status (what a green test run does and does not mean)
-
-`lib/services/whatsapp-acceptance-gates.integration.test.ts` (7 tests, disposable PostgreSQL)
-proves the application-side gates:
-
-| Gate | Evidence | Status |
-| --- | --- | --- |
-| HMAC signature over raw bytes | altered body and wrong secret both rejected | **PASS** |
-| Phone-number routing | correctly signed payload for another number refused | **PASS** |
-| Replay / concurrent duplicate | 4 concurrent deliveries → exactly 1 accepted, 1 message row | **PASS** |
-| Failed status event | recorded with the raw provider code, no message invented | **PASS** |
-| Unknown sender | no buyer created, handoff not an answer | **PASS** |
-| Idempotent re-processing | second pass reports `duplicate`, still 1 message row | **PASS** |
-
-What this does **not** prove: that a WABA, app or number exists, that the number is eligible,
-that the webhook endpoint is reachable from Meta, or that a token is valid. Those require Meta.
-
-## Owner-gate checklist for activation
-
-Do not arm live sending until every row is genuinely true and asserted with `--assert-gate`.
-
-| # | Gate | Evidence to keep |
-| --- | --- | --- |
-| 1 | Portfolio created, legal name JATA ATLAS | Portfolio ID |
-| 2 | Business verification approved | Case ID + decision |
-| 3 | WABA created under that portfolio | WABA ID |
-| 4 | Meta app created, WhatsApp product added, linked to portfolio | App ID |
-| 5 | Display name submitted and approved | Decision |
-| 6 | WhatsApp Business app chats backed up, timestamp confirmed | Screenshot of backup |
-| 7 | Number deleted from the WhatsApp Business app | Timestamp |
-| 8 | Number added in WhatsApp Manager, OTP entered | Timestamp |
-| 9 | Two-step PIN set and stored in the password manager | — |
-| 10 | System-user token created with the two least-privilege scopes | Creation date |
-| 11 | Webhook URL and verify token configured, handshake succeeded | Meta's green "Verified" |
-| 12 | `npm run whatsapp:preflight` exits 0 | Terminal output |
-| 13 | Owner approves activation in writing | This thread |
-
-Gate 6 must precede gate 7. Migration is destructive and irreversible; there is no rollback that
-restores the app's chat history.
+| `WHATSAPP_BUSINESS_PHONE_E164` | The owner-approved business number, in E.164 form. |
+| `WHATSAPP_PHONE_NUMBER_ID` | `META_PHONE_NUMBER_ID`; exact Meta Phone Number ID for webhook routing and outbound. |
+| `WHATSAPP_CLOUD_API_VERSION` | `WHATSAPP_API_VERSION` or `META_API_VERSION`; pin a version currently supported by Meta. |
+| `WHATSAPP_ACCESS_TOKEN` | `META_ACCESS_TOKEN` or `WHATSAPP_SYSTEM_USER_TOKEN`; server-only credential. |
+| `WHATSAPP_APP_SECRET` | `META_APP_SECRET`; server-only webhook HMAC secret. |
+| `WHATSAPP_VERIFY_TOKEN` | `META_VERIFY_TOKEN`; server-only webhook challenge token. |
+| `WHATSAPP_BUSINESS_ACCOUNT_ID` | Optional reference; `META_WABA_ID` or `WHATSAPP_WABA_ID`. |
+| `WHATSAPP_NUMBER_CURRENT_LOCATION` | Owner-asserted `business_app`, `coexistence`, `cloud_api` or `not_on_whatsapp`; not proof of Meta status. |
+| `WHATSAPP_WORKER_ENABLED`, `WHATSAPP_WORKER_TOKEN` | Separately enable and authenticate the **inbound** worker only after an approved scheduling/deployment plan. |
+| `PUBLIC_BASE_URL`, `DATABASE_URL` | Existing server-side origin/authentication and database configuration. Do not expose database credentials. |
+
+Keep `WHATSAPP_PROVIDER=mock`, `ENABLE_LIVE_WHATSAPP=false` and
+`WHATSAPP_OUTBOUND_ENABLED=false`. The owner-only outbound endpoint requires all three deliberate
+settings (`meta_cloud_api`, `true`, `true`) before it can contact Meta. The additional outbound switch
+is new and defaults off; legacy settings alone do not enable this path. Outbound also requires the
+approved business number and `WHATSAPP_NUMBER_CURRENT_LOCATION=cloud_api`; set that location only
+after the owner has actually verified it. Configuration and deployment changes are **not authorized**
+by this document.
+
+The local `npm run whatsapp:preflight` reports missing or malformed canonical names, recognizes the
+listed aliases, and does not contact Meta. `business_app`, `coexistence` and `not_on_whatsapp` remain
+blocked for sending; coexistence also requires the missing repository synchronization paths. The
+preflight unconditionally blocks readiness for incomplete business-scoped user ID handling (below),
+even if the configuration shapes and owner gates pass. Owner-only gates may be asserted with
+`--assert-gate <gate>` only when actually true, including `number_onboarding_path_confirmed`. Individual
+PASS findings are shape/owner assertions, not proof of Meta eligibility, domain reachability, successful
+registration, or permission to activate.
+
+## 6. Domain and callback readiness
+
+During this session, both `jatafoods.co.ke` and `www.jatafoods.co.ke` failed DNS lookup while control
+hosts resolved. HTTPS for the reported website could therefore not be verified. This does not assess
+ownership or payment and may change later. The owner must arrange any necessary DNS/hosting work,
+verify public resolution and a valid HTTPS certificate, then separately authorize deployment and
+webhook registration. No DNS records have been invented or changed here.
+
+The actual repository callback route is `/api/webhooks/whatsapp`. It handles the GET challenge,
+verifies POST HMAC-SHA256 against raw bytes, checks the configured phone ID and number, and persists
+verified events. The application accepts bodies up to 3 MiB; upstream proxy or hosting limits have not
+been tested. The existing inbound worker route is `/api/internal/whatsapp-worker`; it requires its own
+token, explicit enablement and an approved scheduler. The repository does not establish that a deployed
+endpoint is publicly reachable or subscribed at Meta.
+
+## 7. Operations, handoff and safe recovery
+
+- Verified inbound messages and delivery/read/failure statuses are persisted. Duplicate payloads and
+  provider event IDs are deduplicated; this is durable replay protection, not a timestamp-freshness
+  guarantee. Unknown or unsupported senders with a usable phone are routed to human handoff without
+  creating an order. A known-phone exact STOP, UNSUBSCRIBE, CANCEL, END or QUIT remains a send refusal
+  while its inbound record is retained, even if no buyer existed when it arrived. Other wording, voice
+  notes or attachments are not automatically recognized as opt-outs and do not themselves block sends;
+  handoff depends on the inbound worker and human review. Re-consent after STOP has no implemented
+  override and requires a separately reviewed workflow; retention/deletion must preserve the opt-out boundary.
+  Meta's [business-scoped user ID guidance](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids/)
+  requires BSUID support for direct integrations and partners. If Meta omits a phone, this repository
+  retains and flags the signed receipt for owner review without inventing an address, but cannot fully
+  process BSUID identity, consent, sending or phone-less delivery statuses. **Activation remains blocked**
+  until those paths are implemented and tested. Asynchronous change-level errors are likewise flagged.
+- The owner-only endpoint `/api/staff/whatsapp/handoffs` lists handoffs and can show bounded details
+  or close a reviewed handoff. The list returns only the 25 most recently updated handoffs and detail
+  only the 20 most recent messages, with no pagination; older items can be missed and need a separate
+  operational solution before activation. A close never sends or enables automation. Existing inbound
+  buyer automation remains disabled because verified buyer authority is not available. The owner-only
+  `/api/staff/whatsapp/unhandled-webhooks` endpoint indexes flagged receipts and can return the raw
+  receipt for review; the payload may contain personal data and must not be logged or shared. A
+  phone-less or malformed inbound blocks all new outbound sends because it could be an opt-out. The
+  owner must inspect it and resolve every identity and opt-out before explicitly attesting review via
+  POST `{ "hash": "<receipt hash>", "confirmedConsentAndIdentityReviewed": true, "revokeAddresses": [] }`
+  to the same endpoint. For each resolved opt-out, provide the independently verified E.164 address
+  in `revokeAddresses` (up to 20 entries, one per explicit unhandled STOP; repeated addresses are
+  permitted). Consent revocation and review are committed together. An address with no existing contact
+  or consent record, or an unresolved/over-limit batch, remains blocked for escalation; do not fabricate
+  a contact or attest an unresolved opt-out. The owner assertion is not automatic BSUID-to-phone
+  verification, and the review never grants consent. The request contains sensitive data and must not
+  be logged. No UI for these endpoints is supplied. Existing staff-only dead-letter replay covers
+  inbound worker failures.
+- The owner-only `POST /api/staff/whatsapp/templates/send` accepts an explicit approved template,
+  destination, buyer and `Idempotency-Key`; it requires a trusted origin, an active owner session with
+  recent MFA, the three switches, exact consent, and one unambiguous active buyer contact. It does not
+  invent content or consent. The key must be reused for the **same** intent, including HTTP retries.
+- An intent and append-only attempt audit are committed before one Graph API call. Reusing the key
+  returns its prior result and never sends again. A `SENT` result means Meta accepted a message ID,
+  not that delivery occurred; inspect the persisted status callback for delivery/read/failure.
+- `UNKNOWN` or `IN_PROGRESS_OR_UNKNOWN` means the message may have been accepted. Do **not** retry
+  with a new key until the owner reconciles the result with Meta and decides what to do. A 5xx, HTTP
+  408, timeout or incomplete 2xx is unknown. HTTP 429 and documented Meta throttling codes 4, 80007,
+  130429 and 131056 are flagged as retryable for operator review, with a bounded `Retry-After` when
+  provided; no automatic resend is performed. A new, separately authorized intent may be considered
+  only after the rejection is understood and any rate-limit delay has passed. Meta may emit `read`
+  without a separate `delivered` callback; stored statuses are observed events, not an inferred sequence.
+- Audit metadata excludes recipient, message text, provider message ID, token and provider error text;
+  internal buyer IDs and receipt hashes are still correlatable/pseudonymous. Inbound bodies, raw
+  receipts and provider IDs are stored in operational database records for handling. Production access
+  control, retention, backup and privacy review remain prerequisites. The existing data model is scoped
+  to one configured business phone, with buyer-specific contact/consent checks; it is not a general
+  multi-WABA tenant model. Association between the configured phone ID and WABA must be verified at Meta.
+- STOP and send share a PostgreSQL transaction-scoped address lock; an unhandled-inbound boundary uses
+  a shared/exclusive advisory lock. The send holds a transaction across its single network call. The
+  default Graph deadline is 10 seconds and webhook ingestion permits a 20-second transaction; slow
+  callbacks may still fail or be retried. Test evidence is for the disposable local PostgreSQL fixture,
+  not hosting/proxy timeouts, production poolers, independent consent-writing paths, fleet throughput or
+  Meta latency requirements. Those require independent design and operational review before activation.
+- Audit entries are appended by these application paths, but the append-only trigger is **review-only**
+  SQL, tested on the disposable CI database. It is not a production migration or proof of production
+  database privileges. No Prisma schema change or deployable migration is included in this increment.
+
+### Privacy follow-up
+
+A limited scan of selected personal-detail patterns found earlier Git-history exposure. Two affected
+public PR comments were deleted, but deletion does not establish removal from Git history, caches or
+retention systems, and the scan was not exhaustive. The owner should obtain a privacy/security assessment
+and decide any further remediation. Do not rewrite history or make irreversible changes without a
+specific authorized decision; never republish the details or certificate images while investigating.
+
+## 8. Controlled acceptance and rollback
+
+After the documented implementation gaps are resolved and the owner approves a deployment, Meta setup,
+the number path and a controlled test, use only an owner-controlled or Meta test recipient with genuine
+consent and an approved template. Record the
+actual Meta message ID and status callback; do not use customer conversations as fixtures. Live
+production messaging needs a separate explicit owner approval. To stop further sends, disarm the
+outbound/live switches and follow the deployment platform's approved change process. In-flight or
+unknown sends may still have occurred. Never delete the WABA, account or phone to reset a failure.

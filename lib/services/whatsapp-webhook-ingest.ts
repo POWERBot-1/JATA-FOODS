@@ -7,6 +7,8 @@ import {
   verifyWhatsAppWebhookSignature,
 } from "../integrations/whatsapp/cloud-api";
 import { normalizeWhatsAppWebhook } from "../integrations/whatsapp/normalize-webhook";
+import { lockWhatsAppUnhandledForWrite } from "./whatsapp-unhandled-boundary";
+import { lockWhatsAppAddress, revokeWhatsAppAddressConsent } from "./whatsapp-consent";
 
 export class WhatsAppWebhookIngestError extends Error {
   constructor(readonly code: "INVALID_SIGNATURE" | "INVALID_PAYLOAD" | "PHONE_MISMATCH" | "PERSISTENCE_FAILURE") {
@@ -39,8 +41,9 @@ export async function ingestVerifiedWhatsAppWebhook(
   }
 
   try {
-    if (normalizeWhatsAppE164(input.businessPhoneE164) !== JATA_FOODS_WHATSAPP_NUMBER ||
-        !isExpectedWhatsAppWebhookPhone(payload, input.phoneNumberId)) {
+    const businessPhone = normalizeWhatsAppE164(input.businessPhoneE164);
+    if (businessPhone !== JATA_FOODS_WHATSAPP_NUMBER ||
+        !isExpectedWhatsAppWebhookPhone(payload, input.phoneNumberId, businessPhone)) {
       throw new WhatsAppWebhookIngestError("PHONE_MISMATCH");
     }
   } catch (error) {
@@ -51,6 +54,9 @@ export async function ingestVerifiedWhatsAppWebhook(
   const payloadHash = createHash("sha256").update(input.rawBody).digest("hex");
   try {
     await db.$transaction(async (tx) => {
+      // Lock before address locks, matching the outbound path. An inbound whose
+      // identity cannot be resolved may be an opt-out and blocks later sends.
+      if (events.unhandled.inbound > 0) await lockWhatsAppUnhandledForWrite(tx);
       await tx.whatsAppWebhookReceipt.create({
         data: { payloadHash, payload: payload as Prisma.InputJsonValue },
       });
@@ -62,6 +68,15 @@ export async function ingestVerifiedWhatsAppWebhook(
           payload: payload as Prisma.InputJsonValue,
         },
       });
+      if (events.unhandled.inbound > 0 || events.unhandled.statuses > 0 || events.unhandled.other > 0) {
+        // Keep the verified raw receipt for owner review. No phone, message
+        // text, business-scoped user ID, or provider error is copied to audit.
+        await tx.auditEvent.create({ data: {
+          action: "WHATSAPP_UNHANDLED_WEBHOOK", entityType: "WhatsAppWebhookReceipt", entityId: payloadHash,
+          metadata: { inboundCount: events.unhandled.inbound, statusCount: events.unhandled.statuses,
+            otherCount: events.unhandled.other, explicitOptOutCount: events.unhandled.explicitOptOut },
+        } });
+      }
 
       if (events.inbound.length > 0) {
         await tx.whatsAppInboundMessage.createMany({
@@ -89,33 +104,8 @@ export async function ingestVerifiedWhatsAppWebhook(
       // Sorting provides a stable lock acquisition order for multi-sender payloads.
       optOutSenders.sort();
       for (const address of optOutSenders) {
-        await tx.$queryRaw(
-          Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${address}, 0)) IS NULL`,
-        );
-        const capturedAt = new Date();
-        await tx.messagingConsent.updateMany({
-          where: { channel: "WHATSAPP", address },
-          data: { status: "REVOKED", capturedAt, source: "WHATSAPP_INBOUND_OPT_OUT" },
-        });
-        const contacts = await tx.buyerContact.findMany({
-          where: { phoneE164: address },
-          select: { buyerId: true },
-        });
-        const buyerIds = [...new Set(contacts.map((contact) => contact.buyerId))];
-        for (const buyerId of buyerIds) {
-          await tx.messagingConsent.upsert({
-            where: { buyerId_channel_address: { buyerId, channel: "WHATSAPP", address } },
-            update: { status: "REVOKED", capturedAt, source: "WHATSAPP_INBOUND_OPT_OUT" },
-            create: {
-              buyerId,
-              channel: "WHATSAPP",
-              address,
-              status: "REVOKED",
-              capturedAt,
-              source: "WHATSAPP_INBOUND_OPT_OUT",
-            },
-          });
-        }
+        await lockWhatsAppAddress(tx, address);
+        await revokeWhatsAppAddressConsent(tx, address, "WHATSAPP_INBOUND_OPT_OUT", new Date());
       }
 
       if (events.statuses.length > 0) {
@@ -130,10 +120,15 @@ export async function ingestVerifiedWhatsAppWebhook(
           skipDuplicates: true,
         });
       }
-    });
+    }, { maxWait: 5000, timeout: 20_000 });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-      return "duplicate";
+      // A unique error elsewhere in the transaction is not proof that this
+      // receipt committed. Acknowledge only after verifying the exact hash.
+      try {
+        const receipt = await db.whatsAppWebhookReceipt.findUnique({ where: { payloadHash }, select: { id: true } });
+        if (receipt) return "duplicate";
+      } catch { /* fail closed and ask Meta to retry */ }
     }
     throw new WhatsAppWebhookIngestError("PERSISTENCE_FAILURE");
   }

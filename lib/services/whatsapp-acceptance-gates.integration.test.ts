@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import { createDbClient } from "../db";
 import { ingestVerifiedWhatsAppWebhook } from "./whatsapp-webhook-ingest";
@@ -66,7 +66,9 @@ function sign(body: Buffer): string {
   return "sha256=" + createHmac("sha256", secret).update(body).digest("hex");
 }
 
+const receiptHashes = new Set<string>();
 function input(body: Buffer, overrides: Partial<Parameters<typeof ingestVerifiedWhatsAppWebhook>[1]> = {}) {
+  receiptHashes.add(createHash("sha256").update(body).digest("hex"));
   return {
     rawBody: body,
     signatureHeader: sign(body),
@@ -86,14 +88,11 @@ const senderE164 = `+${senderDigits}`;
 
 describe.skipIf(!enabled)("WhatsApp acceptance gates on disposable PostgreSQL", () => {
   afterAll(async () => {
-    await db.whatsAppConversation.deleteMany({ where: { senderE164: { startsWith: "+2547" } } });
-    await db.whatsAppInboundMessage.deleteMany({ where: { providerMessageId: { startsWith: "wamid.gate-" } } });
-    await db.messagingConsent.deleteMany({ where: { address: { startsWith: "+2547" } } });
-    await db.buyerContact.deleteMany({ where: { phoneE164: { startsWith: "+2547" } } });
-    await db.buyer.deleteMany({ where: { businessType: "ACCEPTANCE_GATE" } });
-    await db.whatsAppDeliveryStatusEvent.deleteMany({ where: { providerMessageId: { startsWith: "wamid.gate-" } } });
-    await db.outboxEvent.deleteMany({ where: { aggregateType: "WHATSAPP_WEBHOOK", aggregateId: { startsWith: run } } });
-    await db.whatsAppWebhookReceipt.deleteMany({ where: { payload: { path: ["entry", "0", "changes", "0", "value", "test_nonce"], string_starts_with: run } } });
+    await db.whatsAppConversation.deleteMany({ where: { senderE164 } });
+    await db.whatsAppInboundMessage.deleteMany({ where: { providerMessageId: { startsWith: `wamid.gate-${run}-` } } });
+    await db.whatsAppDeliveryStatusEvent.deleteMany({ where: { providerMessageId: { startsWith: `wamid.gate-${run}-` } } });
+    await db.outboxEvent.deleteMany({ where: { aggregateType: "WHATSAPP_WEBHOOK", aggregateId: { in: [...receiptHashes] } } });
+    await db.whatsAppWebhookReceipt.deleteMany({ where: { payloadHash: { in: [...receiptHashes] } } });
     await db.$disconnect();
   });
 
@@ -110,7 +109,7 @@ describe.skipIf(!enabled)("WhatsApp acceptance gates on disposable PostgreSQL", 
 
     // No receipt may be written for a rejected body.
     expect(await db.whatsAppWebhookReceipt.count({
-      where: { payloadHash: { in: [] } },
+      where: { payloadHash: createHash("sha256").update(TAMPERED).digest("hex") },
     })).toBe(0);
   });
 
@@ -134,6 +133,22 @@ describe.skipIf(!enabled)("WhatsApp acceptance gates on disposable PostgreSQL", 
     })).toBe(0);
   });
 
+  it.each(["history", "smb_message_echoes", "smb_app_state_sync", "account_update"])(
+    "rejects an entire signed mixed messages/%s callback instead of dropping the unsupported field", async (field) => {
+      const id = `wamid.gate-${run}-mixed-${field}`;
+      // Even an explicit STOP is lost from this attempt when the callback also
+      // contains an unsupported field. This documents a release blocker; a
+      // failed delivery may be retried by Meta but is not durably recorded here.
+      const payload = JSON.parse(payloadBody({ nonce: `${run}-mixed-${field}`,
+        inbound: [{ id, from: senderDigits, text: "STOP" }] }).toString("utf8"));
+      payload.entry[0].changes.push({ field, value: { synthetic: true } });
+      const body = Buffer.from(JSON.stringify(payload));
+      await expect(ingestVerifiedWhatsAppWebhook(db, input(body))).rejects.toThrow("PHONE_MISMATCH");
+      expect(await db.whatsAppWebhookReceipt.count({ where: { payloadHash: createHash("sha256").update(body).digest("hex") } })).toBe(0);
+      expect(await db.whatsAppInboundMessage.count({ where: { providerMessageId: id } })).toBe(0);
+    },
+  );
+
   it("converges when the same signed payload is delivered concurrently", async () => {
     const body = payloadBody({
       nonce: `${run}-concurrent`,
@@ -148,10 +163,11 @@ describe.skipIf(!enabled)("WhatsApp acceptance gates on disposable PostgreSQL", 
     const accepted = results.filter((r) => r.status === "fulfilled" && r.value === "accepted");
     const duplicates = results.filter((r) => r.status === "fulfilled" && r.value === "duplicate");
     const rejected = results.filter((r) => r.status === "rejected");
-    // Exactly one wins; every other attempt either converges as duplicate or is
-    // refused by the uniqueness constraint. A second "accepted" is the failure.
+    // One wins and the other deliveries are acknowledged as duplicates. A 503
+    // or another accepted event is not a successful concurrent-replay result.
     expect(accepted).toHaveLength(1);
-    expect(accepted.length + duplicates.length + rejected.length).toBe(4);
+    expect(duplicates).toHaveLength(3);
+    expect(rejected).toHaveLength(0);
     expect(await db.whatsAppInboundMessage.count({
       where: { providerMessageId: `wamid.gate-${run}-concurrent` },
     })).toBe(1);

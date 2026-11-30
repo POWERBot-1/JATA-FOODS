@@ -53,8 +53,12 @@ async function processWhatsAppInboundMessageUnlocked(
     return { outcome: "opted-out" };
   }
   if (message.kind !== "text" || !message.text?.trim()) {
+    // Preserve the inbound event and make unsupported content visible to a
+    // human; never interpret an attachment or interactive reply as a command.
+    const reason = "UNSUPPORTED_MESSAGE_TYPE";
+    await setHandoff(db, { senderE164: message.fromE164, reason, inboundAt: message.providerTimestamp, now });
     await markProcessed(db, message.id, now);
-    return { outcome: "processed", response: null };
+    return { outcome: "handoff", reason };
   }
 
   const contacts = await db.buyerContact.findMany({

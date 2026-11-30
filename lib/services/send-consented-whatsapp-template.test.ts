@@ -1,11 +1,216 @@
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
-import { sendConsentedWhatsAppTemplate } from "./send-consented-whatsapp-template";
-it("cannot send even when caller asserts a buyer, consent, or a configured provider", async () => {
-  const findUnique = vi.fn(), findMany = vi.fn(), fetch = vi.spyOn(globalThis, "fetch");
-  const db = { messagingConsent: { findUnique, findMany } } as unknown as PrismaClient;
-  try {
-    await expect(sendConsentedWhatsAppTemplate(db, { buyerId: "buyer-1", to: "+254700000000", templateName: "order_update", languageCode: "en" })).rejects.toThrow("Live WhatsApp sending is disabled");
-    expect(findUnique).not.toHaveBeenCalled(); expect(findMany).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
-  } finally { fetch.mockRestore(); }
+import { sendConsentedWhatsAppTemplate, WHATSAPP_SEND_AUDIT_ACTION, type SendInput } from "./send-consented-whatsapp-template";
+
+// Every transport below is a fake; no test can reach Meta or a customer.
+const NOW = new Date("2026-11-28T10:00:00.000Z");
+const ENV = {
+  WHATSAPP_PROVIDER: "meta_cloud_api", ENABLE_LIVE_WHATSAPP: "true", WHATSAPP_OUTBOUND_ENABLED: "true",
+  WHATSAPP_ACCESS_TOKEN: "EAAG" + "x".repeat(100), WHATSAPP_PHONE_NUMBER_ID: "109876543210987",
+  WHATSAPP_CLOUD_API_VERSION: "v21.0", WHATSAPP_BUSINESS_PHONE_E164: "+254724317010", WHATSAPP_NUMBER_CURRENT_LOCATION: "cloud_api",
+};
+const INPUT: SendInput = {
+  buyerId: "buyer-1", to: "+15550100123", templateName: "approved_template", languageCode: "en",
+  components: [{ type: "body", parameters: [{ type: "text", text: "synthetic private parameter" }] }],
+  idempotencyKey: "synthetic-intent-key-0001", actorStaffUserId: "owner-1", staffSessionId: "session-1", mfaVerifiedAt: NOW,
+};
+const dependencies = (fetchImpl: typeof fetch) => ({ env: ENV, fetchImpl, now: () => NOW });
+
+function setup(overrides: {
+  role?: string;
+  revoked?: boolean;
+  consents?: Array<{ buyerId: string; status: string }>;
+  contacts?: Array<{ buyerId: string }>;
+} = {}) {
+  const records = new Map<string, { requestHash: string; response: unknown }>();
+  const session = vi.fn().mockResolvedValue({ staffUserId: "owner-1", mfaVerifiedAt: NOW,
+    expiresAt: new Date(NOW.getTime() + 60_000), revokedAt: overrides.revoked ? NOW : null });
+  const actor = vi.fn().mockResolvedValue({ status: "ACTIVE", role: overrides.role ?? "OWNER", mfaEnforced: true,
+    mfaCredential: { verifiedAt: NOW, enabledAt: NOW } });
+  const consent = vi.fn().mockResolvedValue(overrides.consents ?? [{ buyerId: "buyer-1", status: "GRANTED" }]);
+  const contacts = vi.fn().mockResolvedValue(overrides.contacts ?? [{ buyerId: "buyer-1" }]);
+  const audit = vi.fn().mockImplementation(async () => ({ id: `audit-${audit.mock.calls.length}` }));
+  const findUnique = vi.fn().mockImplementation(async ({ where }: { where: { scope_key: { key: string } } }) => records.get(where.scope_key.key) ?? null);
+  const createRecord = vi.fn().mockImplementation(async ({ data }: { data: { key: string; requestHash: string; response: unknown } }) => {
+    records.set(data.key, { requestHash: data.requestHash, response: data.response });
+    return {};
+  });
+  const updateRecord = vi.fn().mockImplementation(async ({ where, data }: { where: { scope_key: { key: string } }; data: { response: unknown } }) => {
+    const record = records.get(where.scope_key.key)!;
+    record.response = data.response;
+    return {};
+  });
+  const queryRaw = vi.fn().mockResolvedValue([{ blocked: false }]);
+  const tx = {
+    staffSession: { findUnique: session }, staffUser: { findUnique: actor },
+    messagingConsent: { findMany: consent }, buyerContact: { findMany: contacts },
+    auditEvent: { create: audit }, idempotencyRecord: { findUnique, create: createRecord, update: updateRecord },
+    whatsAppInboundMessage: { findFirst: vi.fn().mockResolvedValue(null) }, $queryRaw: queryRaw,
+  };
+  const db = { ...tx, $transaction: vi.fn(async (callback: (client: unknown) => unknown) => callback(tx)) } as unknown as PrismaClient;
+  return { db, session, actor, consent, contacts, audit, findUnique, createRecord, updateRecord, queryRaw, records };
+}
+
+function respond(status: number, body: unknown, headers: Record<string, string> = {}) {
+  return vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status, headers })) as unknown as typeof fetch;
+}
+const accepted = () => respond(200, { messages: [{ id: "wamid.synthetic" }] });
+
+describe("owner-authorized WhatsApp outbound template path", () => {
+  it("requires all three switches and does not touch the database or network when disarmed", async () => {
+    for (const env of [{}, { ...ENV, WHATSAPP_PROVIDER: "mock" }, { ...ENV, ENABLE_LIVE_WHATSAPP: "false" },
+      { ...ENV, WHATSAPP_OUTBOUND_ENABLED: "false" }, { ...ENV, WHATSAPP_OUTBOUND_ENABLED: undefined }]) {
+      const { db } = setup(); const fetchImpl = accepted();
+      expect(await sendConsentedWhatsAppTemplate(db, INPUT, { env, fetchImpl, now: () => NOW }))
+        .toMatchObject({ state: "DISABLED", reason: "LIVE_SENDING_DISARMED" });
+      expect(db.$transaction).not.toHaveBeenCalled(); expect(fetchImpl).not.toHaveBeenCalled();
+    }
+  });
+
+  it("rejects missing and placeholder credentials before any attempt", async () => {
+    const { db } = setup(); const fetchImpl = accepted();
+    const outcome = await sendConsentedWhatsAppTemplate(db, INPUT, {
+      env: { ...ENV, WHATSAPP_ACCESS_TOKEN: "REPLACE_WITH_META_SYSTEM_USER_ACCESS_TOKEN" }, fetchImpl, now: () => NOW,
+    });
+    expect(outcome).toMatchObject({ state: "DISABLED", reason: "CONFIGURATION_INVALID" });
+    expect(db.$transaction).not.toHaveBeenCalled(); expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("blocks the reported app location, unimplemented coexistence and a mismatched business number", async () => {
+    for (const env of [{ ...ENV, WHATSAPP_NUMBER_CURRENT_LOCATION: "business_app" },
+      { ...ENV, WHATSAPP_NUMBER_CURRENT_LOCATION: "coexistence" },
+      { ...ENV, WHATSAPP_BUSINESS_PHONE_E164: "+15550100123" }]) {
+      const { db } = setup(); const fetchImpl = accepted();
+      expect(await sendConsentedWhatsAppTemplate(db, INPUT, { env, fetchImpl, now: () => NOW }))
+        .toMatchObject({ state: "DISABLED", reason: "CONFIGURATION_INVALID" });
+      expect(db.$transaction).not.toHaveBeenCalled(); expect(fetchImpl).not.toHaveBeenCalled();
+    }
+  });
+
+  it("rejects malformed destinations, templates, intent keys and parameter shapes", async () => {
+    const bad: SendInput[] = [
+      { ...INPUT, to: "0700000000" }, { ...INPUT, templateName: "Bad Template" },
+      { ...INPUT, languageCode: "english" }, { ...INPUT, idempotencyKey: "short" },
+      { ...INPUT, components: [{ text: "x".repeat(5000) }] },
+    ];
+    for (const input of bad) {
+      const { db } = setup(); const fetchImpl = accepted();
+      expect(await sendConsentedWhatsAppTemplate(db, input, dependencies(fetchImpl)))
+        .toMatchObject({ state: "REFUSED", reason: "INVALID_REQUEST" });
+      expect(db.$transaction).not.toHaveBeenCalled(); expect(fetchImpl).not.toHaveBeenCalled();
+    }
+  });
+
+  it("requires an active OWNER session and recent, enrolled MFA", async () => {
+    for (const options of [{ role: "OPERATIONS" }, { revoked: true }]) {
+      const { db, audit } = setup(options); const fetchImpl = accepted();
+      expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl)))
+        .toMatchObject({ state: "REFUSED", reason: "AUTHORIZATION_DENIED" });
+      expect(audit).not.toHaveBeenCalled(); expect(fetchImpl).not.toHaveBeenCalled();
+    }
+    const { db } = setup(); const fetchImpl = accepted();
+    expect(await sendConsentedWhatsAppTemplate(db, { ...INPUT, mfaVerifiedAt: new Date(NOW.getTime() - 600_000) }, dependencies(fetchImpl)))
+      .toMatchObject({ state: "REFUSED", reason: "AUTHORIZATION_DENIED" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("requires the buyer's consent and honors a revocation on any shared address", async () => {
+    for (const consents of [[], [{ buyerId: "buyer-2", status: "GRANTED" }],
+      [{ buyerId: "buyer-1", status: "GRANTED" }, { buyerId: "buyer-2", status: "REVOKED" }]]) {
+      const { db, audit } = setup({ consents }); const fetchImpl = accepted();
+      expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl)))
+        .toMatchObject({ state: "REFUSED", reason: "CONSENT_NOT_GRANTED" });
+      expect(audit).not.toHaveBeenCalled(); expect(fetchImpl).not.toHaveBeenCalled();
+    }
+  });
+
+  it("honors a durable inbound opt-out even if a later consent row says granted", async () => {
+    const { db } = setup(); const fetchImpl = accepted();
+    vi.mocked(db.whatsAppInboundMessage.findFirst).mockResolvedValueOnce({ id: "stop-1" } as never);
+    expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl)))
+      .toMatchObject({ state: "REFUSED", reason: "CONSENT_NOT_GRANTED" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("refuses mismatched, inactive or ambiguous buyer contacts", async () => {
+    for (const contacts of [[], [{ buyerId: "buyer-2" }], [{ buyerId: "buyer-1" }, { buyerId: "buyer-2" }]]) {
+      const { db, audit } = setup({ contacts }); const fetchImpl = accepted();
+      expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl)))
+        .toMatchObject({ state: "REFUSED", reason: "RECIPIENT_MISMATCH" });
+      expect(audit).not.toHaveBeenCalled(); expect(fetchImpl).not.toHaveBeenCalled();
+    }
+  });
+
+  it("blocks new sends while an unidentifiable inbound requires review", async () => {
+    const { db, queryRaw, audit } = setup(); const fetchImpl = accepted();
+    queryRaw.mockResolvedValue([{ blocked: true }]);
+    expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl)))
+      .toMatchObject({ state: "REFUSED", reason: "UNHANDLED_INBOUND_REQUIRES_REVIEW" });
+    expect(audit).not.toHaveBeenCalled(); expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("writes an append-only attempt before one send and a separate result after it", async () => {
+    const { db, audit, createRecord, queryRaw } = setup(); const fetchImpl = accepted();
+    const outcome = await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl));
+    expect(outcome).toMatchObject({ state: "SENT", providerMessageId: "wamid.synthetic", replayed: false });
+    expect(fetchImpl).toHaveBeenCalledTimes(1); expect(audit).toHaveBeenCalledTimes(2);
+    expect(createRecord.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(fetchImpl).mock.invocationCallOrder[0]);
+    expect(audit.mock.calls[0][0].data).toMatchObject({ action: WHATSAPP_SEND_AUDIT_ACTION, metadata: { phase: "ATTEMPTED" } });
+    expect(audit.mock.calls[1][0].data.metadata).toMatchObject({ phase: "SENT" });
+    expect(JSON.stringify(audit.mock.calls)).not.toContain("wamid.synthetic");
+    expect(queryRaw).toHaveBeenCalledTimes(6);
+    const persisted = JSON.stringify(audit.mock.calls) + JSON.stringify(createRecord.mock.calls);
+    expect(persisted).not.toContain(ENV.WHATSAPP_ACCESS_TOKEN);
+    expect(persisted).not.toContain(INPUT.to);
+    expect(persisted).not.toContain("synthetic private parameter");
+    expect(persisted).not.toContain(INPUT.idempotencyKey);
+  });
+
+  it("returns a prior result on the same key and rejects a key reused for a different intent", async () => {
+    const { db } = setup(); const fetchImpl = accepted();
+    const first = await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl));
+    const replay = await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl));
+    expect(first).toMatchObject({ state: "SENT", replayed: false });
+    expect(replay).toMatchObject({ state: "SENT", replayed: true });
+    expect(await sendConsentedWhatsAppTemplate(db, { ...INPUT, templateName: "different_template" }, dependencies(fetchImpl)))
+      .toMatchObject({ state: "REFUSED", reason: "IDEMPOTENCY_CONFLICT", replayed: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("records rate limits and retry-after but never retries automatically", async () => {
+    const { db } = setup(); const fetchImpl = respond(429, { error: { code: 130429, message: ENV.WHATSAPP_ACCESS_TOKEN } }, { "retry-after": "30" });
+    const first = await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl));
+    expect(first).toMatchObject({ state: "FAILED", kind: "RETRYABLE", graphCode: 130429, retryAfterSeconds: 30 });
+    expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl))).toMatchObject({ state: "FAILED", replayed: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("records transport errors, 5xx and malformed success as UNKNOWN, without replaying", async () => {
+    const fetches = [
+      vi.fn().mockRejectedValue(new Error("synthetic transport failure")) as unknown as typeof fetch,
+      respond(503, { error: { code: 1 } }), respond(200, { messages: [] }),
+    ];
+    for (const fetchImpl of fetches) {
+      const { db, audit } = setup();
+      expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl))).toMatchObject({ state: "FAILED", kind: "UNKNOWN" });
+      expect(audit.mock.calls[1][0].data.metadata.phase).toBe("UNKNOWN");
+      expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl))).toMatchObject({ state: "FAILED", kind: "UNKNOWN", replayed: true });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("rechecks consent under the same address lock immediately before sending", async () => {
+    const { db, consent, audit } = setup(); const fetchImpl = accepted();
+    consent.mockResolvedValueOnce([{ buyerId: "buyer-1", status: "GRANTED" }]).mockResolvedValueOnce([{ buyerId: "buyer-1", status: "REVOKED" }]);
+    expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl))).toMatchObject({ state: "REFUSED", reason: "CONSENT_NOT_GRANTED" });
+    expect(audit).toHaveBeenCalledTimes(2); expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("leaves an ambiguous committed intent when recording the final outcome fails", async () => {
+    const { db, updateRecord } = setup(); const fetchImpl = accepted();
+    updateRecord.mockRejectedValueOnce(new Error("synthetic database outage"));
+    expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl))).toMatchObject({ state: "FAILED", kind: "UNKNOWN" });
+    expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl))).toMatchObject({ state: "IN_PROGRESS_OR_UNKNOWN", replayed: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
 });

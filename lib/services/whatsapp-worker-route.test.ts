@@ -26,6 +26,17 @@ it("binds claim and completion to the fixed webhook purpose", async () => {
   expect(mocks.claim).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ scope }));
   expect(mocks.complete).toHaveBeenCalledWith(expect.anything(), { id: event.id, leaseToken: event.leaseToken, scope });
 });
+it("returns a generic error if recording a worker failure also fails", async () => {
+  process.env.WHATSAPP_WORKER_ENABLED = "true"; process.env.WHATSAPP_WORKER_TOKEN = token;
+  const scope = { aggregateType: "WHATSAPP_WEBHOOK", eventType: "whatsapp.webhook.received" };
+  mocks.claim.mockResolvedValue([{ id: "event-1", leaseToken: "lease-1", ...scope }]);
+  mocks.dispatch.mockRejectedValueOnce(new Error("synthetic private message"));
+  mocks.fail.mockRejectedValueOnce(new Error("synthetic private database error"));
+  const response = await POST(req(token));
+  expect(response.status).toBe(503); expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(await response.text()).not.toContain("synthetic private");
+});
+
 it("binds failure handling to the same fixed purpose", async () => {
   process.env.WHATSAPP_WORKER_ENABLED = "true"; process.env.WHATSAPP_WORKER_TOKEN = token;
   const scope = { aggregateType: "WHATSAPP_WEBHOOK", eventType: "whatsapp.webhook.received" };

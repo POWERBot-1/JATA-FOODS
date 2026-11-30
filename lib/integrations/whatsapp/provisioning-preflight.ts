@@ -52,6 +52,7 @@ export const HUMAN_GATES = [
   "legal_terms_accepted",
   "number_otp_confirmed",
   "display_name_approved",
+  "number_onboarding_path_confirmed",
 ] as const;
 
 export type HumanGate = (typeof HUMAN_GATES)[number];
@@ -67,9 +68,32 @@ export const HUMAN_GATE_LABELS: Record<HumanGate, string> = {
     "The OTP sent to the dedicated number has been entered in WhatsApp Manager.",
   display_name_approved:
     "The WhatsApp display name has passed Meta review.",
+  number_onboarding_path_confirmed:
+    "The owner has verified the number's eligibility and explicitly approved the coexistence or migration path and its consequences.",
 };
 
 const PLACEHOLDER = /^(REPLACE|CHANGE|TODO|XXX|<|YOUR_|example|placeholder|test-|dummy)/i;
+
+/** Same alias precedence as the runtime, so preflight and runtime cannot disagree. */
+const ENV_ALIASES: Record<string, string[]> = {
+  WHATSAPP_APP_SECRET: ["WHATSAPP_APP_SECRET", "META_APP_SECRET"],
+  WHATSAPP_VERIFY_TOKEN: ["WHATSAPP_VERIFY_TOKEN", "META_VERIFY_TOKEN"],
+  WHATSAPP_ACCESS_TOKEN: ["WHATSAPP_ACCESS_TOKEN", "META_ACCESS_TOKEN", "WHATSAPP_SYSTEM_USER_TOKEN"],
+  WHATSAPP_PHONE_NUMBER_ID: ["WHATSAPP_PHONE_NUMBER_ID", "META_PHONE_NUMBER_ID"],
+  WHATSAPP_CLOUD_API_VERSION: ["WHATSAPP_CLOUD_API_VERSION", "WHATSAPP_API_VERSION", "META_API_VERSION"],
+};
+
+function withAliases(values: Record<string, string | undefined>): Record<string, string | undefined> {
+  const resolved = { ...values };
+  for (const [canonical, names] of Object.entries(ENV_ALIASES)) {
+    if (resolved[canonical]?.trim()) continue;
+    for (const name of names) {
+      const candidate = resolved[name]?.trim();
+      if (candidate) { resolved[canonical] = candidate; break; }
+    }
+  }
+  return resolved;
+}
 
 function isPlaceholder(value: string): boolean {
   return PLACEHOLDER.test(value.trim());
@@ -114,7 +138,7 @@ export function isVerifyToken(value: string | undefined): boolean {
 
 /** Meta app secrets are 32 hex characters in practice; enforce a floor only. */
 export function isAppSecret(value: string | undefined): boolean {
-  return Boolean(value) && /^[A-Za-z0-9]{32,}$/.test(value!.trim());
+  return Boolean(value) && /^[A-Za-z0-9]{32,256}$/.test(value!.trim());
 }
 
 /** Phone Number IDs are numeric; length varies, so only the character class is fixed. */
@@ -134,7 +158,8 @@ function isLiveArmed(values: Record<string, string | undefined>): boolean {
 const EXPECTED_NUMBER = "+254724317010";
 
 export function evaluatePreflight(input: PreflightInput): PreflightReport {
-  const { values, ownerAssertions = {} } = input;
+  const { ownerAssertions = {} } = input;
+  const values = withAliases(input.values);
   const findings: PreflightFinding[] = [];
   const notes: string[] = [];
 
@@ -152,7 +177,7 @@ export function evaluatePreflight(input: PreflightInput): PreflightReport {
     ));
   } else if (configuredNumber !== EXPECTED_NUMBER) {
     findings.push(finding(
-      "phone_number_configured", "BLOCKED", `E.164 but not the approved number (${configuredNumber})`,
+      "phone_number_configured", "BLOCKED", "E.164 but not the approved number",
       `The approved dedicated number is ${EXPECTED_NUMBER}. A different number needs a fresh owner decision.`,
     ));
   } else {
@@ -162,27 +187,27 @@ export function evaluatePreflight(input: PreflightInput): PreflightReport {
     ));
   }
 
-  // A number currently registered on the WhatsApp Business mobile app cannot be
-  // registered to Cloud API until it is deleted there, and deletion erases that
-  // app's chat history. Refusing to proceed while the switch says "still on the
-  // app" is the only fail-closed behaviour available to us.
+  // An app association is not proof that migration is required. Meta may offer
+  // coexistence for an eligible number. The owner must verify the actual path;
+  // the declared location is configuration, never proof of eligibility.
   const numberLocation = values.WHATSAPP_NUMBER_CURRENT_LOCATION?.trim();
   if (numberLocation === "cloud_api") {
-    findings.push(finding("number_migrated", "PASS", "already on Cloud API", ""));
+    findings.push(finding("number_migrated", "PASS", "owner-configured as Cloud API", ""));
+  } else if (numberLocation === "coexistence") {
+    findings.push(finding("number_migrated", "BLOCKED", "coexistence declared; repository synchronization is incomplete",
+      "Do not activate coexistence until Meta eligibility is confirmed and history, app-state and message-echo webhooks are implemented and verified."));
   } else if (numberLocation === "not_on_whatsapp") {
-    findings.push(finding(
-      "number_migrated", "PASS", "not on WhatsApp yet; first registration applies", "",
-    ));
+    findings.push(finding("number_migrated", "BLOCKED", "owner-configured as not yet on WhatsApp",
+      "The owner must verify and approve the correct registration path before the runtime can send."));
   } else if (numberLocation === "business_app") {
     findings.push(finding(
-      "number_migrated", "BLOCKED", "still registered on the WhatsApp Business mobile app",
-      "Back up the app's chats, then delete the number from the app in WhatsApp Manager. "
-      + "Deletion erases that app's history, so it is an owner decision and must be confirmed back before activation.",
+      "number_migrated", "BLOCKED", "reported on the WhatsApp Business mobile app; path unconfirmed",
+      "Ask Meta about coexistence and migration consequences. Do not delete or disconnect the app; obtain explicit owner approval before any irreversible action.",
     ));
   } else {
     findings.push(finding(
-      "number_migrated", "BLOCKED", numberLocation ? `unrecognised value: ${numberLocation}` : "absent",
-      "Set WHATSAPP_NUMBER_CURRENT_LOCATION to business_app, cloud_api or not_on_whatsapp after checking WhatsApp Manager.",
+      "number_migrated", "BLOCKED", numberLocation ? "unrecognised value" : "absent",
+      "Set WHATSAPP_NUMBER_CURRENT_LOCATION to business_app, cloud_api, coexistence or not_on_whatsapp only after owner verification.",
     ));
   }
 
@@ -191,8 +216,8 @@ export function evaluatePreflight(input: PreflightInput): PreflightReport {
     ["phone_number_id", "WHATSAPP_PHONE_NUMBER_ID", isPhoneNumberId,
       "Copy the Phone Number ID (not the display number) from WhatsApp Manager."],
     ["cloud_api_version", "WHATSAPP_CLOUD_API_VERSION", isCloudApiVersion,
-      "Pin a supported Graph API version such as v21.0."],
-    ["access_token", "WHATSAPP_ACCESS_TOKEN", (v) => hasReal({ v } as never, "v", 40),
+      "Pin a Graph API version currently supported by Meta; shape alone does not verify support."],
+    ["access_token", "WHATSAPP_ACCESS_TOKEN", (v) => hasReal({ v } as never, "v", 40) && v!.trim().length <= 8192 && !/[\r\n]/.test(v!),
       "Supply a server-side system-user token; never a temporary developer token."],
     ["app_secret", "WHATSAPP_APP_SECRET", isAppSecret,
       "Copy the app secret from the Meta app's Basic Settings."],
@@ -214,19 +239,27 @@ export function evaluatePreflight(input: PreflightInput): PreflightReport {
     }
   }
 
+  // Meta requires business-scoped user ID support even for direct Cloud API
+  // integrations. The current phone-only model can flag, but cannot process,
+  // phone-less identities. Owner assertions cannot substitute for this code.
+  findings.push(finding(
+    "business_scoped_identity", "BLOCKED", "phone-less business-scoped users require manual review",
+    "Implement and verify business-scoped identity, consent and status processing before activation.",
+  ));
+
   // --- Safety switches ----------------------------------------------------
-  if (isLiveArmed(values)) {
-    // Live sending being armed is only acceptable *after* the human gates. If
-    // they are outstanding, this is the most dangerous state in the system.
+  if (isLiveArmed(values) || values.WHATSAPP_OUTBOUND_ENABLED?.trim() === "true") {
+    // Even a partially armed setup is a blocking fault until the owner gates
+    // have been confirmed. Runtime still requires all three switches.
     const gatesOutstanding = HUMAN_GATES.some((gate) => !ownerAssertions[gate]);
     if (gatesOutstanding) {
       findings.push(finding(
-        "live_sending_disarmed", "BLOCKED", "live sending is armed while owner gates are outstanding",
-        "Set WHATSAPP_PROVIDER=mock and ENABLE_LIVE_WHATSAPP=false until every owner gate is confirmed.",
+        "live_sending_disarmed", "BLOCKED", "live or outbound setting is armed while owner gates are outstanding",
+        "Set WHATSAPP_PROVIDER=mock, ENABLE_LIVE_WHATSAPP=false and WHATSAPP_OUTBOUND_ENABLED=false until every owner gate is confirmed.",
       ));
     } else {
       findings.push(finding(
-        "live_sending_disarmed", "PASS", "live sending armed with owner gates asserted",
+        "live_sending_disarmed", "PASS", "one or more live settings enabled with owner gates asserted; runtime requires all three",
         "",
       ));
     }
@@ -250,8 +283,12 @@ export function evaluatePreflight(input: PreflightInput): PreflightReport {
     + "values are consistent; only Meta can confirm that a WABA, number or business exists.",
   );
   notes.push(
-    "The number's eligibility (not on another WABA, not on the mobile app, able to receive "
-    + "the OTP) is not measurable without contacting Meta and is therefore never asserted here.",
+    "The number's coexistence or migration eligibility and registration status are not measurable "
+    + "without Meta and are therefore never asserted by this preflight.",
+  );
+  notes.push(
+    "Preflight is advisory, not a runtime kill switch: the outbound service can still be armed "
+    + "through its configuration. Keep it disarmed until the implementation gaps are resolved and activation is separately approved.",
   );
 
   const ready = findings.every((f) => f.status === "PASS");
