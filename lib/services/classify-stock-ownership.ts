@@ -32,7 +32,7 @@ export async function classifyStockLotOwnership(
   const now = input.now ?? new Date();
   if (!input.lotId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
       !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now) ||
-      (input.ownerType === "SUPPLIER" && !input.ownerSupplierId?.trim())) {
+      (input.ownerType === "SUPPLIER" && (!("ownerSupplierId" in input) || !input.ownerSupplierId.trim()))) {
     throw new StockOwnershipRejectedError("Valid lot, staff session, MFA and owner evidence are required");
   }
 
@@ -75,13 +75,13 @@ export async function classifyStockLotOwnership(
     }
 
     if (input.ownerType === "JATA") {
-      if (input.ownerSupplierId !== undefined || actor.role !== "OWNER" ||
+      if (("ownerSupplierId" in input && input.ownerSupplierId !== undefined) || actor.role !== "OWNER" ||
           lot.location.custodianSupplierId !== null) {
         throw new StockOwnershipRejectedError("JATA ownership requires OWNER approval and JATA-controlled custody");
       }
     } else {
       const owner = await tx.supplier.findUnique({
-        where: { id: input.ownerSupplierId },
+        where: { id: "ownerSupplierId" in input ? input.ownerSupplierId : "" },
         select: { id: true, status: true, foodSafetyVerified: true, foodSafetyValidUntil: true },
       });
       if (!owner || owner.status !== "APPROVED" || !owner.foodSafetyVerified ||
@@ -104,7 +104,7 @@ export async function classifyStockLotOwnership(
       where: { id: lot.id },
       data: {
         stockOwnerType: input.ownerType,
-        ownerSupplierId: input.ownerType === "SUPPLIER" ? input.ownerSupplierId : null,
+        ownerSupplierId: input.ownerType === "SUPPLIER" && "ownerSupplierId" in input ? input.ownerSupplierId : null,
       },
       select: { id: true, stockOwnerType: true, ownerSupplierId: true },
     });
