@@ -61,3 +61,45 @@ Never commit any real credential to Git, paste it into chat, or expose it to bro
 - [ ] Meta business account, number and webhook setup verified
 - [ ] Independent security review
 - [ ] Explicit owner approval before any production provider activation or live send
+
+## Increment 27 — business identity boundary and provisioning preflight
+
+### Identity
+
+The Meta Business Portfolio belongs to the registered business, and the trading brand is not a legal entity:
+
+| Role | Value | Where it may appear |
+| --- | --- | --- |
+| Registered legal identity (portfolio legal name) | **JATA ATLAS** | Meta business verification, portfolio legal name, payment/profile fields |
+| Trading / operating brand | **JATA FOODS** | Display name candidates, storefront copy, message templates |
+| Proprietor (Meta owner, verification submitter) | **Geoffrey Kariuki Gitanya** | Portfolio admin, identity verification |
+
+JATA FOODS must never be entered as a separately registered company, and a portfolio must not be created
+"for JATA FOODS" as though it were the legal person. Where Meta asks for the registered business name, the
+answer is JATA ATLAS.
+
+### Evidence
+
+Business verification is judged against **JATA ATLAS's own** registration documents (Business Name
+Certificate of Registration and the business's KRA PIN certificate). A certificate naming a different taxpayer
+does not support the submission and must not be uploaded; the correct document set is a precondition, not a
+workaround. No document content is stored in this repository.
+
+### Preflight
+
+`lib/integrations/whatsapp/provisioning-preflight.ts` judges whether a supplied configuration is *eligible*
+— shape checks on the number, Phone Number ID, API version, token, app secret and verify token, plus the
+number-migration state and the safety switches. `npm run whatsapp:preflight` prints the verdict with remedies
+and reports the shape of each value, never its content.
+
+Boundaries this preflight deliberately keeps:
+
+- **A PASS is not a statement about Meta.** It cannot confirm that a WABA, number or business exists, and it
+  does not claim compatibility. Only Meta's own responses can do that.
+- **Number eligibility is never asserted.** Whether the number is free of other WABAs and able to receive an
+  OTP is not measurable without contacting Meta.
+- **Owner gates are `HUMAN`, not `PASS`.** Portfolio ownership, business verification, terms acceptance, OTP
+  and display-name approval cannot be satisfied by configuration and are never inferred from a green run.
+- **Live sending armed before the gates is a blocking fault**, not a warning.
+- **A number still on the WhatsApp Business mobile app blocks readiness.** Migration erases that app's chat
+  history and is an owner action.

@@ -11,7 +11,8 @@
     "db:validate": "prisma validate",
     "db:generate": "prisma generate",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "whatsapp:preflight": "node scripts/whatsapp/preflight.mjs"
   },
   "dependencies": {
     "@prisma/adapter-pg": "7.10.1",
