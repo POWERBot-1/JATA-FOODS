@@ -126,6 +126,7 @@ export interface SubmitSupplierStockReceiptInput {
   expiryAt?: Date;
   temperatureMilliC?: number;
   evidenceRef?: string;
+  purchaseOrderLineId?: string;
   now?: Date;
 }
 
@@ -162,12 +163,35 @@ export async function submitSupplierStockReceipt(
         (location.custodianSupplierId !== input.supplierId && location.locationType !== "PARTNER_HUB")) {
       throw new SupplierCommerceRejectedError("Product or receiving location is not eligible for this supplier");
     }
+    let purchaseOrderLineId: string | null = null;
+    if (input.purchaseOrderLineId !== undefined) {
+      const line = await tx.purchaseOrderLine.findUnique({
+        where: { id: input.purchaseOrderLineId },
+        select: { id: true, productId: true, quantity: true, receivedQuantity: true,
+          purchaseOrder: { select: { supplierId: true, status: true } } },
+      });
+      if (!line || line.productId !== product.id || line.purchaseOrder.supplierId !== input.supplierId ||
+          !["ACKNOWLEDGED", "PARTIALLY_RECEIVED"].includes(line.purchaseOrder.status)) {
+        throw new SupplierCommerceRejectedError("Receipt must reference this supplier's acknowledged purchase-order line");
+      }
+      const pending = await tx.supplierStockReceipt.aggregate({
+        where: { purchaseOrderLineId: line.id, status: "PENDING_REVIEW" },
+        _sum: { quantityMilli: true },
+      });
+      const pendingMilli = pending._sum.quantityMilli ?? 0n;
+      const alreadyAcceptedMilli = BigInt(Math.round(Number(line.receivedQuantity.toString()) * 1000));
+      if (alreadyAcceptedMilli + pendingMilli + BigInt(input.quantityMilli) >
+          BigInt(Math.round(Number(line.quantity.toString()) * 1000))) {
+        throw new SupplierCommerceRejectedError("Receipt would exceed the outstanding purchase-order quantity");
+      }
+      purchaseOrderLineId = line.id;
+    }
     const receipt = await tx.supplierStockReceipt.create({
       data: { supplierId: input.supplierId, productId: product.id, locationId: location.id,
         submittedByPrincipalId: input.principalId, lotCode: input.lotCode.trim(),
         quantityMilli: BigInt(input.quantityMilli), expiryAt: input.expiryAt ?? null,
         temperatureMilliC: input.temperatureMilliC ?? null, evidenceRef: input.evidenceRef?.trim() ?? null,
-        status: "PENDING_REVIEW" },
+        purchaseOrderLineId, status: "PENDING_REVIEW" },
       select: { id: true, status: true },
     });
     await tx.supplierAuditEvent.create({
@@ -175,7 +199,8 @@ export async function submitSupplierStockReceipt(
         action: "SUPPLIER_STOCK_RECEIPT_SUBMITTED", entityType: "SupplierStockReceipt",
         entityId: receipt.id, metadata: { productId: product.id, locationId: location.id,
           lotCode: input.lotCode.trim(), quantityMilli: input.quantityMilli,
-          expiryAt: input.expiryAt?.toISOString() ?? "", evidenceProvided: Boolean(input.evidenceRef) },
+          expiryAt: input.expiryAt?.toISOString() ?? "", evidenceProvided: Boolean(input.evidenceRef),
+          purchaseOrderLineId: purchaseOrderLineId ?? "" },
         createdAt: now },
     });
     return { receiptId: receipt.id, status: "PENDING_REVIEW" as const };
