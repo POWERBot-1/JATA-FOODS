@@ -19,18 +19,20 @@ The business-verification submission must be supported by **JATA ATLAS's own** d
 | Document required | Who issues it | What it must show |
 | --- | --- | --- |
 | Business Name Certificate of Registration | Business Registration Service (Kenya) | Name **JATA ATLAS**, number **BN-L3SMRP7B**, proprietor **Geoffrey Kariuki Gitanya** |
-| KRA PIN certificate for the *business* | Kenya Revenue Authority | The business name and its own PIN |
+| KRA PIN certificate — proprietor | Kenya Revenue Authority | The **proprietor's** personal PIN. Correct for a sole proprietorship, where the business's tax identity is the individual's. A corporate PIN is not applicable. |
 | Proof of address (if Meta asks) | Utility bill, lease, or bank letter | An address matching the registration certificate |
 
-**Do not submit:** a KRA PIN certificate belonging to a different individual, a document for a
-different business, or a certificate whose details do not match the portfolio's stated legal
-identity. Meta compares the submitted legal name against the document; a mismatch is rejected
+**Do not submit:** a KRA PIN certificate belonging to an individual who is *not* the registered
+proprietor, a document for a different business, or a certificate whose details do not match the
+portfolio's stated legal identity. A sole proprietorship's tax identity **is** the proprietor's personal
+PIN — that match is required, not a defect. Meta compares the submitted legal name against the document; a mismatch is rejected
 at best and can permanently restrict the portfolio at worst. If the only document available
 names a different taxpayer, stop — the registration must be corrected or reissued first.
 
 > The first upload in this session was a KRA PIN certificate for an unrelated individual
 > taxpayer — the wrong file. It was never uploaded to Meta and its contents are not recorded
-> here. The owner then supplied the correct Certificate of Registration, assessed below.
+> here. The owner then supplied the correct Certificate of Registration, assessed below, and the
+proprietor's own KRA PIN certificate, which is the correct tax identity for this business structure.
 
 ### Certificate of Registration — assessed 2026-11-30
 
@@ -43,7 +45,7 @@ names a different taxpayer, stop — the registration must be corrected or reiss
 | Address | Floor 1 Room 1 Makadara, Makadara, Machakos Athi River District Athi River, P.O. Box 280, 00204 — Athi River | same | **yes** |
 | Date / place | Nairobi, Tue 08 September 2026 | 8 September 2026 | **yes** (that date is a Tuesday) |
 
-Assessment: **structurally consistent with the brief** — a Business Name registration certificate is the correct
+Assessment: **consistent with the brief** — a Business Name registration certificate is the correct
 instrument for a sole proprietorship trading as JATA ATLAS, and it is issued by the Business Registration Service,
 not KRA. Before submitting to Meta:
 
@@ -51,9 +53,11 @@ not KRA. Before submitting to Meta:
    the word BRS to 21546."* This repository has no SMS capability and cannot perform that check. The owner should
    run it and keep the reply.
 2. **Do not crop or edit it.** Meta accepts scans, but a cropped or annotated image reads as tampered.
-3. **Still required:** JATA ATLAS's **own KRA PIN certificate** (the business's PIN, not an individual's). Meta's
-   business verification asks for the legal entity's tax identity, and the certificate supplied first was for a
-   different taxpayer.
+3. **Personal KRA PIN of the proprietor — supplied and assessed 2026-11-30.** JATA ATLAS is a sole
+   proprietorship, so its tax identity *is* the proprietor's personal KRA PIN. The certificate names
+   **Geoffrey Kariuki Gitanya**, the registered proprietor — exactly the relationship Meta must see. A separate
+   corporate PIN must **not** be demanded; demanding one would misclassify a sole proprietorship as a limited
+   company. The PIN and certificate date are not recorded here.
 
 The image itself is deliberately **not** committed: this repository is public and the certificate is personal
 data. Store it with the owner, not in Git. Document SHA-256 as received: `b7e17a824507437d70ced4cc5f1675121fba63f8d7c68af555cb8022bc0cb3f7f`
@@ -329,3 +333,59 @@ the number to "reset" a problem — deletion is irreversible and loses the numbe
 | Cloud API registration and OTP | **BLOCKED** — owner-only |
 | Live sending transport | **NOT IMPLEMENTED** — `sendWhatsAppTemplate` throws by design |
 | Webhook receive path | **PASS** — implemented and tested |
+
+---
+
+## Evidence assessment — proprietor KRA PIN certificate (2026-11-30)
+
+| Question | Answer |
+| --- | --- |
+| Does it belonging to an individual disqualify it? | **No.** JATA ATLAS is a sole proprietorship under the Business Names Act; its tax identity *is* the proprietor's personal PIN. |
+| Does the name match the registered proprietor? | **Yes** — the certificate names Geoffrey Kariuki Gitanya, who is the proprietor named on BN-L3SMRP7B. |
+| Is a separate corporate PIN required? | **No**, and demanding one would misclassify the business. |
+| Is the address consistent? | **Consistent** — same postal code and Machakos/Athi River locality as the registration certificate. |
+| Is it committed to the repository? | **No.** The PIN, certificate date and email are not recorded, here or anywhere in the tree. |
+
+Privacy handling: the certificate and PIN are **not** in the repository, its history, its working
+tree, or any public PR comment (verified across all four). They stay with the owner and are
+uploaded only through Meta's own verification interface.
+
+## Acceptance-gate status (what a green test run does and does not mean)
+
+`lib/services/whatsapp-acceptance-gates.integration.test.ts` (7 tests, disposable PostgreSQL)
+proves the application-side gates:
+
+| Gate | Evidence | Status |
+| --- | --- | --- |
+| HMAC signature over raw bytes | altered body and wrong secret both rejected | **PASS** |
+| Phone-number routing | correctly signed payload for another number refused | **PASS** |
+| Replay / concurrent duplicate | 4 concurrent deliveries → exactly 1 accepted, 1 message row | **PASS** |
+| Failed status event | recorded with the raw provider code, no message invented | **PASS** |
+| Unknown sender | no buyer created, handoff not an answer | **PASS** |
+| Idempotent re-processing | second pass reports `duplicate`, still 1 message row | **PASS** |
+
+What this does **not** prove: that a WABA, app or number exists, that the number is eligible,
+that the webhook endpoint is reachable from Meta, or that a token is valid. Those require Meta.
+
+## Owner-gate checklist for activation
+
+Do not arm live sending until every row is genuinely true and asserted with `--assert-gate`.
+
+| # | Gate | Evidence to keep |
+| --- | --- | --- |
+| 1 | Portfolio created, legal name JATA ATLAS | Portfolio ID |
+| 2 | Business verification approved | Case ID + decision |
+| 3 | WABA created under that portfolio | WABA ID |
+| 4 | Meta app created, WhatsApp product added, linked to portfolio | App ID |
+| 5 | Display name submitted and approved | Decision |
+| 6 | WhatsApp Business app chats backed up, timestamp confirmed | Screenshot of backup |
+| 7 | Number deleted from the WhatsApp Business app | Timestamp |
+| 8 | Number added in WhatsApp Manager, OTP entered | Timestamp |
+| 9 | Two-step PIN set and stored in the password manager | — |
+| 10 | System-user token created with the two least-privilege scopes | Creation date |
+| 11 | Webhook URL and verify token configured, handshake succeeded | Meta's green "Verified" |
+| 12 | `npm run whatsapp:preflight` exits 0 | Terminal output |
+| 13 | Owner approves activation in writing | This thread |
+
+Gate 6 must precede gate 7. Migration is destructive and irreversible; there is no rollback that
+restores the app's chat history.
