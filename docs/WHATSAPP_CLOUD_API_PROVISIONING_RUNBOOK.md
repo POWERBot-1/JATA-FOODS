@@ -28,9 +28,36 @@ identity. Meta compares the submitted legal name against the document; a mismatc
 at best and can permanently restrict the portfolio at worst. If the only document available
 names a different taxpayer, stop — the registration must be corrected or reissued first.
 
-> The certificate supplied during this session was a KRA PIN certificate for an individual
-> taxpayer unrelated to JATA ATLAS. It was **not** uploaded anywhere and its details are not
-> recorded in this repository. A correct JATA ATLAS document set is required before step 3.
+> The first upload in this session was a KRA PIN certificate for an unrelated individual
+> taxpayer — the wrong file. It was never uploaded to Meta and its contents are not recorded
+> here. The owner then supplied the correct Certificate of Registration, assessed below.
+
+### Certificate of Registration — assessed 2026-11-30
+
+| Field | Certificate | Brief | Match |
+| --- | --- | --- | --- |
+| Document | Certificate of Registration, Registration of Business Names Act (Cap. 499, s.14) | Certificate of Registration | **yes** |
+| Business name | JATA ATLAS | JATA ATLAS | **yes** |
+| Business number | BN-L3SMRP7B | BN-L3SMRP7B | **yes** |
+| Proprietor | Geoffrey Kariuki Gitanya | Geoffrey Kariuki Gitanya | **yes** |
+| Address | Floor 1 Room 1 Makadara, Makadara, Machakos Athi River District Athi River, P.O. Box 280, 00204 — Athi River | same | **yes** |
+| Date / place | Nairobi, Tue 08 September 2026 | 8 September 2026 | **yes** (that date is a Tuesday) |
+
+Assessment: **structurally consistent with the brief** — a Business Name registration certificate is the correct
+instrument for a sole proprietorship trading as JATA ATLAS, and it is issued by the Business Registration Service,
+not KRA. Before submitting to Meta:
+
+1. **Validate it independently.** The certificate carries its own instruction: *"To validate this document send
+   the word BRS to 21546."* This repository has no SMS capability and cannot perform that check. The owner should
+   run it and keep the reply.
+2. **Do not crop or edit it.** Meta accepts scans, but a cropped or annotated image reads as tampered.
+3. **Still required:** JATA ATLAS's **own KRA PIN certificate** (the business's PIN, not an individual's). Meta's
+   business verification asks for the legal entity's tax identity, and the certificate supplied first was for a
+   different taxpayer.
+
+The image itself is deliberately **not** committed: this repository is public and the certificate is personal
+data. Store it with the owner, not in Git. Document SHA-256 as received: `b7e17a824507437d70ced4cc5f1675121fba63f8d7c68af555cb8022bc0cb3f7f`
+(recorded so the owner can prove which file was assessed; the hash reveals nothing about the contents).
 
 ---
 

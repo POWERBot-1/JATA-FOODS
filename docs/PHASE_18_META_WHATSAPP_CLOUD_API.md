@@ -83,7 +83,12 @@ answer is JATA ATLAS.
 Business verification is judged against **JATA ATLAS's own** registration documents (Business Name
 Certificate of Registration and the business's KRA PIN certificate). A certificate naming a different taxpayer
 does not support the submission and must not be uploaded; the correct document set is a precondition, not a
-workaround. No document content is stored in this repository.
+workaround.
+
+The Certificate of Registration was supplied and assessed on 2026-11-30: business name, business number,
+proprietor and registered address all match the brief, and the instrument and issuing authority are the correct
+ones. It is **not stored in this repository** — the repository is public and the certificate is personal data.
+The business's own KRA PIN certificate remains outstanding.
 
 ### Preflight
 
