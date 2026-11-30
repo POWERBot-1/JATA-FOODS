@@ -250,7 +250,7 @@ model Buyer {
   consents      MessagingConsent[]
   productPrices ProductPrice[]
   whatsappConversations WhatsAppConversation[]
-  evidenceTenant DeliveryEvidenceTenant?
+  commerceTenant CommerceTenant?\n  evidenceTenant DeliveryEvidenceTenant?
 }
 
 model BuyerContact {
@@ -1008,4 +1008,148 @@ model DeliveryBootstrapRequest {
   reviewedAt DateTime?
   completedAt DateTime?
   @@index([buyerId, status])
+}
+ 
+// Customer identity schema foundation. No provider adapter, session issuer,
+// membership grantor, migration or production activation is implemented here.
+enum CommercePrincipalKind {
+  CUSTOMER
+  SUPPLIER
+  DELIVERY
+}
+enum CommercePrincipalStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  REVOKED
+}
+enum CommerceSessionAssurance {
+  PASSWORDLESS_VERIFIED
+  MFA_VERIFIED
+  PHISHING_RESISTANT
+}
+enum BuyerMembershipStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  REVOKED
+}
+enum BuyerMembershipRole {
+  BUYER_ADMIN
+  BUYER_BUYER
+  BUYER_APPROVER
+}
+enum BuyerCapability {
+  CATALOGUE_READ
+  CART_READ
+  CART_CHANGE
+  QUOTE_REQUEST
+  ORDER_SUBMIT
+  ORDER_READ
+  SITE_MANAGE
+  BUYER_MEMBER_MANAGE
+  PURCHASE_APPROVE
+}
+enum BuyerInvitationStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  REVOKED
+}
+
+model CommercePrincipal {
+  id             String                  @id @default(cuid())
+  kind           CommercePrincipalKind   @default(CUSTOMER)
+  status         CommercePrincipalStatus @default(PENDING)
+  version        Int                     @default(0)
+  activatedAt    DateTime?
+  suspendedAt    DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+  identities     CommerceExternalIdentity[]
+  sessions       CommerceSession[]
+  buyerMemberships BuyerMembership[]
+  @@index([kind, status])
+}
+
+model CommerceExternalIdentity {
+  id             String   @id @default(cuid())
+  principalId    String
+  issuer         String
+  subject        String
+  verifiedAt     DateTime
+  assurance      String
+  createdAt      DateTime @default(now())
+  principal      CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Cascade)
+  @@unique([issuer, subject])
+  @@index([principalId])
+}
+
+model CommerceSession {
+  id             String   @id @default(cuid())
+  principalId    String
+  tokenHash      String   @unique
+  assurance      CommerceSessionAssurance
+  authenticatedAt DateTime
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  rotatedAt      DateTime?
+  createdAt      DateTime @default(now())
+  principal      CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Cascade)
+  @@index([principalId, expiresAt])
+  @@index([expiresAt, revokedAt])
+}
+
+model CommerceTenant {
+  id             String   @id @default(cuid())
+  buyerId        String   @unique
+  status         AccountStatus @default(PENDING)
+  version        Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  buyer          Buyer    @relation(fields: [buyerId], references: [id], onDelete: Restrict)
+  memberships    BuyerMembership[]
+  invitations    BuyerInvitation[]
+  @@unique([id, buyerId])
+}
+
+model BuyerMembership {
+  id             String   @id @default(cuid())
+  tenantId       String
+  buyerId        String
+  principalId    String
+  status         BuyerMembershipStatus @default(PENDING)
+  role           BuyerMembershipRole
+  capabilities   BuyerCapability[] @default([])
+  version        Int      @default(0)
+  approvedAt     DateTime?
+  approvalRef    String?
+  expiresAt      DateTime?
+  suspendedAt    DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  tenant         CommerceTenant @relation(fields: [tenantId, buyerId], references: [id, buyerId], onDelete: Restrict)
+  principal      CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Restrict)
+  @@unique([tenantId, buyerId, principalId])
+  @@index([principalId, status, expiresAt])
+  @@index([tenantId, status, expiresAt])
+}
+
+model BuyerInvitation {
+  id             String   @id @default(cuid())
+  tenantId       String
+  buyerId        String
+  tokenHash      String   @unique
+  invitedEmail   String?
+  role           BuyerMembershipRole
+  capabilities   BuyerCapability[] @default([])
+  status         BuyerInvitationStatus @default(PENDING)
+  expiresAt      DateTime
+  acceptedAt     DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime @default(now())
+  tenant         CommerceTenant @relation(fields: [tenantId, buyerId], references: [id, buyerId], onDelete: Restrict)
+  @@index([tenantId, status, expiresAt])
 }
