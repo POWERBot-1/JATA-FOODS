@@ -250,7 +250,8 @@ model Buyer {
   consents      MessagingConsent[]
   productPrices ProductPrice[]
   whatsappConversations WhatsAppConversation[]
-  commerceTenant CommerceTenant?\n  evidenceTenant DeliveryEvidenceTenant?
+  commerceTenant CommerceTenant?
+  evidenceTenant DeliveryEvidenceTenant?
 }
 
 model BuyerContact {
