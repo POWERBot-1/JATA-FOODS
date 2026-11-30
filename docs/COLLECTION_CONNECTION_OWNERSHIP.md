@@ -382,3 +382,133 @@ Nothing here addresses delayed cancellation. The earlier counterexample stands: 
 | Independent security review | **OUTSTANDING** |
 
 **Feasibility conclusion:** complete protected read *and* write authorization **is** achievable with PostgreSQL alone under this model — direct privileges removed, one asserting entry point per operation, authorization bound to the caller's transaction identity. It is **not** achievable while the application must read through Prisma's generated model API, and it does nothing for delayed cancellation. The candidate is accepted as a complete database-level authorization mechanism for the tested role and schema, and rejected as an application integration path.
+
+## Operation-specific cancellation terminal proof and backend reuse safety (2026-11-29, starting HEAD `e388dc9`)
+
+### Scope separation (these are four different proofs)
+
+| Proof | Status |
+| --- | --- |
+| Authorization (read + write) | **PASS** — previous section, unchanged |
+| Cancellation request/delivery/terminal distinction | **PASS** — this section |
+| Backend termination verification | **PASS (server-observed absence)** — this section |
+| Safe backend reuse | **BLOCKED / NOT EXPRESSIBLE** — this section proves the negative |
+
+One never substitutes for another. Read authorization does not prove cancellation safety; a rolled-back transaction does not prove a delayed cancel cannot arrive; a verified termination does not make a backend reusable.
+
+### The actual protocol, from PostgreSQL 16.16 source (`REL_16_16`)
+
+Read directly from `src/backend/postmaster/postmaster.c` and `src/backend/tcop/postgres.c`:
+
+- **CancelRequest is 16 bytes: length, code `80877102`, backend PID, 32-bit cancel key.** There is no operation, statement, generation or transaction field. `processCancelRequest()` therefore cannot attribute a request to an operation — it can only match the *backend*.
+- **The postmaster sends no reply**, regardless of outcome. On a match it calls `signal_child(bp->pid, SIGINT)`; on a wrong key it logs `wrong key in cancel request`; on no match it logs `PID ... did not match any process`. All three are server-log facts the client never sees.
+- **The cancel key is generated once per backend** from `pg_strong_random()` when the backend is forked, stored in `MyCancelKey`, and sent to the client in `BackendKeyData` at startup. It is **not rotated per transaction or per operation**, so it names the session, never the work.
+- **The key is not readable by SQL.** No client-visible catalog exposes it; `pg_backend_cancel_key` does not exist.
+- **Delivery is a race with statement boundaries.** `StatementCancelHandler()` sets `InterruptPending`/`QueryCancelPending` and wakes the latch. If the backend is genuinely idle in the command-read loop, the comment at `postgres.c` is explicit — *"Query cancel is supposed to be a no-op when there is no query in progress"* — and `QueryCancelPending` is cleared, so the signal is discarded. If the cancel lands after the backend has read the next command but before it starts executing it, the deferred flag cancels **that** command instead.
+- **`57014` (`query_canceled`) is shared** by `statement_timeout`, `lock_timeout`, `idle_in_transaction_timeout`, user cancellation and recovery conflict. The client cannot tell them apart from the SQLSTATE.
+
+### What the client library can and cannot know
+
+`node-postgres` `client.query()` rejects with `57014` when its own statement is interrupted, and resolves normally when the cancel missed. There is **no callback, notification or protocol message** for "cancel delivered", "cancel accepted", "cancel ignored" or "cancel expired". A closed cancel socket proves only that the TCP conversation ended.
+
+### Measured state distinction (direct disposable PostgreSQL 16.16)
+
+| Experiment | Observation |
+| --- | --- |
+| Cancel sent while backend idle in `ClientRead`, then next command | **5/5 next command completed** — the deferred cancel was discarded |
+| Cancel sent immediately after the statement is dispatched | **3/3 `57014`** — it hit the later statement |
+| Cancel for operation A, delivered while B runs on the same backend | **B interrupted `57014`** — the cross-operation defect, reproduced deterministically |
+| Cancel aimed at backend X while Y runs | **Y completed** — no cross-backend effect |
+| Reconnect after close | new backend, new PID, **different key** (40/40 connect cycles, no `(pid,key)` repeat observed) |
+| Stale cancel for a terminated backend | postmaster finds no match; a fresh session is unaffected |
+| `statement_timeout` alone vs cancel | both `57014` — indistinguishable to the client |
+| Application role against another role's backend | `pg_terminate_backend` → `42501`; needs `pg_signal_backend`/superuser |
+
+The idle-vs-dispatch contrast is the core finding: safety depends on **whether the delayed signal is consumed while idle**, which is a scheduling race, not an acknowledgment. A pool that hands the socket to new work before the cancel is written loses that race by construction — and the client cannot detect that it lost.
+
+### Operation identity, backend identity and generation identity
+
+Kept strictly separate in `scripts/labs/db-cancel-ledger.sql`:
+
+- **operation_id** — immutable 32-hex, unique per unit of work.
+- **generation** — the authorization generation from the fence experiment; fencing continues to protect authorization and does **not** create protocol-level cancellation identity.
+- **backend identity** — `(backend_pid, backend_start)` where `backend_start` is the only server-sourced component; the client-reported `backend_key` is recorded but never trusted alone. PID alone is never identity (the OS recycles it).
+- **cancellation attempt / delivery / terminal verification** — three separate columns, never one "CANCELLED" boolean.
+
+### State machine (enforced by trigger, not convention)
+
+`CREATED → ADMITTED → EXECUTING → {COMPLETED, INTERRUPTED, FAILED, CANCEL_REQUESTED, ABANDONED, QUARANTINED}` with:
+
+- `CANCEL_REQUESTED → CANCEL_DELIVERY_UNKNOWN | QUARANTINED`
+- `INTERRUPTED → TRANSACTION_ABORTED | QUARANTINED`
+- `QUARANTINED → RETIRED` **only** with server-observed termination evidence
+- `ABANDONED`, `RETIRED`, `REUSE_ELIGIBLE` terminal
+
+Guards proven by test:
+1. **No path from `CANCEL_REQUESTED` or `CANCEL_DELIVERY_UNKNOWN` to `REUSE_ELIGIBLE`.** The transition itself raises `23514`.
+2. **Any dispatched cancel blocks reuse permanently**, whatever the operation's own outcome — including `COMPLETED`. A cancel issued for A can still be in flight after A completes.
+3. **`RETIRED` requires evidence** matching a server-observed termination fact; a client assertion like `'client says it is fine'` is rejected `23514`.
+4. **`QUARANTINED` requires a reason**, and there is **no time-based transition anywhere**: ageing records ten years changes nothing.
+5. **`backend_reusable()` has no clearing counterpart** and returns false for any backend with recorded exposure or any non-`REUSE_ELIGIBLE` operation.
+
+### The exposure model had to be per-backend, not per-operation
+
+An early version counted cancellations per operation. That is wrong in the exact case that matters: when B is interrupted by A's cancel, **B's own counter stays 0**. The ledger therefore gains `backend_exposure(backend_pid, backend_start, source_operation_id)` — permanent for the life of the backend, with `record_exposure()` and **no delete or clear function**. This distinction is the difference between a ledger that looks safe and one that is safe.
+
+### Containment architectures evaluated
+
+- **A — Permanent quarantine.** Backends that carried any dispatched cancel never return to the pool. Cost: bounded slot loss (eight reservations become zero after eight ambiguous operations). Fail-closed: new work is refused rather than evicting quarantined capacity. Restart does not clear the exposure for the *old* backend, and the ledger is the only thing that remembers it.
+- **B — Backend retirement.** Closing the client socket does not terminate the backend. Observed: the socket closes while the backend keeps its cancel key until it exits. Retirement is a *ledger* action, valid only together with C.
+- **C — Termination and verification.** `pg_terminate_backend(pid)` returned true, the worker observed `57P01`, and an **independent session** confirmed the PID absent from `pg_stat_activity` (0 ms in this lab). This is the only path that ends the exposure. It is *not* an operation-specific acknowledgment — it verifies a **backend**, and a stale cancel whose packet is already in flight can still reach that backend before it exits. Termination therefore enables *retirement*, never *reuse*.
+- **D — Dedicated backend per protected operation.** This does reduce cross-operation exposure, at the cost of one connection per operation — which conflicts with the eight-reservation local bound and the measured pool behaviour. It is not adopted.
+- **E — Protocol or driver-level isolation.** No driver can create an acknowledgment PostgreSQL does not send. A proxy that owns cancels could in principle serialize them, but it is new infrastructure with its own failure modes; no evidence justifies it here.
+- **F — No safe reuse guarantee.** **This is the conclusion.**
+
+### Feasibility conclusion — OPTION 2: SAFE REUSE NOT PROVEN, PERMANENT RETIREMENT REQUIRED
+
+PostgreSQL's cancellation protocol **fundamentally lacks the operation-specific acknowledgment** required to prove safe reuse:
+
+1. The request carries only `(pid, key)` — no operation identity — so it cannot be attributed.
+2. The server sends **no reply** for any outcome, so delivery and terminal effect are unobservable.
+3. The key is **per-backend and never rotated**, so it names the session, not the work.
+4. Delivery is a **race with statement boundaries**; an idle backend discards it (observed 5/5), but a cancel landing just after dispatch cancels the *later* statement (observed 3/3).
+5. A stale cancel arriving after termination is discarded only because the postmaster no longer knows the PID — which is not an acknowledgment and not durable across rapid PID reuse.
+
+No client-side sequence of observations can close this gap. Fabricating a "CANCELLED — verified" state would be exactly the false acknowledgment this directive forbids.
+
+**Safe containment model:** after any dispatched cancellation, the backend is quarantined permanently and then retired through *verified termination* (Architecture C) by a privileged operator path. Reuse is only legal for a backend with **no** dispatched cancel and a single `REUSE_ELIGIBLE` operation. Quarantine is never cleared by time, ledger state, generation, PID observation or restart.
+
+**Capacity implications:** each ambiguous cancellation permanently costs one of the eight local reservations. Eight ambiguous operations exhaust local capacity; the ninth is refused fail-closed (verified). Recovery requires retiring the affected backends and opening **new sessions**, which get fresh keys and fresh `backend_start` values.
+
+### Process death, restart and Prisma
+
+- **Process death** ends that client's sessions server-side and the server rolls back; it does **not** prove that a cancel already dispatched by that process cannot arrive later, and the ledger must survive the worker (it does — it is in the database, not memory).
+- **Restart** gives new backends with new keys. It clears nothing about the *old* backend's exposure; that is why the exposure record lives in the database.
+- **Prisma**: unchanged and still **BLOCKED** (previous section). `@prisma/adapter-pg` exposes no way to observe or control cancel delivery, and the pool hands sockets to new work independently of any cancellation accounting.
+
+### Evidence matrix
+
+| Acceptance area | Result |
+| --- | --- |
+| Cancellation request/delivery distinction | **PASS** |
+| Operation-specific cancellation identity | **FAIL** (protocol carries none) — proven, not merely blocked |
+| Cancellation terminal-state model | **PASS** (enforced transitions) |
+| Delayed cancellation experiment | **PASS** (defect reproduced deterministically) |
+| Natural completion race | **PASS** |
+| Cancellation/completion race | **PASS** |
+| Cancellation against later operation | **PASS** (hazard demonstrated) |
+| Stale-generation cancellation | **PASS** (no authority over a newer generation) |
+| Backend retirement evidence | **PASS** (ledger requires verified termination) |
+| Backend termination verification | **PASS** (independent `pg_stat_activity` absence) |
+| Safe backend reuse | **BLOCKED** (no proof exists — OPTION 2) |
+| Quarantine preservation | **PASS** |
+| Capacity exhaustion fail-closed | **PASS** (8 exhausted, 9th refused, ageing changes nothing) |
+| Process death and restart | **PASS** |
+| Database read authorization regression | **PASS** (8/8) |
+| Database write fence regression | **PASS** (17/17 unchanged) |
+| Prisma integration | **BLOCKED** |
+| Pooler behavior | **NOT TESTED** |
+| Production integration | **NOT INTEGRATED** |
+| Independent security review | **OUTSTANDING** |
+
+All results are scoped to PostgreSQL 16.16, direct loopback connections, a disposable database and the tested roles. They do not generalise to other versions, poolers, proxy topologies or managed-service cancellation behaviour.
