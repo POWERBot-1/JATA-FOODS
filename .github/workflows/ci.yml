@@ -134,6 +134,8 @@ jobs:
               echo "Synthetic shared-table commerce stock, replay and revocation stress iteration $iteration"
               npm test -- lib/services/dual-commerce-demo.integration.test.ts -t "prevents competing confirmed carts|rolls back a partial multi-item reservation|replays the same confirmed intent|serializes synthetic session revocation" || exit $?
             done
+            echo "Disposable database fence revocation ordering stress"
+            npm test -- lib/db-fence-lab.integration.test.ts -t "serializes a second claim and a revocation|refuses a spent generation even" --repeats=4 || exit $?
             for iteration in {1..3}; do
               echo "Synthetic inventory RLS stress iteration $iteration"
               npm test -- lib/services/inventory-boundary.integration.test.ts || exit $?

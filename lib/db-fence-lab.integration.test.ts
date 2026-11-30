@@ -115,6 +115,9 @@ async function fence(): Promise<Fence> {
 
 const code = (error: unknown) => (error as { code?: string }).code ?? String(error);
 const rejected = (promise: Promise<unknown>) => promise.then(() => null, error => code(error));
+const blockedBy = async (lab: Fence, pid: number, blocker: number): Promise<boolean> => (await lab.admin.query(`SELECT EXISTS (
+  SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND state='active' AND wait_event_type='Lock'
+    AND $2::integer=ANY(pg_blocking_pids(pid))) AS blocked`, [pid, blocker])).rows[0].blocked;
 
 type ChildMessage = {
   ready?: boolean; claim?: unknown; pid?: number; identity?: { pid: number; xid: string };
@@ -150,29 +153,34 @@ describe.skipIf(!enabled)("transaction-scoped PostgreSQL fence on disposable dir
       const a = lab.runClient(); const b = lab.runClient();
       await a.connect(); await b.connect();
       await a.query("BEGIN"); await a.query(`SELECT ${lab.schema}.claim(0, $1)`, [g]);
-      const axid = (await a.query("SELECT pg_current_xact_id()::text AS x")).rows[0].x;
-      expect(axid).toMatch(/^\d+$/); // a real transaction identity, not a caller token
-      // Two independent transactions are left in flight. Blocked statements are
-      // never raced and abandoned: an abandoned pg promise still executes later.
-      await b.query("BEGIN");
-      const second = b.query(`SELECT ${lab.schema}.claim(0, $1)`, [g]).then(() => "claimed", error => code(error));
+      const holder = (await a.query("SELECT pg_backend_pid() AS pid,pg_current_xact_id()::text AS x")).rows[0];
+      expect(holder.x).toMatch(/^\d+$/); // a real transaction identity, not a caller token
       await lab.operator.query("BEGIN");
+      const operatorPid = (await lab.operator.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      // Observe actual overlapping lock waits rather than assuming a timing
+      // delay proves which statement PostgreSQL will resolve first.
       const revoke = lab.operator.query(`SELECT ${lab.schema}.revoke(0, $1)`, [g]).then(() => "revoked", error => code(error));
-      expect(await Promise.race([Promise.all([second, revoke]), delay(1500).then(() => "pending")])).toBe("pending");
-      // Requested is not completed: the recorded state and generation are
-      // unchanged, and the live holder still writes and reads under the guard.
+      expect(await until(() => blockedBy(lab, operatorPid, holder.pid), 8000)).toBe(true);
+      await b.query("BEGIN");
+      const secondPid = (await b.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      const second = b.query(`SELECT ${lab.schema}.claim(0, $1)`, [g]).then(() => "claimed", error => code(error));
+      expect(await until(async () => await blockedBy(lab, secondPid, operatorPid) || await blockedBy(lab, secondPid, holder.pid), 8000)).toBe(true);
+      // Both independent transactions are genuinely blocked. An abandoned pg
+      // promise can still execute later, so both are awaited before cleanup.
+      // The live holder still writes and reads under the guard.
       expect(await lab.slot(0)).toMatchObject({ state: "ACTIVE", generation: g });
       expect((await a.query(`INSERT INTO ${lab.schema}.secret_value VALUES (0, 1, 'held') ON CONFLICT (slot, id) DO UPDATE SET value = 'held'`)).rowCount).toBe(1);
       expect((await a.query(`SELECT id FROM ${lab.schema}.secret_value WHERE slot = 0`)).rows).toHaveLength(1);
-      // Ending the holder releases its row lock; the revocation then holds the
-      // lock itself, so the second claim stays blocked until revocation commits.
+      // Once the holder commits, PostgreSQL may reject the spent claim before
+      // the revoker's transaction commits, or keep it waiting behind revocation.
+      // Both orders are safe; neither may authorize a second claimant.
       await a.query("COMMIT");
-      expect(await until(async () => (await revoke) === "revoked", 8000)).toBe(true);
-      expect(await Promise.race([second, delay(500).then(() => "pending")])).toBe("pending");
+      expect(await Promise.race([revoke, delay(8000).then(() => "timeout")])).toBe("revoked");
+      expect(["pending", "42501"]).toContain(await Promise.race([second, delay(300).then(() => "pending")]));
       // A revocation function returning is still not revocation until commit.
       expect(await lab.slot(0)).toMatchObject({ state: "ACTIVE", generation: g });
       await lab.operator.query("COMMIT");
-      expect(await second).toBe("42501");
+      expect(await Promise.race([second, delay(8000).then(() => "timeout")])).toBe("42501");
       await b.query("ROLLBACK");
       expect(await lab.slot(0)).toMatchObject({ state: "REVOKED", generation: null });
       // Reassignment must be a separate committed step after the revocation.
@@ -183,6 +191,34 @@ describe.skipIf(!enabled)("transaction-scoped PostgreSQL fence on disposable dir
       expect(await rejected(b.query(`SELECT ${lab.schema}.claim(0, $1)`, [g]))).toBe("42501");
       await b.query("ROLLBACK");
       expect((await lab.admin.query(`SELECT count(*)::int AS n FROM ${lab.schema}.secret_value WHERE slot = 0 AND value = 'held'`)).rows[0].n).toBe(1);
+    } finally { await lab.close(); }
+  }, 45000);
+
+  it("refuses a spent generation even while its revocation remains uncommitted", async () => {
+    const lab = await fence();
+    try {
+      const g = generation();
+      await lab.operatorTx(() => lab.operator.query(`SELECT ${lab.schema}.admit(0, $1)`, [g]));
+      const a = lab.runClient(); const b = lab.runClient();
+      await a.connect(); await b.connect();
+      await a.query("BEGIN"); await a.query(`SELECT ${lab.schema}.claim(0, $1)`, [g]);
+      const holderPid = (await a.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      await lab.operator.query("BEGIN");
+      const operatorPid = (await lab.operator.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      const revoke = lab.operator.query(`SELECT ${lab.schema}.revoke(0, $1)`, [g]).then(() => "revoked", error => code(error));
+      expect(await until(() => blockedBy(lab, operatorPid, holderPid), 8000)).toBe(true);
+      await a.query("COMMIT");
+      expect(await Promise.race([revoke, delay(8000).then(() => "timeout")])).toBe("revoked");
+      // The prior committed claim already spent the generation. PostgreSQL can
+      // reject a new claimant against that visible row without waiting for the
+      // still-uncommitted revocation; refusal is not evidence of early commit.
+      await b.query("BEGIN");
+      const second = b.query(`SELECT ${lab.schema}.claim(0, $1)`, [g]).then(() => "claimed", error => code(error));
+      expect(await Promise.race([second, delay(8000).then(() => "timeout")])).toBe("42501");
+      await b.query("ROLLBACK");
+      expect(await lab.slot(0)).toMatchObject({ state: "ACTIVE", generation: g });
+      await lab.operator.query("COMMIT");
+      expect(await lab.slot(0)).toMatchObject({ state: "REVOKED", generation: null });
     } finally { await lab.close(); }
   }, 45000);
 
