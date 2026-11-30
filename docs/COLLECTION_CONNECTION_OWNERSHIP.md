@@ -751,3 +751,172 @@ Prisma remains responsible for ordinary queries; the executor owns protected rea
 | Pooler behavior | **NOT TESTED** |
 | Production integration | **NOT INTEGRATED** |
 | Independent security review | **OUTSTANDING** |
+
+## Increment 25 — deadline enforcement, atomic release and retry proof
+
+Start commit `83f3f12`. Everything below is measured on disposable PostgreSQL 16.16
+(`postgresql://ci:ci@127.0.0.1:5432/jata_foods_ci`), one isolated schema, direct
+connections, one least-privilege workload role, one verifier role.
+
+### 1. The deadline boundary, stated exactly
+
+Earlier increments recorded "workload cannot disable the timeout" as a *claim gate*
+result. This increment tested the boundary adversarially, from inside the workload.
+
+| Attack | Measured result |
+| --- | --- |
+| `set_config('statement_timeout','0')` inside the running statement, then `pg_sleep(1500)` at a 350 ms ceiling | **`57014`** — the armed timer survives |
+| `set_config('statement_timeout','999999ms', true)` inside the running statement | **`57014`** |
+| plpgsql `EXCEPTION WHEN others` swallowing the `57014`, then more work | **`57014`** — the statement cannot resume |
+| `SET LOCAL statement_timeout = 0` then `SET LOCAL = 300` in one transaction | **`57014`** |
+| Tampering in an **earlier, separate statement**, then `pg_sleep` in a later one | **RAN** — the deadline is defeated |
+
+The honest conclusion: `statement_timeout` is a **per-statement in-flight deadline**,
+not a workload-proof operation budget. A workload that can run one cheap statement
+before its expensive one can clear the ceiling for later statements on that backend
+(a GUC is session state, and `ALTER ROLE`/`REVOKE SET` cannot make it unforgeable —
+measured previously). PostgreSQL cannot enforce an operation-wide deadline against
+a workload that owns the session.
+
+Therefore the containment is not "the deadline is enforced"; it is **"capacity is
+never released because a deadline elapsed"**. The release decision never looks at
+elapsed time, at client state, or at `pg_stat_activity` idleness. It looks only at
+evidence the *server itself* produced (below). A backend whose deadline fired is
+**quarantined and retired**, never returned to service.
+
+### 2. Terminal evidence is in-band, and unforgeable by SQL
+
+The `ReadyForQuery` message (`Z`, 0x5a) carries the backend's own transaction status
+byte: `I` (no transaction block), `T` (in one), `E` (in a failed one). Measured:
+`SELECT`→`I`, `BEGIN`→`T`, `COMMIT`/`ROLLBACK`→`I`, after `57014`→`E`, next command in
+an aborted transaction→`25P02`+`E`.
+
+This matters for three reasons:
+
+1. It is produced by the server at the protocol layer, so a workload **cannot forge
+   it from SQL** — unlike a `SELECT 'I'` probe table, a custom GUC, or a client flag.
+2. `node-postgres` resolves the query promise inside `_handleReadyForQuery`, so promise
+   resolution **is** receipt of the server's own status, not a client-side guess.
+3. It does not depend on `pg_stat_activity` visibility, which can be restricted and
+   which cannot express "this exact transaction just ended".
+
+A missing status byte fails closed: it is treated as not-verified, which means
+quarantine, never release.
+
+### 3. The release protocol
+
+`scripts/labs/db-exec-tenant.sql` adds:
+
+- `exec_release` — one row per generation: slot, `holder_epoch`, `ready_status`
+  (`I`/`T`/`E`), verdict (`RELEASABLE`/`QUARANTINED`). First verdict wins.
+- `record_terminal(generation, slot, epoch, status)` — records the verdict. Unknown
+  status → `42501`. Non-`I` → `QUARANTINED`. A second, *differing* verdict →
+  `42501`; a quarantine can never be upgraded by a later `I`.
+- `release_decision(slot)` — takes `FOR UPDATE` on the slot row, so it serialises
+  against a concurrent claim, then refuses on: never claimed, no verdict recorded,
+  verdict recorded for a different `holder_epoch`, or `QUARANTINED`.
+- `current_holder_epoch(slot)` — requires `holder_xid = pg_current_xact_id()`, so an
+  epoch can only be read by the transaction that currently holds the slot.
+
+The executor (`lib/collection-executor-node.ts`) performs, in order: probe on the
+workload backend → read the status byte the server just sent → `record_terminal` on a
+**separate verifier connection** → `BEGIN`/`release_decision`/`COMMIT` on that verifier
+connection → only then return the backend to the free list. Any failure in that chain
+returns the backend to service **not at all**: it is terminated out-of-band
+(`pg_terminate_backend`, then polled for absence) and counted in
+`quarantinedBackends`.
+
+Because the decision is a separate transaction that locks the slot row, a stale
+verifier cannot release a newer holder: the epoch check refuses it, and if a new claim
+is in flight the decision blocks on the row lock until that claim commits or aborts.
+
+| Scenario | Result |
+| --- | --- |
+| Normal completion, status `I`, epoch matches | **PASS** — released |
+| Deadline fired, status `E` | **PASS** — quarantined, never reused |
+| No verdict recorded (verifier crash before `record_terminal`) | **PASS** — release refused |
+| Verdict recorded for an old `holder_epoch` | **PASS** — refused as stale |
+| `QUARANTINED` then a contradicting `I` | **PASS** — refused `42501`, quarantine stands |
+| Release decision while a claim transaction is open | **PASS** — blocks on the slot row lock, then permits |
+| Refused before the claim (no authority acquired) | **PASS** — backend reused, no holder to verify |
+| Every backend quarantined | **PASS** — capacity exhausted, refuses rather than reusing |
+
+One deliberate design change: an unverifiable backend no longer poisons the whole
+executor. Poisoning the instance on a single contained fault converts a contained
+fault into a total outage. The backend is retired and capacity drops; **only losing
+every backend** retires the instance, and recovery from that is an explicit restart,
+not an invisible reconnect that would make a capacity number look healthy.
+
+### 4. Retry proof against a real server-generated conflict
+
+`lib/services/delivery-retry-proof.integration.test.ts` installs a `BEFORE INSERT`
+trigger on `"Delivery"` that raises SQLSTATE `40001` from **inside PostgreSQL** on the
+first insert only. The "have I fired yet" state is a **sequence**, because `nextval` is
+non-transactional and therefore survives the rollback its own exception causes — an
+earlier version using a table counter was rolled back and fired forever, which is how
+a broken test can look like a stubborn failure.
+
+Measured shapes:
+
+| Path | Error seen by the service | Classified |
+| --- | --- | --- |
+| ORM write (`tx.delivery.create`) in `$transaction` | **`P2034`** — Prisma translates the server's 40001 itself | retried |
+| Raw statement in `$transaction` | `P2010` + `meta.driverAdapterError` + `40001` | retried |
+| Unique violation | `P2002` / `23505` | not retried here |
+
+Result: the production retry loop survived the real conflict and committed **exactly
+one** delivery; a replay returned the same `deliveryId` with `replayed: true` and did
+not create a second row; a permanent conflict exhausted the bounded loop and left
+**zero** partial rows.
+
+**Limitation, stated rather than implied:** this conflict is genuinely generated by the
+server, but it is *injected*, not produced by an organic serializable interleaving of
+two real transactions. It proves the adapter shape, the classifier and the retry
+control flow end-to-end; it does not prove that an organic conflict cannot land in a
+window the loop does not cover. That remains **NOT TESTED**.
+
+### 5. Regression gate
+
+| Area | Command | Result |
+| --- | --- | --- |
+| Generation fence | `npx vitest run lib/collection-generation-fence.integration.test.ts` | **PASS 9/9** |
+| Executor | `npx vitest run lib/collection-executor.integration.test.ts` | **PASS 12/12** |
+| Release protocol (new) | `npx vitest run lib/collection-release-protocol.integration.test.ts` | **PASS 8/8** |
+| Retry proof (new) | `npx vitest run lib/services/delivery-retry-proof.integration.test.ts` | **PASS 5/5** |
+| Conflict classifier | `npx vitest run lib/services/delivery-transaction-conflict.test.ts` | **PASS 3/3** |
+| Read authorization | `npx vitest run lib/db-fence-read-authorization.integration.test.ts` | **PASS 8/8** |
+| Cancellation proof | `lib/cancel-terminal-proof` + `lib/cancel-late-hazard` | **PASS 9/9 + 1/1** |
+| Write fence | `lib/db-fence-lab` (8) + `lib/db-fence-abandonment` (8) + boundary (1) | **PASS 17/17** |
+| Exclusive lab | `npm test -- lib/exclusive-postgres-lab.integration.test.ts` | **PASS 24/24** |
+| Full `lib/` | `JATA_FOODS_INTEGRATION=1 npx vitest run lib/` | **PASS 356 passed / 25 skipped (381)**, 88 files passed / 5 skipped |
+| Typecheck | `npm run typecheck` | **PASS 0 errors** |
+| Lint | `npm run lint` | **PASS 0 errors, 1 pre-existing warning** |
+| Dependency audit | `npm audit --audit-level=moderate` | **PASS 0 vulnerabilities** |
+
+The 25 skips are the suites that require the exact disposable database or a provider
+sandbox and were not enabled in this run; each is listed by `vitest` output, and none
+is counted as a pass. `gh run view --log` returned EOF on earlier increments, so raw CI
+logs remain **NOT TESTED**; CI status is read from check-run annotations only.
+
+### 6. Acceptance matrix
+
+| Acceptance area | Result |
+| --- | --- |
+| Deadline cannot be defeated from inside a statement | **PASS** (adversarial, measured) |
+| Deadline cannot be defeated by an earlier statement | **FAIL — PostgreSQL cannot prevent it**; contained by quarantine |
+| Release only on independently verified terminal | **PASS** |
+| Release decision serialised against a concurrent claim | **PASS** |
+| Stale verifier cannot release a newer holder | **PASS** |
+| Verifier crash before recording | **PASS** (release refused) |
+| Missing / restricted / ambiguous evidence | **PASS** (fails closed) |
+| Quarantine cannot be upgraded by later evidence | **PASS** |
+| Capacity accounting through quarantine | **PASS** (`quarantinedBackends`, `available`) |
+| Real `P2034` retried, exactly-once delivery | **PASS** (injected server-side fault) |
+| Organic serialization interleaving | **NOT TESTED** |
+| Fleet capacity | **BLOCKED** (no verified instance count or overlap) |
+| Pooler behaviour | **NOT TESTED** |
+| Production integration | **NOT INTEGRATED** |
+| Independent security review | **OUTSTANDING** |
+
+No production route, bootstrap, Prisma configuration, schema, migration, role, grant,
+setting, deployment or provider was touched. PR #30 remains open, draft and unmerged.

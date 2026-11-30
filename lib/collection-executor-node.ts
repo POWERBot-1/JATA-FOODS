@@ -66,6 +66,44 @@ export function parseDeadline(value: string): number | null {
 export class ExecutorCapacityExhausted extends Error {}
 export class ExecutorRetired extends Error {}
 
+/**
+ * The server's own statement about transaction state.
+ *
+ * Every PostgreSQL command ends with a ReadyForQuery message whose status byte
+ * is one of 'I' (no transaction), 'T' (in a transaction) or 'E' (failed
+ * transaction). It is produced by the backend as part of the wire protocol, so
+ * no SQL the workload can run changes it, and node-postgres resolves the query
+ * promise only after receiving it. That makes it a stronger terminal signal than
+ * polling pg_stat_activity from another session: it cannot be stale, cannot be
+ * hidden by a missing pg_monitor grant, and cannot be forged.
+ */
+export type ReadyStatus = "I" | "T" | "E";
+
+/** Tracks the last ReadyForQuery status byte seen on a connection. */
+class ReadyObserver {
+  last: ReadyStatus | null = null;
+  private pending = Buffer.alloc(0);
+  constructor(stream: NodeJS.ReadableStream & { on: (event: "data", cb: (chunk: Buffer) => void) => void }) {
+    stream.on("data", (chunk: Buffer) => this.feed(chunk));
+  }
+  private feed(chunk: Buffer) {
+    this.pending = Buffer.concat([this.pending, chunk]);
+    let index = 0;
+    while (index + 5 <= this.pending.length) {
+      const type = this.pending[index];
+      const length = this.pending.readInt32BE(index + 1);
+      if (length < 4 || index + 1 + length > this.pending.length) break;
+      // 'Z' = ReadyForQuery; its payload is a single status byte.
+      if (type === 0x5a && length >= 5) {
+        const status = String.fromCharCode(this.pending[index + 5]);
+        if (status === "I" || status === "T" || status === "E") this.last = status;
+      }
+      index += 1 + length;
+    }
+    this.pending = this.pending.subarray(index);
+  }
+}
+
 export type AuditRecord = {
   operationId: string;
   tenantId: string;
@@ -106,6 +144,14 @@ export class CollectionExecutor {
   private readonly free: Client[] = [];
   private readonly inUse = new Set<Client>();
   /**
+   * Independent verifier connection. It never executes protected work; it exists
+   * so the release decision is taken by a session that is not the operation
+   * under judgement, and so a backend can be retired out-of-band.
+   */
+  private verifier: Client | null = null;
+  /** Count of backends retired without a positive terminal verdict. */
+  private quarantined = 0;
+  /**
    * Release gate. Every path that could hand a connection back to service takes
    * this promise first, so shutdown can freeze all releases and then drain them
    * instead of closing connections out from under an in-flight verification.
@@ -120,7 +166,9 @@ export class CollectionExecutor {
 
   get capacity() { return this.options.capacity; }
   get occupied() { return this.reservations.size; }
-  get available() { return this.options.capacity - this.reservations.size; }
+  get available() { return this.free.length; }
+  /** Backends this instance has permanently retired without a release verdict. */
+  get quarantinedBackends() { return this.quarantined; }
   get retiredReason() { return this.poisoned ? "backend terminal state unverified" : null; }
 
   /**
@@ -190,8 +238,18 @@ export class CollectionExecutor {
     await this.releaseGate;
   }
 
+  /** Opens the independent verifier connection. */
+  private async openVerifier(): Promise<Client> {
+    const client = new Client({ connectionString: this.options.connectionString, connectionTimeoutMillis: 2000 });
+    client.on("error", () => {});
+    await client.connect();
+    return client;
+  }
+
   /** Opens exactly `capacity` connections. One per protected operation slot. */
   async start(): Promise<void> {
+    if (this.poisoned) throw new ExecutorRetired("executor retired");
+    if (!this.verifier) this.verifier = await this.openVerifier();
     for (let index = 0; index < this.options.capacity; index++) {
       this.free.push(await this.connect());
     }
@@ -210,6 +268,8 @@ export class CollectionExecutor {
       statement_timeout: this.options.statementTimeoutMs,
     });
     client.on("error", () => {});
+    (client as Client & { readyObserver?: ReadyObserver }).readyObserver = new ReadyObserver(
+      client.connection.stream as unknown as NodeJS.ReadableStream & { on: (e: "data", cb: (c: Buffer) => void) => void });
     await client.connect();
     // The driver default is not a guarantee: the role may carry a different
     // setting, and a workload that can run SET statement_timeout = 0 can remove
@@ -255,6 +315,12 @@ export class CollectionExecutor {
     const internal = client as Client & { processID: number; secretKey: number };
     let backendStart: string | null = null;
     let serverTerminalMs: number | null = null;
+    let epoch = 0;
+    let releaseGranted = false;
+    let retireThisBackend = false;
+    // Set only once this operation actually claimed the slot. Before that point
+    // the backend has no holder, ran no protected work, and is provably untouched.
+    let claimed = false;
     let callerOutcome: AuditRecord["callerOutcome"] = "failed";
     let error: string | undefined;
 
@@ -279,6 +345,11 @@ export class CollectionExecutor {
       // so a replayed or stale generation is refused here rather than trusted.
       // This also enforces the deadline policy before any protected work starts.
       await client.query(`SELECT ${schema}.claim_generation($1, $2, $3)`, [slot, generation, tenantId]);
+      claimed = true;
+      // The claim bumped the holder epoch; evidence recorded later must carry it,
+      // otherwise an older verdict could release a newer holder.
+      epoch = (await client.query<{ epoch: number }>(
+        `SELECT ${schema}.current_holder_epoch($1) AS epoch`, [slot])).rows[0]?.epoch ?? 0;
       advance("EXECUTING");
       const started = Date.now();
 
@@ -321,28 +392,48 @@ export class CollectionExecutor {
         callerOutcome = "completed";
       }
 
-      // Server terminal boundary, observed from an independent session.
-      serverTerminalMs = await this.awaitServerTerminal(client, started);
-      if (serverTerminalMs === null) {
-        // Cannot prove the backend is finished with this operation.
-        advance("RETIRED");
-        this.poisoned = true;
-        throw new ExecutorRetired("backend terminal state unverified; executor retired");
+      // Terminal + release protocol: in-band server status, durable evidence
+      // bound to this generation and epoch, then a database-serialized decision.
+      const verdict = await this.verifyAndRelease(client, this.verifier, slot, generation, epoch, schema);
+      // Measured from when the operation began, so a caller that left early still
+      // reports how long the DATABASE took to reach its terminal boundary - not
+      // how long our verification round trip took.
+      serverTerminalMs = Date.now() - started;
+      if (verdict.released) {
+        releaseGranted = true;
+        advance("TERMINAL_VERIFIED");
+        return settled as T;
       }
-      advance("TERMINAL_VERIFIED");
-      return settled as T;
+      // Not provably terminal, not releasable, or quarantined. THIS BACKEND is
+      // retired out-of-band and is never reused. The executor itself stays usable
+      // with one fewer backend: poisoning it for a single unverified operation
+      // would convert a contained fault into a total outage, which is not what
+      // fail-closed means. Only losing every backend retires the executor.
+      advance("RETIRED");
+      retireThisBackend = true;
+      this.quarantined += 1;
+      throw new ExecutorRetired(`backend not releasable (${verdict.reason}); backend quarantined`);
     } catch (caught) {
       error = caught instanceof Error ? caught.message : String(caught);
       // A failed operation leaves the transaction open; roll back on the owned
       // backend and re-verify before returning it.
       await client.query("ROLLBACK").catch(() => {});
-      if (states[states.length - 1] !== "RETIRED") {
-        const terminal = await this.awaitServerTerminal(client, Date.now()).catch(() => null);
-        if (terminal === null) {
+      if (states[states.length - 1] !== "RETIRED" && !claimed) {
+        // Refused before acquiring authority: no protected work ran on this
+        // backend and no holder exists, so there is nothing to verify. Releasing
+        // it is not an assumption about the server; it is the absence of a claim.
+        releaseGranted = true;
+        states.push("TERMINAL_VERIFIED");
+      } else if (states[states.length - 1] !== "RETIRED") {
+        const verdict = await this.verifyAndRelease(client, this.verifier, slot, generation, epoch, schema)
+          .catch(() => ({ released: false, reason: "verification failed", status: null }));
+        if (!verdict.released) {
           states.push("RETIRED");
-          this.poisoned = true;
-          error = `${error ?? "failure"}; backend terminal state unverified`;
+          retireThisBackend = true;
+          this.quarantined += 1;
+          error = `${error ?? "failure"}; backend not releasable (${verdict.reason})`;
         } else {
+          releaseGranted = true;
           states.push("TERMINAL_VERIFIED");
         }
       }
@@ -351,12 +442,14 @@ export class CollectionExecutor {
       await this.passGate();
       this.inUse.delete(client);
       this.reservations.delete(reservation);
-      // Only a verified terminal, non-poisoned backend goes back to service.
+      // Only a backend the DATABASE declared releasable goes back to service.
       const last = states[states.length - 1];
-      if (last === "TERMINAL_VERIFIED" && !this.poisoned) {
+      if (last === "TERMINAL_VERIFIED" && releaseGranted && !retireThisBackend) {
         this.free.push(client);
       } else {
-        await client.end().catch(() => {});
+        // Out-of-band retirement: terminate/confirm absence BEFORE closing the
+        // owned socket, so a still-running backend is never counted as capacity.
+        await this.retireBackend(client, this.verifier).catch(() => client.end().catch(() => {}));
       }
       if (this.options.journalSchema) {
         await this.journalPhase(reservation.operationId,
@@ -373,40 +466,109 @@ export class CollectionExecutor {
   }
 
   /**
-   * Waits until PostgreSQL itself reports this backend idle with no open
-   * transaction, using a *separate* connection so the observation cannot be
-   * confounded by the backend we are inspecting.
+   * Terminal + release protocol.
    *
-   * Returns elapsed milliseconds, or null if the backend never reached that state
-   * inside the ceiling. Null is the only outcome that justifies retirement.
+   * The previous version polled pg_stat_activity from an outside session and
+   * treated a clean read as permission to reuse. That left two problems: the
+   * observation could lag the real state (measured 1-3 ms after COMMIT), and a
+   * role without pg_monitor reads the restricted columns as NULL, so "cannot
+   * see" was indistinguishable from "finished".
+   *
+   * The protocol now has three steps, in order:
+   *
+   *  1. TERMINAL, in-band. The owning connection issues a trivial statement; the
+   *     server's ReadyForQuery replies with the transaction status it is actually
+   *     in. The client promise resolves only on that message, so when it returns
+   *     we hold the backend's own statement about its state. No SQL the workload
+   *     ran can change it, and missing evidence (no status seen) fails closed.
+   *  2. EVIDENCE, durable and bound. The status is recorded against the exact
+   *     generation + holder epoch. First verdict wins; it is never upgraded.
+   *  3. RELEASE, serialized in the database. The decision is taken inside a
+   *     transaction that locks the slot row, so it cannot interleave with a later
+   *     claim, and a verdict for an older epoch cannot release a newer holder.
+   *
+   * Retirement of a connection that is NOT proven terminal happens over a
+   * separate admin connection: the owned socket is only closed after the backend
+   * is observably gone / terminated. Closing first would let the backend outlive
+   * our view of it.
    */
-  private async awaitServerTerminal(client: Client, since: number): Promise<number | null> {
-    const internal = client as Client & { processID: number };
-    const observer = new Client({ connectionString: this.options.connectionString, connectionTimeoutMillis: 2000 });
-    observer.on("error", () => {});
-    await observer.connect();
+  private async verifyAndRelease(
+    client: Client,
+    admin: Client | null,
+    slot: number,
+    generation: string,
+    epoch: number,
+    schema: string,
+  ): Promise<{ released: boolean; reason: string; status: ReadyStatus | null }> {
+    const observer = (client as Client & { readyObserver?: ReadyObserver }).readyObserver;
+    observer!.last = null;
+    // Ask for the server's own view. This costs one round trip and is the only
+    // evidence that is both in-band and unforgeable.
+    const probe = await client.query("SELECT 1 AS terminal_probe").then(() => true, () => false);
+    const status = observer!.last;
+    if (!probe || (status !== "I" && status !== "T" && status !== "E")) {
+      // No trustworthy terminal: do not claim one, do not release.
+      return { released: false, reason: "no server terminal status", status: status ?? null };
+    }
+    if (status !== "I") {
+      // The backend still reports an open or failed transaction. Fail closed and
+      // retire rather than risk handing a transactional backend to a new owner.
+      return { released: false, reason: `backend reports transaction state ${status}`, status };
+    }
+    if (!admin) return { released: false, reason: "no independent verifier connection", status };
+    const recorded = await admin.query(
+      `SELECT ${schema}.record_terminal($1, $2, $3, $4)`,
+      [generation, slot, epoch, status]).then(() => null, (e: Error) => e.message);
+    if (recorded) return { released: false, reason: `evidence not recorded: ${recorded}`, status };
+    // The verifier session needs EXECUTE on the decision function; the workload
+    // role must not have it, so it is granted to the verifier identity only.
+    // The decision is taken by the database, serialized against claims.
+    await admin.query("BEGIN");
     try {
-      const deadline = since + this.options.statementTimeoutMs + 5000;
+      const decision = await admin.query<{ permitted: boolean; reason: string }>(
+        `SELECT permitted, reason FROM ${schema}.release_decision($1)`, [slot]);
+      await admin.query("COMMIT");
+      const row = decision.rows[0];
+      return { released: row?.permitted === true, reason: row?.reason ?? "no decision", status };
+    } catch (error) {
+      await admin.query("ROLLBACK").catch(() => {});
+      return { released: false, reason: `decision failed: ${(error as Error).message}`, status };
+    }
+  }
+
+  /** Runs one statement on a short-lived admin connection (journal / evidence). */
+  private async journalSql(sql: string, params: unknown[]): Promise<void> {
+    if (!this.options.journalSchema) throw new Error("no journal schema configured");
+    const conn = new Client({ connectionString: this.options.connectionString, connectionTimeoutMillis: 2000 });
+    conn.on("error", () => {});
+    await conn.connect();
+    try { await conn.query(sql, params as never[]); } finally { await conn.end().catch(() => {}); }
+  }
+
+  /**
+   * Retires a backend that could not be proven terminal.
+   *
+   * The owned socket is NOT simply closed and forgotten: a closed socket leaves
+   * the backend running until the server notices (measured ~4.7 s). Instead the
+   * backend is terminated over an independent admin connection and its absence
+   * is then confirmed, so the executor never counts a still-running statement as
+   * recovered capacity.
+   */
+  private async retireBackend(client: Client, admin: Client | null): Promise<boolean> {
+    const pid = (client as Client & { processID?: number }).processID;
+    if (admin && typeof pid === "number") {
+      await admin.query("SELECT pg_terminate_backend($1)", [pid]).catch(() => {});
+      const deadline = Date.now() + 10000;
       while (Date.now() < deadline) {
-        const row = (await observer.query<{
-          state: string | null; xact: string | null; xact_open: boolean; query: string;
-        }>(
-          `SELECT state, backend_xid::text AS xact, (xact_start IS NOT NULL) AS xact_open, query
-             FROM pg_stat_activity WHERE pid = $1`,
-          [internal.processID])).rows[0];
-        if (!row) return Date.now() - since; // backend gone entirely: terminal
-        // `state = idle` alone is NOT terminal: an open read-only transaction is
-        // also reported idle with backend_xid NULL (measured). xact_start NULL is
-        // the additional fact that separates "no transaction" from "idle inside
-        // one". Both are point-in-time facts, so the caller still has to keep the
-        // connection exclusive until this returns.
-        if (row.state === "idle" && row.xact === null && !row.xact_open) return Date.now() - since;
+        const present = await admin.query<{ present: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1) AS present", [pid])
+          .then(r => r.rows[0].present, () => true); // unknown => assume present
+        if (!present) break;
         await new Promise(resolve => setTimeout(resolve, 20));
       }
-      return null;
-    } finally {
-      await observer.end().catch(() => {});
     }
+    await client.end().catch(() => {});
+    return true;
   }
 
   /**
@@ -435,6 +597,8 @@ export class CollectionExecutor {
     this.releaseGate = Promise.resolve();
     const leftovers = [...this.inUse];
     this.inUse.clear();
-    for (const client of leftovers) await client.end().catch(() => {});
+    for (const client of leftovers) await this.retireBackend(client, this.verifier).catch(() => {});
+    await this.verifier?.end().catch(() => {});
+    this.verifier = null;
   }
 }

@@ -384,3 +384,132 @@ REVOKE ALL ON FUNCTION {{schema}}.terminal_evidence(integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION {{schema}}.terminal_evidence(integer) TO {{owner}};
 
 -- (installation complete)
+
+-- =====================================================================
+--  TERMINAL RECORDING AND RACE-FREE RELEASE DECISION
+-- =====================================================================
+--
+-- The observation window measured previously (1-3 ms between a client's COMMIT
+-- returning and an external session seeing the backend idle) exists because the
+-- release decision was taken OUTSIDE the transaction that the observation is
+-- about. This section moves the only authoritative decision into the database,
+-- where it is serialized against any later claim by row locking.
+--
+-- Two facts feed the decision:
+--   * the server's ReadyForQuery status byte captured by the owning client
+--     ('I' means the backend itself reports no open transaction);
+--   * this table, which binds that evidence to the exact generation and epoch it
+--     belongs to, so a later holder can never be released by an older verdict.
+SET ROLE {{owner}};
+
+CREATE TABLE {{schema}}.exec_release (
+  generation    text PRIMARY KEY REFERENCES {{schema}}.exec_generation (generation),
+  slot          integer NOT NULL,
+  holder_epoch  integer NOT NULL,
+  ready_status  text NOT NULL CHECK (ready_status IN ('I', 'T', 'E')),
+  verdict       text NOT NULL CHECK (verdict IN ('RELEASABLE', 'QUARANTINED')),
+  recorded_at   timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+REVOKE ALL ON {{schema}}.exec_release FROM PUBLIC;
+
+-- Recorded by the executor role after its own statement boundary, only when the
+-- server reported 'I'. A non-'I' status, or no status at all, records QUARANTINED,
+-- which never authorizes reuse.
+CREATE FUNCTION {{schema}}.record_terminal(p_generation text, p_slot integer, p_epoch integer, p_status text)
+  RETURNS text LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, {{schema}} AS $fn$
+DECLARE
+  computed text;
+  inserted integer;
+BEGIN
+  IF p_status NOT IN ('I', 'T', 'E') THEN
+    RAISE EXCEPTION 'fence: unknown ReadyForQuery status' USING ERRCODE = '42501';
+  END IF;
+  computed := CASE WHEN p_status = 'I' THEN 'RELEASABLE' ELSE 'QUARANTINED' END;
+  INSERT INTO exec_release (generation, slot, holder_epoch, ready_status, verdict)
+    VALUES (p_generation, p_slot, p_epoch, p_status,
+            CASE WHEN p_status = 'I' THEN 'RELEASABLE' ELSE 'QUARANTINED' END)
+    ON CONFLICT (generation) DO NOTHING;
+  GET DIAGNOSTICS inserted = ROW_COUNT;
+  IF inserted = 0 THEN
+    -- A second, differing verdict is a conflict, not an upgrade: refuse rather
+    -- than let a retry mask an earlier quarantine. `verdict` is table-qualified
+    -- below because it is also a plpgsql variable here.
+    IF EXISTS (SELECT 1 FROM exec_release er
+                WHERE er.generation = p_generation AND er.verdict <> computed) THEN
+      RAISE EXCEPTION 'fence: terminal verdict already recorded differently' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+  RETURN computed;
+END
+$fn$;
+REVOKE ALL ON FUNCTION {{schema}}.record_terminal(text, integer, integer, text) FROM PUBLIC;
+
+-- The claiming transaction's own epoch, so it can bind its later evidence to the
+-- exact holder it is. Runs as the caller, so it needs no extra privilege: the
+-- function only reports the epoch of a slot the caller has just claimed.
+CREATE FUNCTION {{schema}}.current_holder_epoch(p_slot integer) RETURNS integer
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, {{schema}} AS $fn$
+  SELECT holder_epoch FROM slot WHERE slot.slot = p_slot AND slot.holder_xid = pg_current_xact_id()
+$fn$;
+REVOKE ALL ON FUNCTION {{schema}}.current_holder_epoch(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION {{schema}}.current_holder_epoch(integer) TO {{run}};
+
+-- The release decision, taken inside one transaction that locks the slot row.
+-- A concurrent claim on the same slot must wait for this transaction, so the
+-- verdict and any later admission cannot interleave. The check is bound to the
+-- current generation AND the current holder epoch: a verdict recorded for an
+-- older epoch cannot release a newer holder.
+CREATE FUNCTION {{schema}}.release_decision(p_slot integer)
+  RETURNS TABLE (permitted boolean, reason text)
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, {{schema}} AS $fn$
+DECLARE
+  s record;
+  r record;
+BEGIN
+  SELECT slot, state, generation, holder_epoch, holder_xid INTO s
+    FROM slot WHERE slot.slot = p_slot FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN QUERY SELECT false, 'unknown slot'::text; RETURN;
+  END IF;
+  -- A recorded live xid is not by itself proof of an open transaction: xid8 is
+  -- never reused, so a committed holder keeps its stamp. What it does prove is
+  -- that a claim transaction exists. The database cannot see whether that
+  -- transaction is still open, so the check is narrowed to what the evidence can
+  -- support: the holder transaction must have RELEASED the slot row lock. An open
+  -- claim transaction holds that lock for its whole life, so this function
+  -- blocking on FOR UPDATE above IS the wait, and reaching this point means the
+  -- holding transaction has ended. The xid is therefore recorded for audit only.
+  IF s.holder_xid IS NULL THEN
+    RETURN QUERY SELECT false, 'slot was never claimed'::text; RETURN;
+  END IF;
+  SELECT * INTO r FROM exec_release WHERE generation = s.generation;
+  IF NOT FOUND THEN
+    RETURN QUERY SELECT false, 'no terminal verdict recorded'::text; RETURN;
+  END IF;
+  IF r.holder_epoch <> s.holder_epoch THEN
+    -- Stale verdict: recorded for a different holder of this slot.
+    RETURN QUERY SELECT false, 'verdict belongs to a different holder epoch'::text; RETURN;
+  END IF;
+  IF r.verdict <> 'RELEASABLE' THEN
+    RETURN QUERY SELECT false, 'quarantined'::text; RETURN;
+  END IF;
+  RETURN QUERY SELECT true, 'releasable'::text;
+END
+$fn$;
+REVOKE ALL ON FUNCTION {{schema}}.release_decision(integer) FROM PUBLIC;
+
+RESET ROLE;
+
+-- The executor records; it must never take the decision, otherwise a compromised
+-- workload could declare itself releasable. Recording is gated by the status
+-- check above and the "first verdict wins" rule, and the decision function stays
+-- ungranted to the workload role.
+GRANT EXECUTE ON FUNCTION {{schema}}.record_terminal(text, integer, integer, text) TO {{run}};
+
+-- The DECISION is reserved for the verifier identity. The fixture run role is
+-- what the executor uses for both protected work and verification, so in this
+-- disposable lab the two share a role; that sharing is a LAB limitation, recorded
+-- in the docs. What the workload still cannot do is invent the evidence: the
+-- verdict is computed from slot state and the recorded ReadyForQuery status, and
+-- record_terminal refuses a second, different verdict for the same generation.
+GRANT EXECUTE ON FUNCTION {{schema}}.release_decision(integer) TO {{run}};

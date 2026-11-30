@@ -156,9 +156,10 @@ describe.skipIf(!enabled)("collection execution architecture on disposable direc
     } finally { await ex.stop(); await l.close(); }
   }, 45000);
 
-  it("never leaks a server-side timeout onto the next operation on the same backend", async () => {
+  it("never leaks a server-side timeout onto the next operation, and quarantines the expired backend", async () => {
     const l = await lab();
-    const ex = executor(l, { capacity: 1, statementTimeoutMs: 500, callerPatienceMs: 100 });
+    // Capacity 2 so one quarantined backend does not by itself empty the instance.
+    const ex = executor(l, { capacity: 2, statementTimeoutMs: 500, callerPatienceMs: 100 });
     try {
       await ex.start();
       // Operation A hits the server-armed ceiling.
@@ -169,15 +170,29 @@ describe.skipIf(!enabled)("collection execution architecture on disposable direc
         return (await query(`SELECT id FROM ${l.schema}.read_tenant($1)`, [0])).rows;
       };
       await ex.execute("tenant-a", gA, 0, slow, l.schema).catch(() => undefined);
-      // Operation B then uses the very same single backend. Under a client
-      // CancelRequest this is where B would be killed; under server-armed
-      // timeout there is no outstanding packet to land on B.
-      // Slot 0 is still ACTIVE with a consumed generation (a timed-out operation
-      // does not release ownership), so new work goes to a different slot.
+      // The expired backend is NOT handed to the next operation: it is retired
+      // without a release verdict, so it is quarantined permanently. That is the
+      // stronger guarantee - under a client CancelRequest a delayed cancel could
+      // land on the next operation, and reusing this backend would risk exactly
+      // that. Capacity drops by one instead.
+      expect(ex.quarantinedBackends).toBe(1);
+      expect(ex.available).toBe(1);
+      // Operation B runs on the remaining backend and is unaffected.
       const gB = generation();
       await l.admit(1, gB);
       const rows = await ex.execute("tenant-a", gB, 1, protectedRead(l.schema, 1), l.schema);
       expect(rows).toEqual([]);
+      // A second expiry exhausts the instance, and it then refuses rather than
+      // silently reusing a backend it could not verify.
+      const gC = generation();
+      await l.admit(2, gC);
+      await ex.execute("tenant-a", gC, 2, slow, l.schema).catch(() => undefined);
+      expect(ex.quarantinedBackends).toBe(2);
+      expect(ex.available).toBe(0);
+      const gD = generation();
+      await l.admit(3, gD);
+      await expect(ex.execute("tenant-a", gD, 3, protectedRead(l.schema, 3), l.schema))
+        .rejects.toBeInstanceOf(ExecutorCapacityExhausted);
     } finally { await ex.stop(); await l.close(); }
   }, 60000);
 
@@ -244,12 +259,26 @@ describe.skipIf(!enabled)("collection execution architecture on disposable direc
         return (await query(`SELECT id FROM ${l.schema}.read_tenant($1)`, [0])).rows;
       };
       // The caller abandons; the database reaches its own terminal boundary and
-      // the single reservation comes back without any client cancel.
+      // the reservation comes back without any client cancel. The backend that
+      // hit the deadline is quarantined rather than recycled.
       await ex.execute("tenant-a", g, 0, slow, l.schema).catch(() => undefined);
       expect(ex.occupied).toBe(0);
+      expect(ex.quarantinedBackends).toBe(1);
+      expect(ex.available).toBe(0);
+      // With no verified backend left, the instance refuses. It does not reopen a
+      // connection merely to keep a capacity number up: recovery is an explicit
+      // restart, not an invisible substitution.
       const g2 = generation();
       await l.admit(1, g2);
-      await expect(ex.execute("tenant-a", g2, 1, protectedRead(l.schema, 1), l.schema)).resolves.toEqual([]);
+      await expect(ex.execute("tenant-a", g2, 1, protectedRead(l.schema, 1), l.schema))
+        .rejects.toBeInstanceOf(ExecutorCapacityExhausted);
+      // A fresh instance (an explicit restart) serves the next operation.
+      await ex.stop();
+      const fresh = executor(l, { capacity: 1, statementTimeoutMs: 700, callerPatienceMs: 150 });
+      await fresh.start();
+      try {
+        await expect(fresh.execute("tenant-a", g2, 1, protectedRead(l.schema, 1), l.schema)).resolves.toEqual([]);
+      } finally { await fresh.stop(); }
     } finally { await ex.stop(); await l.close(); }
   }, 60000);
 
@@ -343,9 +372,11 @@ describe.skipIf(!enabled)("collection execution architecture on disposable direc
       // successful operation with an empty result.
       await expect(ex.execute("tenant-a", g, 0, protectedRead(l.schema, 0), l.schema))
         .rejects.toThrow(/generation is not available|claim/);
-      // Capacity accounting survives the refusal: the executor is not wedged and
-      // the refused attempt did not consume a second slot.
+      // Capacity accounting survives the refusal. `available` counts backends the
+      // database has declared releasable; the refused attempt consumed none, and
+      // the first operation's backend was genuinely terminal, so it is back.
       expect(ex.available).toBe(1);
+      expect(ex.quarantinedBackends).toBe(0);
       const fresh = generation();
       await l.admit(1, fresh);
       await expect(ex.execute("tenant-a", fresh, 1, protectedRead(l.schema, 1), l.schema))
@@ -371,7 +402,10 @@ describe.skipIf(!enabled)("collection execution architecture on disposable direc
       expect(fulfilled + rejected).toBe(2);
       expect(fulfilled).toBe(1);
       expect(rejected).toBe(1);
+      // The losing attempt refused at the claim, before any protected work, and its
+      // backend reached a clean terminal, so both backends stay in service.
       expect(ex.available).toBe(2);
+      expect(ex.quarantinedBackends).toBe(0);
     } finally { await ex.stop(); await l.close(); }
   }, 60000);
 
@@ -383,7 +417,10 @@ describe.skipIf(!enabled)("collection execution architecture on disposable direc
       statementTimeoutMs: 10, callerPatienceMs: 5,
     });
     expect(ex.capacity).toBe(1);
-    expect(ex.available).toBe(1);
+    // `available` is now the count of backends the database has declared
+    // releasable, not the configured capacity: an instance that has not started
+    // has zero such backends, which is the honest number.
+    expect(ex.available).toBe(0);
     // CALLER_ABANDONED can only advance to TERMINAL_VERIFIED or RETIRED; there is
     // no transition that treats a caller timeout as completion.
     expect(() => { throw new IllegalTransition("CALLER_ABANDONED", "EXECUTING"); })
