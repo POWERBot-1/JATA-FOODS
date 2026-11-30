@@ -21,8 +21,18 @@ const RUN_PASSWORD = "jata_fence_ci";
 const uid = () => randomUUID().replaceAll("-", "").slice(0, 16);
 const code = (error: unknown) => (error as { code?: string }).code ?? String(error);
 
+/** Records terminal evidence as the verifier identity and returns the verdict value. */
+async function recordAsVerifier(l: Lab, params: unknown[], status: string) {
+  const session = await l.verifierAsVerifier();
+  try {
+    const result = await session.query(
+      `SELECT ${l.schema}.record_terminal($1, 0, $2, $3)`, [...params, status]);
+    return result.rows[0];
+  } finally { await session.end().catch(() => {}); }
+}
+
 type Lab = {
-  schema: string; run: string; admin: Client; runUrl: string;
+  schema: string; run: string; admin: Client; runUrl: string; verifierAsVerifier: () => Promise<Client>;
   admit: (slot: number, tenant: string, operation: string) => Promise<string>;
   worker: () => Promise<Client>;
   close: () => Promise<void>;
@@ -42,6 +52,15 @@ async function lab(): Promise<Lab> {
   const runUrl = `postgresql://${run}:${RUN_PASSWORD}@127.0.0.1:5432/jata_foods_ci`;
   return {
     schema, run, admin, runUrl,
+    // Evidence may only be recorded by the verifier identity. The role is NOLOGIN, so
+    // the trusted session assumes it for the call.
+    verifierAsVerifier: async () => {
+      const session = new Client({ connectionString: runUrl, statement_timeout: 3000 });
+      session.on("error", () => {});
+      await session.connect();
+      await session.query(`SET ROLE ${schema}_verifier`);
+      return session;
+    },
     admit: async (slot, tenant, operation) => {
       await admin.query("BEGIN");
       try {
@@ -187,13 +206,12 @@ describe.skipIf(!enabled)("deadline enforcement, terminal/release protocol and s
         `SELECT * FROM ${l.schema}.release_decision(0)`)).rows[0]).toMatchObject({ permitted: false });
 
       // A QUARANTINED verdict can never be upgraded by a later "I".
-      await l.admin.query(`SELECT ${l.schema}.record_terminal($1, 0, $2, 'E')`, [g, epoch]);
+      await recordAsVerifier(l, [g, epoch], 'E');
       expect((await l.admin.query<{ permitted: boolean; reason: string }>(
         `SELECT * FROM ${l.schema}.release_decision(0)`)).rows[0])
         .toMatchObject({ permitted: false, reason: "quarantined" });
       // First verdict wins; a contradicting second verdict is refused outright.
-      await expect(l.admin.query(`SELECT ${l.schema}.record_terminal($1, 0, $2, 'I')`, [g, epoch]))
-        .rejects.toMatchObject({ code: "42501" });
+      await expect(recordAsVerifier(l, [g, epoch], "I")).rejects.toMatchObject({ code: "42501" });
       expect((await l.admin.query<{ verdict: string }>(
         `SELECT verdict FROM ${l.schema}.exec_release WHERE generation = $1`, [g])).rows[0].verdict)
         .toBe("QUARANTINED");
@@ -225,11 +243,13 @@ describe.skipIf(!enabled)("deadline enforcement, terminal/release protocol and s
 
       // Evidence recorded against the OLD epoch must not release the NEW holder.
       // (This is the exact stale-verifier hazard: a verdict that is real, but
-      // belongs to a holder that has already been replaced.)
-      await l.admin.query(`SELECT ${l.schema}.record_terminal($1, 0, $2, 'I')`, [second, epochOne]);
+      // belongs to a holder that has already been replaced.) It is refused at the
+      // point of recording, so it can never even become a candidate verdict.
+      await expect(recordAsVerifier(l, [second, epochOne], "I"))
+        .rejects.toMatchObject({ code: "42501" });
       expect((await l.admin.query<{ permitted: boolean; reason: string }>(
         `SELECT * FROM ${l.schema}.release_decision(0)`)).rows[0])
-        .toMatchObject({ permitted: false, reason: "verdict belongs to a different holder epoch" });
+        .toMatchObject({ permitted: false, reason: "no terminal verdict recorded" });
 
       // The correct epoch authorizes it, proving the guard is the epoch and not an
       // unconditional refusal. A verdict is intentionally one-per-generation, so
@@ -244,7 +264,7 @@ describe.skipIf(!enabled)("deadline enforcement, terminal/release protocol and s
       const epochThree = (await client.query<{ epoch: number }>(
         `SELECT ${l.schema}.current_holder_epoch(0) AS epoch`)).rows[0].epoch;
       await client.query("COMMIT");
-      await l.admin.query(`SELECT ${l.schema}.record_terminal($1, 0, $2, 'I')`, [third, epochThree]);
+      await recordAsVerifier(l, [third, epochThree], 'I');
       expect((await l.admin.query<{ permitted: boolean; reason: string }>(
         `SELECT * FROM ${l.schema}.release_decision(0)`)).rows[0])
         .toMatchObject({ permitted: true, reason: "releasable" });
@@ -261,19 +281,36 @@ describe.skipIf(!enabled)("deadline enforcement, terminal/release protocol and s
       await claimant.query(`SELECT ${l.schema}.claim_generation(0, $1, 'tenant-a')`, [g]);
       const epoch = (await claimant.query<{ epoch: number }>(
         `SELECT ${l.schema}.current_holder_epoch(0) AS epoch`)).rows[0].epoch;
-      await l.admin.query(`SELECT ${l.schema}.record_terminal($1, 0, $2, 'I')`, [g, epoch]);
+      await claimant.query("COMMIT");
+      // Evidence can only be recorded once the claim is COMMITTED and visible: a
+      // verdict about an in-flight claim is refused, because the slot row it must be
+      // consistent with is not yet visible.
+      await recordAsVerifier(l, [g, epoch], 'I');
 
-      // While the claim transaction is still open it holds the slot row lock, so
-      // the decision must BLOCK rather than observe a half-finished operation.
+      // Now stage a CONCURRENT CLAIM on the same slot and leave it uncommitted. The
+      // workload cannot take the row lock directly (it has no table access - its own
+      // FOR UPDATE attempt was refused), so the lock is acquired through a real claim,
+      // which is the production path that must serialize against the decision.
+      await l.admin.query("BEGIN");
+      await l.admin.query(`SELECT ${l.schema}.revoke_generation(0, $1)`, [g]);
+      await l.admin.query("COMMIT");
+      const next = await l.admit(0, "tenant-a", "serialization-next");
+      await claimant.query("BEGIN");
+      await claimant.query(`SELECT ${l.schema}.claim_generation(0, $1, 'tenant-a')`, [next]);
+      // While a transaction holds the slot row, the decision must BLOCK rather than
+      // observe a half-finished operation.
       let settled = false;
       const decision = decider.query(`SELECT * FROM ${l.schema}.release_decision(0)`)
         .then(r => { settled = true; return r.rows[0] as { permitted: boolean }; });
       await new Promise(resolve => setTimeout(resolve, 250));
       expect(settled).toBe(false);
       await claimant.query("COMMIT");
-      // Only after the holder's transaction ends may the decision be taken.
-      expect(await decision).toMatchObject({ permitted: true });
+      // Only after the claim transaction ends may the decision be taken - and it must
+      // then REFUSE, because the slot now holds a NEWER holder whose own terminal has
+      // not been verified. The old generation's verdict cannot authorize it.
+      const decided = await decision;
       expect(settled).toBe(true);
+      expect(decided.permitted).toBe(false);
     } finally {
       await claimant.end().catch(() => {});
       await decider.end().catch(() => {});
@@ -319,4 +356,91 @@ describe.skipIf(!enabled)("deadline enforcement, terminal/release protocol and s
       } finally { await runner.end().catch(() => {}); }
     } finally { await l.close(); }
   }, 45000);
+});
+
+// ---------------------------------------------------------------------------
+// Regression guards for the deadline and cancellation boundaries.
+//
+// These exist so a future change cannot silently reintroduce either of the two
+// things Phase 25 established as unsafe: releasing capacity because a deadline
+// elapsed, or recycling a cancellation-exposed backend.
+// ---------------------------------------------------------------------------
+describe.skipIf(!enabled)("deadline and cancellation boundaries stay closed", () => {
+  it("never releases a backend whose deadline fired, even when the client waited long enough", async () => {
+    const l = await lab();
+    const client = await l.worker();
+    try {
+      const generation = await l.admit(0, "tenant-a", "deadline-guard");
+      await client.query("BEGIN");
+      await client.query(`SELECT ${l.schema}.claim_generation(0, $1, 'tenant-a')`, [generation]);
+      const epoch = (await client.query<{ epoch: number }>(
+        `SELECT ${l.schema}.current_holder_epoch(0) AS epoch`)).rows[0].epoch;
+      await client.query("COMMIT");
+
+      // The workload exceeds its armed deadline. The server reports 'E', never 'I'.
+      const expired = new Client({ connectionString: l.runUrl, statement_timeout: 200 });
+      expired.on("error", () => {});
+      await expired.connect();
+      try {
+        expect(await expired.query("SELECT pg_sleep(1)").then(() => "ran", e => (e as { code?: string }).code))
+          .toBe("57014");
+      } finally { await expired.end().catch(() => {}); }
+
+      // Whatever a client waited, and whatever it believes, a timeout is not terminal
+      // evidence: only an 'I' recorded by the verifier can authorize reuse, and a
+      // quarantine can never be lifted afterwards.
+      await recordAsVerifier(l, [generation, epoch], "E");
+      expect((await l.admin.query<{ permitted: boolean; reason: string }>(
+        `SELECT * FROM ${l.schema}.release_decision(0)`)).rows[0])
+        .toMatchObject({ permitted: false, reason: "quarantined" });
+      await expect(recordAsVerifier(l, [generation, epoch], "I"))
+        .rejects.toMatchObject({ code: "42501" });
+      expect((await l.admin.query<{ permitted: boolean; reason: string }>(
+        `SELECT * FROM ${l.schema}.release_decision(0)`)).rows[0].permitted).toBe(false);
+    } finally { await client.end().catch(() => {}); await l.close(); }
+  }, 60000);
+
+  it("keeps a cancellation-exposed backend quarantined with no path back to service", async () => {
+    const l = await lab();
+    const client = await l.worker();
+    try {
+      const generation = await l.admit(0, "tenant-a", "cancel-guard");
+      await client.query("BEGIN");
+      await client.query(`SELECT ${l.schema}.claim_generation(0, $1, 'tenant-a')`, [generation]);
+      const epoch = (await client.query<{ epoch: number }>(
+        `SELECT ${l.schema}.current_holder_epoch(0) AS epoch`)).rows[0].epoch;
+      await client.query("COMMIT");
+
+      // 57014 is indistinguishable at the SQL layer whether it came from the armed
+      // deadline or an external cancellation. Both must quarantine.
+      await recordAsVerifier(l, [generation, epoch], "E");
+
+      // There is no release path, no expiry, and no re-record that changes this - the
+      // decision refuses and continues to refuse after any amount of waiting.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        expect((await l.admin.query<{ permitted: boolean; reason: string }>(
+          `SELECT * FROM ${l.schema}.release_decision(0)`)).rows[0])
+          .toMatchObject({ permitted: false, reason: "quarantined" });
+        await new Promise(resolve => setTimeout(resolve, 120));
+      }
+      // The only way forward is a NEW generation, which requires a fresh admission.
+      await l.admin.query("BEGIN");
+      await l.admin.query(`SELECT ${l.schema}.revoke_generation(0, $1)`, [generation]);
+      await l.admin.query("COMMIT");
+      const fresh = await l.admit(0, "tenant-a", "cancel-guard-next");
+      await client.query("BEGIN");
+      await client.query(`SELECT ${l.schema}.claim_generation(0, $1, 'tenant-a')`, [fresh]);
+      const freshEpoch = (await client.query<{ epoch: number }>(
+        `SELECT ${l.schema}.current_holder_epoch(0) AS epoch`)).rows[0].epoch;
+      await client.query("COMMIT");
+      await recordAsVerifier(l, [fresh, freshEpoch], "I");
+      expect((await l.admin.query<{ permitted: boolean; reason: string }>(
+        `SELECT * FROM ${l.schema}.release_decision(0)`)).rows[0])
+        .toMatchObject({ permitted: true, reason: "releasable" });
+      // The OLD generation's quarantine is untouched by the new holder's success.
+      expect((await l.admin.query<{ verdict: string }>(
+        `SELECT verdict FROM ${l.schema}.exec_release WHERE generation = $1`, [generation])).rows[0].verdict)
+        .toBe("QUARANTINED");
+    } finally { await client.end().catch(() => {}); await l.close(); }
+  }, 90000);
 });

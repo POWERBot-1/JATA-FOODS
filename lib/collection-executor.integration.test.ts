@@ -5,6 +5,7 @@ import { Client } from "pg";
 import { describe, expect, it } from "vitest";
 import {
   CollectionExecutor, ExecutorCapacityExhausted, ExecutorRetired, IllegalTransition,
+  type AuditRecord,
 } from "@/lib/collection-executor-node";
 
 // Disposable-lab architecture suite for the collection execution executor.
@@ -29,7 +30,7 @@ const generation = () => randomUUID().replaceAll("-", "");
 const code = (error: unknown) => (error as { code?: string }).code ?? String(error);
 
 type Lab = {
-  schema: string; run: string; admin: Client; runUrl: string;
+  schema: string; run: string; admin: Client; runUrl: string; verifierUrl: string;
   admit: (slot: number, generation: string, tenant?: string) => Promise<void>;
   seed: (slot: number, id: number, value: string, tenant: string) => Promise<void>;
   slot: (slot: number) => Promise<{ state: string; generation: string | null; tenant_id: string | null }>;
@@ -48,12 +49,16 @@ async function lab(): Promise<Lab> {
     await admin.query(sql);
   }
   const runUrl = `postgresql://${run}:${RUN_PASSWORD}@127.0.0.1:5432/jata_foods_ci`;
+  // The verifier identity is NOLOGIN by design. A dedicated verification process
+  // assumes it with SET ROLE on its own trusted session, which is what the executor's
+  // verifier connection string models here.
+  const verifierUrl = `postgresql://${run}:${RUN_PASSWORD}@127.0.0.1:5432/jata_foods_ci?options=${encodeURIComponent(`-c role=${schema}_verifier`)}`;
   const call = async (sql: string, params: unknown[] = []) => {
     await admin.query("BEGIN");
     try { return await admin.query(sql, params); } finally { await admin.query("COMMIT"); }
   };
   return {
-    schema, run, admin, runUrl,
+    schema, run, admin, runUrl, verifierUrl,
     // The executor now claims through the generation lifecycle, so admission must
     // create a durable generation row rather than a bare slot string.
     admit: async (slot, g, tenant = "tenant-a") => {
@@ -81,14 +86,24 @@ async function lab(): Promise<Lab> {
   };
 }
 
-function executor(l: Lab, overrides: Partial<{ capacity: number; statementTimeoutMs: number; callerPatienceMs: number }> = {}) {
+type Overrides = Partial<{
+  capacity: number; statementTimeoutMs: number; callerPatienceMs: number;
+  onAudit: (record: AuditRecord) => void;
+}>;
+
+function executor(l: Lab, overrides: Overrides = {}) {
   return new CollectionExecutor({
     connectionString: l.runUrl,
+    // Terminal evidence must come from the independent verifier identity, not from
+    // the workload that is being observed. The database refuses evidence from any
+    // other role, so this is enforced, not merely configured.
+    verifierConnectionString: l.verifierUrl,
     journalSchema: l.schema,
     instanceId: "lab-executor",
     capacity: overrides.capacity ?? 4,
     statementTimeoutMs: overrides.statementTimeoutMs ?? 900,
     callerPatienceMs: overrides.callerPatienceMs ?? 250,
+    onAudit: overrides.onAudit,
   });
 }
 
@@ -103,8 +118,8 @@ describe.skipIf(!enabled)("collection execution architecture on disposable direc
   it("runs a protected read under exclusive ownership and returns the backend only after a server terminal", async () => {
     const l = await lab();
     const audits: unknown[] = [];
-    const ex = new CollectionExecutor({
-      connectionString: l.runUrl, capacity: 2, statementTimeoutMs: 900, callerPatienceMs: 400,
+    const ex = executor(l, {
+      capacity: 2, statementTimeoutMs: 900, callerPatienceMs: 400,
       onAudit: record => audits.push(record),
     });
     try {
@@ -126,8 +141,8 @@ describe.skipIf(!enabled)("collection execution architecture on disposable direc
   it("abandons a caller without cancelling, and keeps the connection out of service until the server finishes", async () => {
     const l = await lab();
     const audits: unknown[] = [];
-    const ex = new CollectionExecutor({
-      connectionString: l.runUrl, capacity: 2, statementTimeoutMs: 1200, callerPatienceMs: 200,
+    const ex = executor(l, {
+      capacity: 2, statementTimeoutMs: 1200, callerPatienceMs: 200,
       onAudit: record => audits.push(record),
     });
     try {

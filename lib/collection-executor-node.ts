@@ -82,6 +82,8 @@ export type ReadyStatus = "I" | "T" | "E";
 /** Tracks the last ReadyForQuery status byte seen on a connection. */
 class ReadyObserver {
   last: ReadyStatus | null = null;
+  /** Number of ReadyForQuery messages the server has sent on this socket. */
+  sequence = 0;
   private pending = Buffer.alloc(0);
   constructor(stream: NodeJS.ReadableStream & { on: (event: "data", cb: (chunk: Buffer) => void) => void }) {
     stream.on("data", (chunk: Buffer) => this.feed(chunk));
@@ -96,7 +98,11 @@ class ReadyObserver {
       // 'Z' = ReadyForQuery; its payload is a single status byte.
       if (type === 0x5a && length >= 5) {
         const status = String.fromCharCode(this.pending[index + 5]);
-        if (status === "I" || status === "T" || status === "E") this.last = status;
+        this.sequence += 1;
+        // A malformed or unexpected status byte must not leave the PREVIOUS status
+        // in place, or a truncated/corrupt frame would be indistinguishable from a
+        // real terminal. Any unrecognised byte clears the observation.
+        this.last = status === "I" || status === "T" || status === "E" ? status : null;
       }
       index += 1 + length;
     }
@@ -119,6 +125,15 @@ export type AuditRecord = {
 
 export type ExecutorOptions = {
   connectionString: string;
+  /**
+   * Separate identity for the verification connection.
+   *
+   * Terminal evidence must be recorded by a party that is NOT the workload: the
+   * workload is the thing being observed. When omitted, verification falls back to
+   * the workload connection string, which is only safe in a disposable lab where the
+   * database itself still refuses evidence from anyone but the verifier role.
+   */
+  verifierConnectionString?: string;
   /** Schema holding the durable execution journal (lab fixture). */
   journalSchema?: string;
   /** Stable id for this executor instance, recorded with every attempt. */
@@ -165,11 +180,39 @@ export class CollectionExecutor {
   constructor(private readonly options: ExecutorOptions) {}
 
   get capacity() { return this.options.capacity; }
+  /** Operations currently holding a reservation (in flight). */
   get occupied() { return this.reservations.size; }
+  /** Backends the database has declared releasable and that are idle in the pool. */
   get available() { return this.free.length; }
   /** Backends this instance has permanently retired without a release verdict. */
   get quarantinedBackends() { return this.quarantined; }
   get retiredReason() { return this.poisoned ? "backend terminal state unverified" : null; }
+
+  /**
+   * Capacity accounting, in the only terms that are verifiable.
+   *
+   * `available` and `quarantined` are measured from the actual pool, never inferred:
+   * a backend is only in `available` after `release_decision` returned permitted, and
+   * a backend that could not be verified is in `quarantined` and appears nowhere else.
+   * `retired` counts backends this instance gave up on (quarantined) plus any backend
+   * still held by an in-flight operation that has not yet been verified - the latter
+   * is deliberately reported as `unverifiedInFlight`, not as recovered capacity.
+   */
+  get slots() {
+    const accounted = this.free.length + this.occupied + this.quarantined;
+    return {
+      configured: this.options.capacity,
+      healthyAvailable: this.free.length,
+      inFlight: this.occupied,
+      quarantined: this.quarantined,
+      retired: this.quarantined,
+      unverifiedInFlight: this.occupied,
+      // A backend is never counted twice; anything unexplained is surfaced rather
+      // than hidden, so an accounting bug cannot masquerade as healthy capacity.
+      unexplained: this.options.capacity - accounted,
+      retiredInstance: this.poisoned,
+    };
+  }
 
   /**
    * Records that an attempt started, on its own connection and outside the
@@ -240,7 +283,10 @@ export class CollectionExecutor {
 
   /** Opens the independent verifier connection. */
   private async openVerifier(): Promise<Client> {
-    const client = new Client({ connectionString: this.options.connectionString, connectionTimeoutMillis: 2000 });
+    const client = new Client({
+      connectionString: this.options.verifierConnectionString ?? this.options.connectionString,
+      connectionTimeoutMillis: 2000,
+    });
     client.on("error", () => {});
     await client.connect();
     return client;
@@ -442,10 +488,18 @@ export class CollectionExecutor {
       await this.passGate();
       this.inUse.delete(client);
       this.reservations.delete(reservation);
-      // Only a backend the DATABASE declared releasable goes back to service.
+      // Only a backend the DATABASE declared releasable goes back to service, and
+      // only if the instance is still running. A verification that completes while
+      // shutdown is draining the pool must not publish its backend into a free list
+      // that has already been emptied - measured leak: the operation finished just
+      // after stop() cleared the pool, and its healthy backend became an orphan.
       const last = states[states.length - 1];
-      if (last === "TERMINAL_VERIFIED" && releaseGranted && !retireThisBackend) {
+      if (last === "TERMINAL_VERIFIED" && releaseGranted && !retireThisBackend && !this.poisoned) {
         this.free.push(client);
+      } else if (last === "TERMINAL_VERIFIED" && releaseGranted && !retireThisBackend) {
+        // Verified releasable, but the executor is shutting down: close it cleanly
+        // rather than terminating a healthy backend or leaking it.
+        await client.end().catch(() => {});
       } else {
         // Out-of-band retirement: terminate/confirm absence BEFORE closing the
         // owned socket, so a still-running backend is never counted as capacity.
@@ -504,8 +558,16 @@ export class CollectionExecutor {
     observer!.last = null;
     // Ask for the server's own view. This costs one round trip and is the only
     // evidence that is both in-band and unforgeable.
+    // `SELECT 1` produces exactly one CommandComplete, so the probe must advance the
+    // ReadyForQuery sequence by exactly one. A truncated, missing, duplicated or
+    // out-of-sync frame is therefore detectable instead of being read as "idle".
+    const expectedSequence = observer!.sequence + 1;
     const probe = await client.query("SELECT 1 AS terminal_probe").then(() => true, () => false);
-    const status = observer!.last;
+    const advanced = observer!.sequence === expectedSequence;
+    const status = advanced ? observer!.last : null;
+    if (!advanced) {
+      return { released: false, reason: "ready status frame missing or out of sequence", status: null };
+    }
     if (!probe || (status !== "I" && status !== "T" && status !== "E")) {
       // No trustworthy terminal: do not claim one, do not release.
       return { released: false, reason: "no server terminal status", status: status ?? null };
@@ -579,7 +641,19 @@ export class CollectionExecutor {
    * retirement decision, and only idle connections are closed here. Busy ones are
    * closed by their own `finally` once the gate opens.
    */
-  async stop(): Promise<void> {
+  private stopping: Promise<void> | null = null;
+
+  /**
+   * Shuts the instance down. Idempotent: a second concurrent call awaits the first
+   * rather than racing it, so a caller's cleanup cannot reopen or double-drain the
+   * pool while an in-flight verification is still settling.
+   */
+  stop(): Promise<void> {
+    this.stopping ??= this.shutdown();
+    return this.stopping;
+  }
+
+  private async shutdown(): Promise<void> {
     this.poisoned = true;
     if (!this.gateRelease) {
       this.releaseGate = new Promise<void>(resolve => { this.gateRelease = resolve; });

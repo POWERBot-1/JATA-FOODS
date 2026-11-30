@@ -920,3 +920,212 @@ logs remain **NOT TESTED**; CI status is read from check-run annotations only.
 
 No production route, bootstrap, Prisma configuration, schema, migration, role, grant,
 setting, deployment or provider was touched. PR #30 remains open, draft and unmerged.
+
+## Increment 26 — organic serialization, release races and capacity recovery
+
+Start `dead79c`. Same disposable PostgreSQL 16.16 environment. No production route,
+bootstrap, Prisma configuration, schema, migration, role, grant or setting was touched.
+
+### 1. Organic serialization conflict — PASS
+
+Phase 25 proved the retry loop with a **server-injected** `40001`. This increment
+produces the same SQLSTATE from PostgreSQL's own concurrency control, with no trigger
+and no application-raised exception.
+
+The mechanism, measured: a competing `SERIALIZABLE` transaction writes a `CustomerOrder`
+row; the production `transitionDelivery` transaction **reads** that row (its transition
+preconditions select `order.status`) and later **writes** it (`PICK_UP` moves the order to
+`DISPATCHED`). The production transaction therefore holds an rw-antidependency on a tuple
+the competitor changed, and PostgreSQL aborts it on commit.
+
+Ordering is a **deterministic barrier**, not a sleep: the competing transaction commits
+only after `pg_stat_activity` shows the production backend in `wait_event_type = 'Lock'`.
+The production client carries a distinct `application_name` so the barrier observes that
+specific backend.
+
+| Observed fact | Value |
+| --- | --- |
+| Error Prisma surfaced | **`P2034`** |
+| Underlying SQLSTATE | **`40001`** (Prisma translates it on the ORM path) |
+| Attempts issued by the production loop | **2** |
+| Aborted operation | `CustomerOrder.update` on attempt 1 |
+| Committed | attempt 2 |
+| Deliveries after success | **exactly 1** |
+| Tracking events for the transition | **exactly 1** |
+| Order status | `DISPATCHED` (moved once) |
+
+Also verified: replay of the same request returns `replayed: true` with no second
+delivery; concurrent duplicate requests during a conflict both end `PICKED_UP` with one
+tracking event; and when **every** attempt is conflicted the loop stops after three
+attempts, the delivery stays `ACCEPTED`, the order stays `READY_FOR_DISPATCH`, and no
+tracking event or assignment side effect exists.
+
+Two findings worth keeping:
+
+- A unique-index race (`Delivery.orderId`) yields **`P2002` / `23505`, not `40001`**, even
+  under `SERIALIZABLE` — unique enforcement does not produce a serialization failure.
+- Prisma's translator is what turns the ORM-path `40001` into `P2034`; the raw-statement
+  path keeps SQLSTATE nested at `meta.driverAdapterError`.
+
+**Limitation, stated rather than implied:** the conflict is organic (PostgreSQL decides to
+abort) but it is *arranged* by the test — one competitor transaction per attempt. It is
+not evidence that an unprompted multi-writer workload cannot land in a window the retry
+loop does not cover. That remains **NOT TESTED**.
+
+### 2. Adversarial release — PASS
+
+Twelve cases, each asserting a refusal. Three defects were found and fixed by these cases:
+
+1. **`record_terminal` trusted its `p_epoch` argument.** It inserted the verdict row with
+   whatever epoch the caller supplied. A stale verifier therefore could not *authorize*
+   reuse (the decision compares epochs), but it could create the generation's **only**
+   verdict row with a wrong epoch — and "first verdict wins" then permanently blocked the
+   rightful holder from recording the truth. The insert is now bound to the slot's live
+   generation **and** holder epoch in the same statement, and a mismatch raises `42501`.
+2. **Caller identity was unenforceable as written.** The functions were
+   `SECURITY DEFINER` **owned by a superuser**, and inside such a function `current_user`
+   is the *definer* — measured as `ci`, not the caller. A caller-identity check there can
+   never fire, and any caller could have the superuser write on its behalf.
+   `record_terminal` now runs with **invoker** rights, checks `current_user`, and the
+   verifier holds only `SELECT`/`INSERT` on `exec_release`. `release_decision` remains
+   `SECURITY DEFINER` deliberately: it is read-only and returns a boolean, so running it
+   as its owner grants no authority beyond asking.
+3. **The workload could speak about terminal state.** Recording was granted to the
+   workload role, so a **stale holder** could record a verdict for the *current* holder
+   (it knows the slot and generation) and quarantine or release a lease it no longer
+   owned. `record_terminal` is now granted to the verifier identity only; the workload
+   keeps `EXECUTE` on the read-only decision.
+
+| Adversarial case | Result |
+| --- | --- |
+| Terminal status byte missing | **PASS** — release refused |
+| Status byte malformed / unexpected (`""`, `X`, `II`, `i`, `I `, NUL) | **PASS** — `42501`, no verdict row created |
+| Client disconnect with the transaction open | **PASS** — no verdict, decision refuses |
+| Verifier dies before taking the slot lock | **PASS** — release refused |
+| Verifier dies holding the slot lock, uncommitted | **PASS** — nothing committed, no inherited permission |
+| Delayed stale verifier after a newer holder | **PASS** — refused at record time |
+| Decision racing a concurrent claim | **PASS** — blocks on the slot row until the claim ends |
+| Stale holder releasing a newer holder's slot | **PASS** — `42501`; workload cannot record at all |
+| Valid terminal racing a quarantine | **PASS** — quarantine stands, late `I` refused |
+| `QUARANTINED` becoming reusable | **PASS** — per-generation, never upgraded |
+| Connection failure during verification | **PASS** — no verdict invented; replacement recordings still work |
+| Duplicated release decisions | **PASS** — five concurrent decisions agree, one verdict row |
+
+The ReadyForQuery observer was also hardened: it now tracks a **sequence number**, so a
+`SELECT 1` probe must advance the count by exactly one. A truncated, absent, duplicated or
+out-of-sync frame is detected instead of being read as "idle", and an unrecognised status
+byte clears the observation rather than leaving the previous one in place.
+
+### 3. Per-backend retirement and capacity — PASS
+
+Capacity is reported only in verifiable terms, and the numbers are asserted directly:
+
+| Reported field | Meaning |
+| --- | --- |
+| `configured` | slots the instance was built with |
+| `healthyAvailable` | backends the database declared releasable and that are idle in the pool |
+| `inFlight` | operations holding a reservation |
+| `quarantined` / `retired` | backends retired without a release verdict |
+| `unverifiedInFlight` | in-flight backends not yet verified — never counted as recovered |
+| `unexplained` | configured minus accounted; non-zero would expose an accounting bug |
+| `retiredInstance` | true only when shutdown/retirement covered the instance |
+
+Seven cases pass, including: one retirement while the others keep serving; three
+retirements with exact arithmetic at every step; instance retirement only when every
+backend is gone; recovery only through an **explicit restart** (waiting restores nothing);
+concurrent admission during retirement; quarantined capacity never reported as available;
+and clean shutdown during in-flight verification.
+
+One real defect was found here: an operation whose verification completed **just after**
+`stop()` had drained the pool pushed its verified backend into an already-emptied free
+list, orphaning a healthy connection. Return-to-pool is now conditional on the instance
+still running; a verified backend encountered during shutdown is closed cleanly rather
+than terminated or leaked. `stop()` is also idempotent now — a second concurrent call
+awaits the first instead of racing the drain.
+
+### 4. Pooler topology — NOT TESTED (and not claimed)
+
+There is **no supported pooler configuration in this repository**, no `pgbouncer`/`pgpool`
+binary on PATH, nothing listening on 6432, and no package-manager privilege to install one.
+Pooler behaviour is therefore **NOT TESTED**; no compatibility is claimed.
+
+What was measured is the property a transaction pooler would break. The release protocol
+requires that a backend belongs to exactly one owner from claim to verified release, and
+that the ReadyForQuery status on a socket describes that owner's work. Three cases record
+the fail-safe side of that:
+
+- Ownership is bound to the **live transaction's xid**, not to a connection object. A
+  second session cannot read the holder's epoch (`NULL`), and after the holder commits,
+  even the original session cannot — ownership is exhausted, not cached on the socket.
+- Two sessions observe independent ReadyForQuery streams; one left in a transaction block
+  reports `T` while the other reports `I`. Handing the first backend to the second client
+  would give it an inherited transaction block.
+- The five assumptions a pooler would have to satisfy are recorded explicitly: session
+  affinity, no transaction reuse, identity stability, GUC isolation, and no cross-client
+  row-lock queueing.
+
+Whether any real pooler preserves them is unverified. `Prisma` model integration stays
+**BLOCKED**; fleet capacity stays **BLOCKED**.
+
+### 5. Deadline and cancellation boundaries — unchanged, and guarded
+
+The Phase 25 finding is not reopened: `statement_timeout` is an in-flight statement
+deadline, a session owner can tamper with it between statements, and capacity is never
+released because a deadline elapsed. Two regression guards were added so a future change
+cannot silently reintroduce either hazard:
+
+- A backend whose deadline fired (server reports `E`) cannot be released no matter how
+  long the client waited, and a later `I` is refused (`42501`).
+- A cancellation-exposed backend stays quarantined through repeated checks with no expiry
+  and no re-record path; the only route forward is a **new generation**, and the old
+  quarantine is untouched by the new holder's success.
+
+### 6. Regression gate
+
+| Area | Command | Result |
+| --- | --- | --- |
+| Organic serialization (new) | `npx vitest run lib/services/delivery-organic-serialization.integration.test.ts` | **PASS 5/5** |
+| Injected-conflict retry | `npx vitest run lib/services/delivery-retry-proof.integration.test.ts` | **PASS 5/5** |
+| Release protocol | `npx vitest run lib/collection-release-protocol.integration.test.ts` | **PASS 10/10** |
+| Release races (new) | `npx vitest run lib/collection-release-adversarial.integration.test.ts` | **PASS 12/12** |
+| Capacity (new) | `npx vitest run lib/collection-capacity-retirement.integration.test.ts` | **PASS 7/7** |
+| Pooler boundary (new) | `npx vitest run lib/collection-pooler-boundary.integration.test.ts` | **PASS 3/3** |
+| Generation fence | `npx vitest run lib/collection-generation-fence.integration.test.ts` | **PASS 9/9** |
+| Executor | `npx vitest run lib/collection-executor.integration.test.ts` | **PASS 12/12** |
+| Conflict classifier | `npx vitest run lib/services/delivery-transaction-conflict.test.ts` | **PASS 3/3** |
+| Read authorization | `npx vitest run lib/db-fence-read-authorization.integration.test.ts` | **PASS 8/8** |
+| Cancellation | `cancel-terminal-proof` + `cancel-late-hazard` | **PASS 9/9 + 1/1** |
+| Write fence | `db-fence-lab` (8) + `db-fence-abandonment` (8) + boundary (1) | **PASS 17/17** |
+| Exclusive lab | `npm test -- lib/exclusive-postgres-lab.integration.test.ts` | **PASS 24/24** |
+| Full `lib/` | `JATA_FOODS_INTEGRATION=1 npx vitest run lib/` | **PASS 385 passed / 25 skipped (410)**, 92 files passed / 5 skipped |
+| Typecheck | `npm run typecheck` | **PASS 0 errors** |
+| Lint | `npm run lint` | **PASS 0 errors, 1 pre-existing warning** |
+| Dependency audit | `npm audit --audit-level=moderate` | **PASS 0 vulnerabilities** |
+| Clean-archive build | `git archive` → `next build` | **PASS** |
+
+The 25 skips are suites that need the exact disposable database or a provider sandbox and
+were not enabled in this run; each is listed by `vitest`, and none counts as a pass.
+
+### 7. Acceptance matrix
+
+| Acceptance area | Result |
+| --- | --- |
+| Organic PostgreSQL serialization abort (40001) | **PASS** |
+| Production retry recovers from it, exactly-once | **PASS** (2 attempts, 1 delivery) |
+| Idempotent replay and concurrent duplicates | **PASS** |
+| Exhausted retries leave no partial state | **PASS** |
+| Missing / malformed / stale terminal evidence refused | **PASS** |
+| Verifier crash before and during the decision | **PASS** |
+| Stale holder cannot record or release | **PASS** |
+| Quarantine never upgraded | **PASS** |
+| Slot row lock serializes decision vs claim | **PASS** |
+| Per-backend retirement without instance poisoning | **PASS** |
+| Capacity accounting exact through retirement | **PASS** |
+| Recovery only by explicit restart | **PASS** |
+| Shutdown during in-flight verification | **PASS** |
+| Real pooler behaviour | **NOT TESTED** |
+| Unprompted multi-writer serialization window | **NOT TESTED** |
+| Prisma model integration | **BLOCKED** |
+| Fleet capacity | **BLOCKED** |
+| Production integration | **NOT INTEGRATED** |
+| Independent security review | **OUTSTANDING** |

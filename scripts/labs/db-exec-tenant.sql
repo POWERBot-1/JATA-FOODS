@@ -359,6 +359,12 @@ END
 $verifier$;
 GRANT pg_monitor TO {{schema}}_verifier;
 GRANT USAGE, CREATE ON SCHEMA {{schema}} TO {{schema}}_verifier;
+-- The workload role may ASSUME the verifier identity, but it is NOT granted the role
+-- by inheritance: assuming it is an explicit, auditable act. This is the disposable
+-- lab's stand-in for "a separate verifier process with its own credentials"; the
+-- important, tested property is that the WORKLOAD's own sessions never carry the
+-- verifier identity, which the stale-holder case proves.
+GRANT {{schema}}_verifier TO {{run}};
 
 SET ROLE {{schema}}_verifier;
 
@@ -415,8 +421,14 @@ REVOKE ALL ON {{schema}}.exec_release FROM PUBLIC;
 -- Recorded by the executor role after its own statement boundary, only when the
 -- server reported 'I'. A non-'I' status, or no status at all, records QUARANTINED,
 -- which never authorizes reuse.
+-- INVOKER rights (measured reason): a SECURITY DEFINER function runs with
+-- current_user = its OWNER, so `current_user` inside it reports the definer, not the
+-- caller. A caller-identity check is therefore structurally impossible there. These
+-- functions were also superuser-owned, which additionally made them a privilege
+-- escape hatch: any caller could have the superuser write on its behalf. Both are
+-- removed by running as the invoker and granting only the exact columns needed.
 CREATE FUNCTION {{schema}}.record_terminal(p_generation text, p_slot integer, p_epoch integer, p_status text)
-  RETURNS text LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, {{schema}} AS $fn$
+  RETURNS text LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, {{schema}} AS $fn$
 DECLARE
   computed text;
   inserted integer;
@@ -425,19 +437,56 @@ BEGIN
     RAISE EXCEPTION 'fence: unknown ReadyForQuery status' USING ERRCODE = '42501';
   END IF;
   computed := CASE WHEN p_status = 'I' THEN 'RELEASABLE' ELSE 'QUARANTINED' END;
+  -- The epoch is bound to the slot ATOMICALLY with the insert. Measured defect this
+  -- fixes: the insert previously took p_epoch on trust, so a stale verifier could
+  -- create the single verdict row for a generation with an arbitrary (say, old)
+  -- holder_epoch. That could not authorize reuse - the decision compares epochs and
+  -- refused - but it PERMANENTLY POISONED that generation's only verdict, because
+  -- "first verdict wins" then blocked the rightful holder from recording the truth.
+  -- Binding the insert to the slot's live generation and holder epoch means a
+  -- verdict can only be created by evidence about the holder that actually exists.
+  -- Evidence may only be supplied by the verifier identity. Measured gap this
+  -- closes: with recording open to the workload role, a stale holder could record a
+  -- verdict for the CURRENT holder (it knows the slot and generation from its own
+  -- claim) and thereby quarantine or release a lease it no longer owns. The decision
+  -- still checked the epoch, but the WORKLOAD's word about the server's terminal
+  -- state must never be admissible at all - it is the party being observed.
+  -- `current_user` (not `session_user`) so the check follows SET ROLE: the verifier
+  -- role is deliberately NOLOGIN in this lab, so the verification connection is a
+  -- trusted operator session that assumes the verifier identity for this call. What
+  -- matters is that the WORKLOAD's own sessions - which are never granted the role -
+  -- cannot speak about terminal state.
+  -- The role name is quoted: with the function's SET search_path = pg_catalog, <schema>,
+  -- an unquoted `jata_fence_x_verifier` parses as schema `jata_fence_x` relation
+  -- `verifier` and the comparison silently never matches (measured).
+  IF current_user::text <> '{{schema}}_verifier'::text THEN
+    RAISE EXCEPTION 'fence: only the verifier identity may record terminal evidence'
+      USING ERRCODE = '42501';
+  END IF;
   INSERT INTO exec_release (generation, slot, holder_epoch, ready_status, verdict)
-    VALUES (p_generation, p_slot, p_epoch, p_status,
-            CASE WHEN p_status = 'I' THEN 'RELEASABLE' ELSE 'QUARANTINED' END)
+    SELECT p_generation, p_slot, p_epoch, p_status, computed
+      FROM slot s
+     WHERE s.slot = p_slot
+       AND s.generation = p_generation
+       AND s.holder_epoch = p_epoch
     ON CONFLICT (generation) DO NOTHING;
   GET DIAGNOSTICS inserted = ROW_COUNT;
   IF inserted = 0 THEN
-    -- A second, differing verdict is a conflict, not an upgrade: refuse rather
-    -- than let a retry mask an earlier quarantine. `verdict` is table-qualified
-    -- below because it is also a plpgsql variable here.
+    -- Refused for one of two distinguishable reasons.
     IF EXISTS (SELECT 1 FROM exec_release er
                 WHERE er.generation = p_generation AND er.verdict <> computed) THEN
+      -- A second, differing verdict is a conflict, not an upgrade: refuse rather
+      -- than let a retry mask an earlier quarantine. The column is table-qualified
+      -- because `verdict` was also a plpgsql variable name here.
       RAISE EXCEPTION 'fence: terminal verdict already recorded differently' USING ERRCODE = '42501';
     END IF;
+    IF EXISTS (SELECT 1 FROM exec_release er WHERE er.generation = p_generation) THEN
+      -- Same verdict again: re-observing the same fact is idempotent, not an error.
+      RETURN computed;
+    END IF;
+    -- No row was inserted and no row exists: the generation/epoch does not match the
+    -- slot's live holder, so this evidence is about something that is not the holder.
+    RAISE EXCEPTION 'fence: verdict does not match the current holder' USING ERRCODE = '42501';
   END IF;
   RETURN computed;
 END
@@ -459,6 +508,11 @@ GRANT EXECUTE ON FUNCTION {{schema}}.current_holder_epoch(integer) TO {{run}};
 -- verdict and any later admission cannot interleave. The check is bound to the
 -- current generation AND the current holder epoch: a verdict recorded for an
 -- older epoch cannot release a newer holder.
+-- The DECISION keeps SECURITY DEFINER, and that is safe in a way recording is not:
+-- it is read-only and returns a boolean. A caller cannot make it write, so running it
+-- as its owner grants no authority beyond asking the question. (Recording is the
+-- opposite - it creates the durable verdict - so it must run as the invoker with a
+-- real caller-identity check; see record_terminal above.)
 CREATE FUNCTION {{schema}}.release_decision(p_slot integer)
   RETURNS TABLE (permitted boolean, reason text)
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, {{schema}} AS $fn$
@@ -504,7 +558,16 @@ RESET ROLE;
 -- workload could declare itself releasable. Recording is gated by the status
 -- check above and the "first verdict wins" rule, and the decision function stays
 -- ungranted to the workload role.
-GRANT EXECUTE ON FUNCTION {{schema}}.record_terminal(text, integer, integer, text) TO {{run}};
+-- Evidence recording belongs to the independent verifier identity ONLY. The workload
+-- role keeps EXECUTE on the decision (it must be able to ask "may this backend go
+-- back into service?") but can no longer speak about terminal state.
+GRANT EXECUTE ON FUNCTION {{schema}}.record_terminal(text, integer, integer, text) TO {{schema}}_verifier;
+-- The verifier can write exactly one row shape and read the slot row it must be
+-- consistent with. No direct ownership of the table, no UPDATE of an existing verdict.
+-- SELECT on the whole row (the idempotent re-record path checks for a differing
+-- verdict, which is a whole-row read) plus INSERT only. No UPDATE, no DELETE.
+GRANT SELECT, INSERT ON {{schema}}.exec_release TO {{schema}}_verifier;
+GRANT SELECT (slot, generation, holder_epoch, holder_xid) ON {{schema}}.slot TO {{schema}}_verifier;
 
 -- The DECISION is reserved for the verifier identity. The fixture run role is
 -- what the executor uses for both protected work and verification, so in this
@@ -513,3 +576,11 @@ GRANT EXECUTE ON FUNCTION {{schema}}.record_terminal(text, integer, integer, tex
 -- verdict is computed from slot state and the recorded ReadyForQuery status, and
 -- record_terminal refuses a second, different verdict for the same generation.
 GRANT EXECUTE ON FUNCTION {{schema}}.release_decision(integer) TO {{run}};
+-- The verifier takes the decision too: it is the party that recorded the evidence and
+-- must convert it into a release. Both grants are EXECUTE only; neither role can write
+-- a verdict row directly (proved separately).
+GRANT EXECUTE ON FUNCTION {{schema}}.release_decision(integer) TO {{schema}}_verifier;
+-- The workload may ASK the question and may not write the answer: it has no direct
+-- table access to exec_release at all (proved separately), only EXECUTE on the
+-- read-only decision above.
+
