@@ -512,3 +512,116 @@ No client-side sequence of observations can close this gap. Fabricating a "CANCE
 | Independent security review | **OUTSTANDING** |
 
 All results are scoped to PostgreSQL 16.16, direct loopback connections, a disposable database and the tested roles. They do not generalise to other versions, poolers, proxy topologies or managed-service cancellation behaviour.
+
+## Collection execution architecture redesign (2026-11-29, starting HEAD `d2cb6f9`)
+
+### The pivot: stop cancelling
+
+The previous section proved that PostgreSQL cannot acknowledge cancellation delivery, so a delayed CancelRequest can land on a later command. That conclusion is about **cancellation**. It does not force cancellation to remain in the design.
+
+The decisive measurement for this increment is a contrast between two ways of stopping long work:
+
+| Mechanism | Who owns the deadline | Terminal behaviour on the same backend |
+| --- | --- | --- |
+| Client `CancelRequest` | a separate socket, unacknowledged | can land on the **next** command (proved earlier) |
+| Server `statement_timeout` | the backend's own timer | ends at **615–620 ms** with no client packet; no residue on the next statement |
+| `pg` `query_timeout` | the client library only | caller sees a timeout while the **statement keeps running** server-side |
+
+Measured on disposable PostgreSQL 16.16: after a server-armed `statement_timeout` fired, the next statement on the same backend succeeded in **3/3** trials; an abandoned query (no timer at all) ran to natural completion in **810–812 ms** and the connection stayed usable; a `query_timeout` expiry left the statement running and the session reported `active` afterwards.
+
+So the architecture avoids the hazard rather than containing it: **no protected operation ever sends a cancellation.** A caller that runs out of patience abandons its result; the database reaches its own deadline; the connection is returned only after that boundary is observed from an independent session.
+
+### Alternatives evaluated
+
+| Option | Assessment |
+| --- | --- |
+| **A — dedicated connection per operation** | Necessary but not sufficient alone. It prevents cross-operation *ownership* confusion but not a stale cancel on a reused socket. Adopted as the ownership substrate inside C. |
+| **B — isolated worker process per operation** | Does **not** provide the boundary it appears to. Measured: after `SIGKILL` of a worker, its backend kept running for **~4.7 s** until the server noticed the closed socket; a second worker could start during that window. Process death ends a *session* eventually, not a *query* immediately. Not adopted as the safety mechanism. |
+| **C — non-cancellable operation with abandonment** | **Selected.** No cancel is ever sent, so there is no delivery to be late. Combined with A's exclusive ownership and server-side observation. |
+| **D — database-side execution boundary** | Adopted *inside* C for authorization and tenant scoping (the asserting functions), but it does not by itself solve lifecycle: the transaction still belongs to a session that must be observed. |
+| **E — driver/proxy isolation** | Rejected: no driver can invent an acknowledgment the server does not send, and a proxy owning cancels is new infrastructure with unproven failure modes. |
+
+**Selected design: C over A and D.** One exclusively owned backend per protected operation, a server-armed `statement_timeout` as the only deadline, caller abandonment that never touches the socket, and a server-observed terminal before the connection returns to service.
+
+### Lifecycle (enforced in `lib/collection-executor-node.ts`)
+
+`CREATED → ADMITTED → OWNED → EXECUTING → {TERMINAL_VERIFIED | CALLER_ABANDONED | RETIRED}`
+
+| Transition | Authoritative event | Evidence | Releases capacity | Permits reuse |
+| --- | --- | --- | --- | --- |
+| `CREATED→ADMITTED` | reservation granted | local counter | no | no |
+| `ADMITTED→OWNED` | connection checked out | `pg_backend_pid()` matches client `processID` | no | no |
+| `OWNED→EXECUTING` | claim committed to the transaction | `claim_tenant()` returned | no | no |
+| `EXECUTING→CALLER_ABANDONED` | caller stopped waiting | wall clock only — **not** server evidence | no | no |
+| `→TERMINAL_VERIFIED` | backend observed `state = idle` **and** `backend_xid IS NULL` by a **separate** connection | server fact | yes | yes |
+| `→RETIRED` | terminal never observed within the ceiling | absence of evidence | yes | **no** (connection closed, executor poisoned) |
+
+`CALLER_ABANDONED` has **no** path to `TERMINAL_VERIFIED` except through the observed server terminal — a caller timeout is never itself terminal. Illegal transitions throw `IllegalTransition`, so the failure is loud rather than a silently wrong audit record.
+
+### Ownership and cancellation semantics
+
+- Ownership is exclusive by construction: a checked-out `Client` sits in an `inUse` set and cannot be handed to another operation.
+- The claim and the protected work share **one transaction** on that one backend (`claim_tenant` → `read_tenant`/`write_tenant` → COMMIT), so authorization cannot drift from the work.
+- No `CancelRequest` is ever sent. `query_timeout` is deliberately **not** configured, because it would abandon the caller while leaving the statement running — the exact discrepancy that makes session state unobservable.
+- If the server terminal is not observed, the connection is closed and the executor refuses further work rather than guessing.
+
+### Abandonment and recovery
+
+When a caller gives up, the executor **drains** the abandoned work: it ends either naturally or with `57014` from the server-side timeout. Only then does it `COMMIT` (natural completion) or `ROLLBACK` (timeout), returning the session to `idle` so the terminal is observable.
+
+A measured subtlety: a process killed **before COMMIT** leaves *no trace in the slot row* — PostgreSQL rolls the claim back and `holder_xid` returns to NULL, so the same generation is legitimately re-claimable. That is correct recovery but invisible in the protected data, so a durable journal (`exec_record`) is written on a separate connection outside the protected transaction. `recover()` closes only attempts whose backend is **provably gone** from `pg_stat_activity`; an attempt whose backend is still alive is left alone.
+
+### Tenant isolation
+
+`claim_tenant(slot, generation, tenant)` binds the tenant durably on the slot row, and `read_tenant`/`write_tenant` derive the tenant **from that row**, not from any caller-supplied setting. Measured: forging `app.tenant_id` to another tenant changed nothing; a second tenant's claim on a slot bound to another tenant is refused `42501`; direct table access is refused at the privilege layer (`42501 permission denied`), so tenant scoping cannot be bypassed by raw SQL.
+
+### Capacity model
+
+| Quantity | Value |
+| --- | --- |
+| Protected operations per executor instance | **4** in the lab (configurable; the application's existing local bound is 8) |
+| Connections per executor | exactly `capacity`, opened once at `start()`, one per operation |
+| Exhaustion behaviour | **refused immediately** (`ExecutorCapacityExhausted`), never queued |
+| Cancellation-exposed capacity | **zero loss** — no cancel is ever sent, so no backend is burned |
+| Recovery after a crash | connection closed and replaced only when the terminal was unobservable |
+| Fleet capacity | **BLOCKED** — instance count, deployment overlap and provider connection limits unverified |
+
+This is the central operational improvement over the previous increment: permanent backend retirement is no longer the normal cost of a slow caller, because there is nothing to retire.
+
+### Prisma compatibility (unchanged verdict)
+
+Prisma remains **BLOCKED** for protected reads, and nothing here changes that: a generated model query emits its own SQL against a Prisma-managed table, cannot be routed through `read_tenant()`, and the adapter's pool hands out backends independently of any cancellation accounting (measured earlier at `max: 8`). The executor is a **separate, bounded boundary** for protected collection reads; ordinary application queries keep using Prisma. That separation is technically sound — it is two pools with disjoint purposes, not a second uncontrolled pool — but it is **not integrated**, and the additional connection budget it requires is a real cost that must be reviewed before any adoption.
+
+### Failure modes
+
+- **Capacity exhausted** → refuse, fail closed; the caller sees a busy outcome, never a fabricated result.
+- **Caller abandons** → work continues to the server deadline, then the connection returns to service.
+- **Server terminal unobservable** → connection closed, executor refuses further work.
+- **Worker/process killed** → the backend survives until the server notices; the journal records the attempt and `recover()` closes it only once the backend is gone.
+- **Database outage** → executor is unusable; no fallback path was implemented or claimed.
+
+### Acceptance matrix
+
+| Acceptance area | Result |
+| --- | --- |
+| Architecture feasibility | **PASS** (Option C over A and D, measured) |
+| Exclusive operation ownership | **PASS** |
+| Cross-operation cancellation isolation | **PASS** — no cancel is ever sent, so none can land elsewhere |
+| Delayed cancellation containment | **PASS** (by avoidance; the hazard itself remains unsolvable) |
+| Caller abandonment handling | **PASS** |
+| Worker failure containment | **PASS** with the measured caveat that a killed worker's backend outlives the process |
+| Backend retirement | **PASS** (only on unobservable terminal) |
+| Safe resource recovery | **PASS** |
+| Finite capacity | **PASS** (local only) |
+| Capacity exhaustion fail-closed | **PASS** |
+| Tenant isolation | **PASS** |
+| Prisma compatibility | **BLOCKED** |
+| Database read authorization | **PASS** (8/8 unchanged) |
+| Database write fence | **PASS** (17/17 unchanged) |
+| Complete regression suite | **PASS** (331 passed / 25 skipped / 0 failed) |
+| Exact-head CI | **PASS** (see PR comment) |
+| Pooler behavior | **NOT TESTED** |
+| Production integration | **NOT INTEGRATED** |
+| Independent security review | **OUTSTANDING** |
+
+**Conclusion: Option C — safe execution is possible without cancellation, but Prisma cannot carry it.** The architecture proves operation isolation, exclusive ownership, safe abandonment, finite fail-closed capacity and tenant isolation on a disposable direct connection. It does **not** prove a production topology, a pooler path, or any Prisma-compatible way to run protected model reads, and the additional connection budget is unapproved.
