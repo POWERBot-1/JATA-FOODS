@@ -559,12 +559,14 @@ model PurchaseOrderLine {
   customerOrderLineId String? @unique
   supplierProductId String?
   quantity         Decimal      @db.Decimal(12, 3)
+  receivedQuantity Decimal @default(0) @db.Decimal(12, 3)
   unitCost         Decimal      @db.Decimal(12, 2)
   lineTotal        Decimal      @db.Decimal(12, 2)
   purchaseOrder    PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
   product          Product      @relation(fields: [productId], references: [id])
   customerOrderLine OrderLine? @relation(fields: [customerOrderLineId], references: [id], onDelete: Restrict)
   supplierProduct SupplierProduct? @relation(fields: [supplierProductId], references: [id], onDelete: Restrict)
+  receipts SupplierStockReceipt[]
 }
 
 model InventoryLocation {
@@ -1258,6 +1260,7 @@ model SupplierStockReceipt {
   expiryAt            DateTime?
   temperatureMilliC   Int?
   evidenceRef         String?
+  purchaseOrderLineId String?
   status              SupplierReceiptStatus @default(PENDING_REVIEW)
   reviewedByStaffUserId String?
   reviewedAt          DateTime?
@@ -1268,6 +1271,8 @@ model SupplierStockReceipt {
   product             Product @relation(fields: [productId], references: [id], onDelete: Restrict)
   location            InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
   submittedBy         CommercePrincipal @relation(fields: [submittedByPrincipalId], references: [id], onDelete: Restrict)
+  purchaseOrderLine PurchaseOrderLine? @relation(fields: [purchaseOrderLineId], references: [id], onDelete: Restrict)
+  @@index([purchaseOrderLineId, status])
   @@unique([supplierId, locationId, productId, lotCode])
   @@index([supplierId, status, createdAt])
   @@index([locationId, status])
