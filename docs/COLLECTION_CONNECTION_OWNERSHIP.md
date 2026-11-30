@@ -2,6 +2,8 @@
 
 ## Status
 
+**Supported architecture decision:** [ADR 0001](adr/0001-collection-supported-ownership.md) formally rejects production adoption of all evaluated candidates at present. A new documented-API-only pg checkout test demonstrates a local ownership primitive, not a complete supported application architecture or a verified deployment budget.
+
 **Strict capacity-release acceptance: BLOCKED.** The running collection path has no exclusive per-read database connection or independently verified operation-specific terminal boundary. It still releases an on-time successful read on Prisma completion; this is a known unverified release path, not proof of remote termination. Failed database-started reads and successful reads that outlast the caller's wait remain quarantined. There is no automatic quarantine recovery, client cancellation, new application pool, driver adapter or production configuration change in this increment. Eight quarantines can exhaust a process. The local experiments below are tests, not application functionality.
 
 ## Actual execution and ownership
