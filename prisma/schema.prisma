@@ -127,6 +127,13 @@ enum SupplierCapability {
   BUSINESS_PROFILE_READ
   BUSINESS_PROFILE_WRITE
 }
+
+enum SupplierReceiptStatus {
+  PENDING_REVIEW
+  ACCEPTED
+  REJECTED
+  CANCELLED
+}
 enum DeliveryStatus {
   PENDING
   ASSIGNED
@@ -346,6 +353,7 @@ model Supplier {
   ownedStockLots         StockLot[] @relation("StockLotOwner")
   custodyLocations       InventoryLocation[] @relation("LocationCustodian")
   memberships            SupplierMembership[]
+  stockReceipts           SupplierStockReceipt[]
   reviewedBy             StaffUser?                @relation("SupplierReviewer", fields: [reviewedByStaffUserId], references: [id])
   approvedBy             StaffUser?                @relation("SupplierApprover", fields: [approvedByStaffUserId], references: [id])
   @@index([status, county])
@@ -383,6 +391,7 @@ model Product {
   quoteLines      QuoteLine[]
   purchaseLines   PurchaseOrderLine[]
   stockLots       StockLot[]
+  supplierReceipts SupplierStockReceipt[]
   prices          ProductPrice[]
 }
 
@@ -550,6 +559,7 @@ model InventoryLocation {
   custodianSupplier Supplier? @relation("LocationCustodian", fields: [custodianSupplierId], references: [id], onDelete: Restrict)
   lots        StockLot[]
   movements   StockMovement[]
+  supplierReceipts SupplierStockReceipt[]
 }
 
 model StockLot {
@@ -1104,6 +1114,7 @@ model CommercePrincipal {
   sessions       CommerceSession[]
   buyerMemberships BuyerMembership[]
   supplierMemberships SupplierMembership[]
+  supplierStockReceipts SupplierStockReceipt[]
   @@index([kind, status])
 }
 
@@ -1171,6 +1182,33 @@ model BuyerMembership {
   @@index([tenantId, status, expiresAt])
 }
 
+
+
+model SupplierStockReceipt {
+  id                  String   @id @default(cuid())
+  supplierId          String
+  productId           String
+  locationId          String
+  submittedByPrincipalId String
+  lotCode             String
+  quantityMilli       BigInt
+  expiryAt            DateTime?
+  temperatureMilliC   Int?
+  evidenceRef         String?
+  status              SupplierReceiptStatus @default(PENDING_REVIEW)
+  reviewedByStaffUserId String?
+  reviewedAt          DateTime?
+  reviewReference     String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  supplier            Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  product             Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  location            InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  submittedBy         CommercePrincipal @relation(fields: [submittedByPrincipalId], references: [id], onDelete: Restrict)
+  @@unique([supplierId, locationId, productId, lotCode])
+  @@index([supplierId, status, createdAt])
+  @@index([locationId, status])
+}
 
 model SupplierMembership {
   id           String   @id @default(cuid())
