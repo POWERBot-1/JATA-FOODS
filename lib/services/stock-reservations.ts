@@ -46,6 +46,11 @@ export async function reserveSupplierOrJataStock(
       data: { quantityAvailable: { decrement: amount }, quantityReserved: { increment: amount } },
     });
     if (changed.count !== 1) throw new StockReservationRejectedError("Stock changed during reservation");
+    const balance = await tx.stockLot.findUnique({ where: { id: lot.id }, select: { quantityAvailable: true } });
+    if (!balance) throw new StockReservationRejectedError("Reserved lot disappeared");
+    if (balance.quantityAvailable.equals(0)) {
+      await tx.stockLot.update({ where: { id: lot.id }, data: { status: "RESERVED" } });
+    }
     const reservation = await tx.stockReservation.create({
       data: { idempotencyKey: input.idempotencyKey, lotId: lot.id, locationId: lot.locationId,
         orderLineId: input.orderLineId ?? null, quantity: amount, expiresAt: input.expiresAt },
@@ -74,12 +79,15 @@ export async function releaseStockReservation(
     const expired = reservation.expiresAt <= now;
     const amount = reservation.quantity;
     const lot = await tx.stockLot.findUnique({ where: { id: reservation.lotId },
-      select: { id: true, quantityReserved: true, quantityAvailable: true, status: true } });
+      select: { id: true, quantityReserved: true, quantityAvailable: true, status: true, expiryAt: true } });
     if (!lot || lot.quantityReserved.lessThan(amount)) throw new StockReservationRejectedError("Reserved balance invariant failed");
+    const expiredLot = Boolean(lot.expiryAt && lot.expiryAt <= now) || lot.status === "EXPIRED";
+    const restoreToSellable = !expiredLot && (lot.status === "AVAILABLE" || lot.status === "RESERVED");
     await tx.stockLot.update({ where: { id: lot.id },
       data: { quantityReserved: { decrement: amount },
-        quantityAvailable: { increment: amount },
-        status: lot.status === "RESERVED" ? "AVAILABLE" : lot.status } });
+        ...(restoreToSellable ? { quantityAvailable: { increment: amount },
+          status: lot.status === "RESERVED" ? "AVAILABLE" : "AVAILABLE" } :
+          expiredLot ? { status: "EXPIRED" } : {}) } });
     await tx.stockReservation.update({ where: { id: reservation.id },
       data: { status: expired ? "EXPIRED" : "RELEASED", releasedAt: now } });
     await tx.stockMovement.create({ data: { lotId: lot.id, locationId: reservation.locationId,
