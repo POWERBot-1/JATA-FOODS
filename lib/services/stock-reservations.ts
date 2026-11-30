@@ -7,6 +7,11 @@ export class StockReservationRejectedError extends Error {
   }
 }
 
+/**
+ * Internal inventory primitive, not an authorization boundary. It does not
+ * authenticate a caller or verify order-line ownership, product or entitlement.
+ * Do not expose it as customer or supplier checkout without those controls.
+ */
 export async function reserveSupplierOrJataStock(
   db: PrismaClient,
   input: { lotId: string; quantityMilli: number; idempotencyKey: string;
@@ -14,19 +19,20 @@ export async function reserveSupplierOrJataStock(
 ): Promise<{ reservationId: string; status: "ACTIVE"; quantityMilli: number }> {
   const now = input.now ?? new Date();
   if (!input.lotId.trim() || !input.idempotencyKey.trim() || input.idempotencyKey.length > 128 ||
-      !Number.isSafeInteger(input.quantityMilli) || input.quantityMilli <= 0 ||
+      !Number.isFinite(now.getTime()) || !Number.isSafeInteger(input.quantityMilli) || input.quantityMilli <= 0 ||
       input.quantityMilli > 1_000_000_000 || !(input.expiresAt instanceof Date) ||
       !Number.isFinite(input.expiresAt.getTime()) || input.expiresAt <= now ||
       input.expiresAt.getTime() > now.getTime() + 30 * 60_000 ||
       (input.orderLineId !== undefined && !input.orderLineId.trim())) {
     throw new StockReservationRejectedError("Reservation inputs are invalid or expiry exceeds 30 minutes");
   }
+  const amount = new Prisma.Decimal(input.quantityMilli).div(1000);
   return db.$transaction(async tx => {
     const prior = await tx.stockReservation.findUnique({ where: { idempotencyKey: input.idempotencyKey },
-      select: { id: true, lotId: true, quantity: true, status: true, expiresAt: true } });
+      select: { id: true, lotId: true, orderLineId: true, quantity: true, status: true, expiresAt: true } });
     if (prior) {
-      if (prior.lotId !== input.lotId || Number(prior.quantity.toString()) * 1000 !== input.quantityMilli ||
-          prior.expiresAt.getTime() !== input.expiresAt.getTime() ||
+      if (prior.lotId !== input.lotId || (prior.orderLineId ?? null) !== (input.orderLineId ?? null) ||
+          !prior.quantity.equals(amount) || prior.expiresAt.getTime() !== input.expiresAt.getTime() ||
           (prior.status !== "ACTIVE" && prior.status !== "EXPIRED")) {
         throw new StockReservationRejectedError("Idempotency key was already used for a different or closed reservation");
       }
@@ -36,7 +42,6 @@ export async function reserveSupplierOrJataStock(
     const lot = await tx.stockLot.findUnique({ where: { id: input.lotId },
       select: { id: true, locationId: true, status: true, stockOwnerType: true,
         quantityAvailable: true, quantityReserved: true, expiryAt: true } });
-    const amount = new Prisma.Decimal((input.quantityMilli / 1000).toFixed(3));
     if (!lot || lot.status !== "AVAILABLE" || !["JATA", "SUPPLIER"].includes(lot.stockOwnerType) ||
         lot.quantityAvailable.lessThan(amount) || (lot.expiryAt && lot.expiryAt <= input.expiresAt)) {
       throw new StockReservationRejectedError("Lot is not available, classified or valid through reservation expiry");
@@ -73,7 +78,10 @@ export async function releaseStockReservation(
       select: { id: true, lotId: true, locationId: true, quantity: true, status: true, expiresAt: true } });
     if (!reservation) throw new StockReservationRejectedError("Reservation not found");
     if (reservation.status !== "ACTIVE") {
-      return { reservationId: reservation.id, status: reservation.status === "EXPIRED" ? "EXPIRED" as const : "RELEASED" as const,
+      if (reservation.status !== "EXPIRED" && reservation.status !== "RELEASED") {
+        throw new StockReservationRejectedError("Consumed reservation cannot be released");
+      }
+      return { reservationId: reservation.id, status: reservation.status,
         quantityMilli: Math.round(Number(reservation.quantity.toString()) * 1000) };
     }
     const expired = reservation.expiresAt <= now;

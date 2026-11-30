@@ -149,6 +149,14 @@ jobs:
               echo "Buyer identity revocation and replay stress iteration $iteration"
               npm test -- lib/services/buyer-identity-lab.integration.test.ts || exit $?
             done
+            for iteration in {1..3}; do
+              echo "Buyer invitation claim, revocation and rollback stress iteration $iteration"
+              npm test -- lib/services/buyer-memberships.integration.test.ts || exit $?
+            done
+            for iteration in {1..3}; do
+              echo "Stock reservation replay, contention and release stress iteration $iteration"
+              npm test -- lib/services/stock-reservations.integration.test.ts || exit $?
+            done
             # Apply only to the exact throwaway CI database, after normal test cleanup.
             node scripts/ci/install-audit-guard.mjs || exit $?
             JATA_AUDIT_GUARD_INTEGRATION=1 npm test -- lib/services/audit-append-only.integration.test.ts || exit $?

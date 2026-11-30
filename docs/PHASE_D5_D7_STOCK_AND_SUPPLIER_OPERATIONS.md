@@ -13,11 +13,12 @@
 - A stock movement and audit event are written transactionally.
 
 ## Reservations
-- Reservation uses an idempotency key, a classified AVAILABLE lot, bounded quantity and expiry no more than 30 minutes ahead.
-- A conditional stock update prevents two concurrent reservations from allocating the same available units.
+- Reservation uses an idempotency key, a classified AVAILABLE lot, bounded quantity and expiry no more than 30 minutes ahead. Replay requires the same lot, exact decimal quantity, expiry and order-line association; changing or omitting an existing association is rejected.
+- A conditional stock update and SERIALIZABLE transaction are exercised by a gated PostgreSQL test that forces two transactions to read the same lot before competing for insufficient stock. Only one succeeds in that tested schedule; serialization errors must be handled by a future caller.
 - Reserved quantity is separately tracked from available quantity.
-- Release restores the quantity and records RELEASE; expired reservations are marked EXPIRED. No background expiry worker is enabled by this change.
+- Release restores eligible stock and records RELEASE; expired reservations are marked EXPIRED. Repeated release is idempotent for RELEASED/EXPIRED and refuses CONSUMED instead of reporting it as released. No background expiry worker is enabled by this change.
 - CONSUMED is modelled for later fulfilment integration but no dispatch/consumption path is activated.
+- **Activation blocker:** this primitive does not authenticate callers, establish tenant or supplier entitlement, verify that the optional `orderLineId` exists or belongs to the lot's product/customer, or enforce an approved complete lifecycle. Its idempotency key is global. Production integration requires those controls, revocation/quality/expiry races, reconciliation and independently reviewed database constraints and privileges.
 
 ## Supplier purchase-order acknowledgement
 - Requires active supplier membership with explicit ORDER_ACKNOWLEDGE.

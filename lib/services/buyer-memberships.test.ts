@@ -20,7 +20,7 @@ function makeDb() {
   const tx = {
     commerceTenant: { findUnique: vi.fn().mockResolvedValue({ id: "tenant_1", buyerId: "buyer_1", status: "ACTIVE" }) },
     buyerInvitation: {
-      findUnique: vi.fn(), create: vi.fn(), update: vi.fn(),
+      findUnique: vi.fn(), create: vi.fn(), updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     commercePrincipal: { findUnique: vi.fn() },
     buyerMembership: {
@@ -74,7 +74,26 @@ describe("buyer membership lifecycle", () => {
     tx.buyerMembership.create.mockResolvedValue({ id: "membership_1" });
     const result = await acceptBuyerInvitation(db as never, "A".repeat(43), "customer_1", now);
     expect(result).toEqual({ membershipId: "membership_1", tenantId: "tenant_1" });
-    expect(tx.buyerInvitation.update).toHaveBeenCalledOnce();
+    expect(tx.buyerInvitation.updateMany).toHaveBeenCalledWith({
+      where: { id: "invite_1", status: "PENDING", expiresAt: { gt: now }, tenant: { status: "ACTIVE" } },
+      data: { status: "ACCEPTED", acceptedAt: now },
+    });
+    expect(tx.buyerInvitation.updateMany.mock.invocationCallOrder[0])
+      .toBeLessThan(tx.buyerMembership.create.mock.invocationCallOrder[0]);
+  });
+
+  it("does not create membership when a concurrent accept or revocation already claimed the invitation", async () => {
+    const { db, tx } = makeDb();
+    tx.buyerInvitation.findUnique.mockResolvedValue({
+      id: "invite_1", tenantId: "tenant_1", buyerId: "buyer_1", role: "BUYER_BUYER",
+      capabilities: ["CATALOGUE_READ"], status: "PENDING",
+      expiresAt: new Date(now.getTime() + 1000), tenant: { status: "ACTIVE" },
+    });
+    tx.commercePrincipal.findUnique.mockResolvedValue({ id: "customer_1", kind: "CUSTOMER", status: "ACTIVE" });
+    tx.buyerMembership.findUnique.mockResolvedValue(null);
+    tx.buyerInvitation.updateMany.mockResolvedValue({ count: 0 });
+    await expect(acceptBuyerInvitation(db as never, "A".repeat(43), "customer_1", now)).rejects.toThrow("invitation is unavailable");
+    expect(tx.buyerMembership.create).not.toHaveBeenCalled();
   });
 
   it("does not accept expired, revoked or non-customer invitations", async () => {

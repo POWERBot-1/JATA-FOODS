@@ -107,7 +107,7 @@ describe("marketplace catalogue read service", () => {
     await listMarketplaceProducts(db, { productId: "product-1", pageSize: 1, now });
     const query = findMany.mock.calls[0][0];
     expect(query.where.id).toBe("product-1");
-    expect(query.where.OR[1].stockLots.some).toEqual({ status: "AVAILABLE", quantityAvailable: { gt: 0 },
+    expect(query.where.OR[1].stockLots.some).toEqual({ stockOwnerType: "JATA", status: "AVAILABLE", quantityAvailable: { gt: 0 },
       location: { isActive: true }, OR: [{ expiryAt: null }, { expiryAt: { gt: now } }] });
     expect(query.include.stockLots.where).toEqual(query.where.OR[1].stockLots.some);
     await expect(listMarketplaceProducts(db, { productId: "../private", now })).rejects.toThrow("Invalid product ID");

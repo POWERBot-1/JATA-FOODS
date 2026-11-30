@@ -21,6 +21,8 @@ const db = new Client({ connectionString: url });
 const id = randomUUID().replaceAll('-', '');
 const productId = `smoke_product_${id}`, draftId = `smoke_draft_${id}`, categoryId = `smoke_category_${id}`, locationId = `smoke_location_${id}`;
 const expiredId = `smoke_expired_${id}`, inactiveId = `smoke_inactive_${id}`, inactiveLocationId = `smoke_inactive_location_${id}`;
+const unclassifiedId = `smoke_unclassified_${id}`, supplierOwnedId = `smoke_supplier_owned_${id}`, supplierId = `smoke_supplier_${id}`;
+const productIds = [productId, draftId, expiredId, inactiveId, unclassifiedId, supplierOwnedId];
 let server;
 function assert(condition, message) { if (!condition) throw new Error(message); }
 async function runServer(database) {
@@ -133,10 +135,26 @@ try {
   await db.query('INSERT INTO "ProductCategory" (id,name,slug) VALUES ($1,$2,$3)', [categoryId, `CI category ${id}`, `ci-${id}`]);
   await db.query('INSERT INTO "InventoryLocation" (id,name,"locationType",county,"isActive") VALUES ($1,$2,$3,$4,true)', [locationId, 'CI only', 'TEST', 'TEST']);
   await db.query('INSERT INTO "InventoryLocation" (id,name,"locationType",county,"isActive") VALUES ($1,$2,$3,$4,false)', [inactiveLocationId, 'CI inactive', 'TEST', 'TEST']);
-  for (const [pid, name, status] of [[productId, 'Synthetic tomato smoke test', 'ACTIVE'], [draftId, 'Secret draft smoke test', 'DRAFT'], [expiredId, 'Synthetic expired smoke test', 'ACTIVE'], [inactiveId, 'Synthetic inactive smoke test', 'ACTIVE']]) {
+  await db.query('INSERT INTO "Supplier" (id,"legalName","supplierType","phoneE164",county,locality,status,"updatedAt") VALUES ($1,$2,$3,$4,$5,$6,$7,now())',
+    [supplierId, 'Synthetic supplier', 'TEST', `fixture-${id}`, 'TEST', 'TEST', 'APPROVED']);
+  for (const [pid, name, status, ownership] of [
+    [productId, 'Synthetic tomato smoke test', 'ACTIVE', 'JATA'],
+    [draftId, 'Secret draft smoke test', 'DRAFT', 'JATA'],
+    [expiredId, 'Synthetic expired smoke test', 'ACTIVE', 'JATA'],
+    [inactiveId, 'Synthetic inactive smoke test', 'ACTIVE', 'JATA'],
+    [unclassifiedId, 'Synthetic unclassified smoke test', 'ACTIVE', 'UNCLASSIFIED'],
+    [supplierOwnedId, 'Synthetic supplier-owned smoke test', 'ACTIVE', 'SUPPLIER'],
+  ]) {
     await db.query('INSERT INTO "Product" (id,"categoryId",sku,name,"baseUnit","storageType",status,"updatedAt") VALUES ($1,$2,$3,$4,$5,$6,$7,now())', [pid, categoryId, pid, name, 'kg', 'AMBIENT', status]);
     await db.query('INSERT INTO "ProductPrice" (id,"productId","unitPrice",currency,"minimumQty","isActive","updatedAt") VALUES ($1,$2,123.45,\'KES\',2,true,now())', [`price_${pid}`, pid]);
-    await db.query('INSERT INTO "StockLot" (id,"productId","locationId","lotCode","quantityReceived","quantityAvailable",status) VALUES ($1,$2,$3,$4,5,5,\'AVAILABLE\')', [`lot_${pid}`, pid, pid === inactiveId ? inactiveLocationId : locationId, pid]);
+    const lot = [`lot_${pid}`, pid, pid === inactiveId ? inactiveLocationId : locationId, pid];
+    if (ownership === 'UNCLASSIFIED') {
+      // Exercise the schema default, rather than assuming legacy lots belong to JATA.
+      await db.query('INSERT INTO "StockLot" (id,"productId","locationId","lotCode","quantityReceived","quantityAvailable",status) VALUES ($1,$2,$3,$4,5,5,\'AVAILABLE\')', lot);
+    } else {
+      await db.query('INSERT INTO "StockLot" (id,"productId","locationId","lotCode","quantityReceived","quantityAvailable",status,"stockOwnerType","ownerSupplierId") VALUES ($1,$2,$3,$4,5,5,\'AVAILABLE\',$5,$6)',
+        [...lot, ownership, ownership === 'SUPPLIER' ? supplierId : null]);
+    }
     if (pid === expiredId) await db.query("UPDATE \"StockLot\" SET \"expiryAt\"=now() - interval '1 day' WHERE id=$1", [`lot_${pid}`]);
   }
   await runServer(true);
@@ -145,10 +163,14 @@ try {
   assert(html.includes('123.45') && html.includes('KES'), 'Published standard price missing');
   assert(html.includes('Editorial photo') && html.includes('Ordering is not yet enabled'), 'Disclosures missing');
   assert(!html.includes('Synthetic expired smoke test') && !html.includes('Synthetic inactive smoke test'), 'Ineligible stock listing exposed');
+  assert(!html.includes('Synthetic unclassified smoke test') && !html.includes('Synthetic supplier-owned smoke test'), 'Non-JATA stock listing exposed as JATA fulfilment');
   const detail = await page(`/products/${productId}`);
   assert(detail.includes('Synthetic tomato smoke test') && detail.includes('123.45') && detail.includes('Not a photo of this product'), 'Detail missing catalogue data or photo disclosure');
   assert((await fetch(`http://127.0.0.1:3190/products/${draftId}`)).status === 404, 'Draft detail exposed');
   assert((await fetch(`http://127.0.0.1:3190/products/${expiredId}`)).status === 404, 'Expired stock detail exposed');
+  assert((await fetch(`http://127.0.0.1:3190/products/${inactiveId}`)).status === 404, 'Inactive-location stock detail exposed');
+  assert((await fetch(`http://127.0.0.1:3190/products/${unclassifiedId}`)).status === 404, 'Unclassified stock detail exposed');
+  assert((await fetch(`http://127.0.0.1:3190/products/${supplierOwnedId}`)).status === 404, 'Supplier-owned stock detail exposed as JATA fulfilment');
   assert(!html.includes('Secret draft smoke test'), 'Draft product exposed');
   assert((await page('/collections/fresh-produce')).includes('Synthetic tomato smoke test'), 'Collection did not filter published listings');
   assert((await fetch('http://127.0.0.1:3190/collections/not-a-collection')).status === 404, 'Unknown collection did not return 404');
@@ -205,10 +227,11 @@ try {
   console.log('PASS: synthetic catalogue, search, draft exclusion, local image, credits, unavailable and true 500');
 } finally {
   await stop();
-  await db.query('DELETE FROM "StockLot" WHERE "productId" = ANY($1)', [[productId, draftId, expiredId, inactiveId]]);
-  await db.query('DELETE FROM "ProductPrice" WHERE "productId" = ANY($1)', [[productId, draftId, expiredId, inactiveId]]);
-  await db.query('DELETE FROM "Product" WHERE id = ANY($1)', [[productId, draftId, expiredId, inactiveId]]);
+  await db.query('DELETE FROM "StockLot" WHERE "productId" = ANY($1)', [productIds]);
+  await db.query('DELETE FROM "ProductPrice" WHERE "productId" = ANY($1)', [productIds]);
+  await db.query('DELETE FROM "Product" WHERE id = ANY($1)', [productIds]);
   await db.query('DELETE FROM "InventoryLocation" WHERE id = ANY($1)', [[locationId, inactiveLocationId]]);
+  await db.query('DELETE FROM "Supplier" WHERE id=$1', [supplierId]);
   await db.query('DELETE FROM "ProductCategory" WHERE id=$1', [categoryId]);
   await db.end();
 }

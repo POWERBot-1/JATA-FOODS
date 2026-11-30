@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { PrismaClient } from "@/generated/prisma/client";
 import {
   requireBuyerCapability,
   type BuyerAuthorizationContext,
@@ -32,6 +32,11 @@ export interface CreatedBuyerInvitation {
   expiresAt: Date;
 }
 
+/**
+ * Internal primitive only. `actor` is a caller-supplied snapshot, not a
+ * verified session, and its authority is not rechecked in the transaction.
+ * Do not expose this operation until that boundary is implemented and reviewed.
+ */
 export async function createBuyerInvitation(
   db: PrismaClient,
   actor: BuyerAuthorizationContext,
@@ -77,7 +82,11 @@ export async function createBuyerInvitation(
   return { invitationId: invitation.id, token, expiresAt };
 }
 
-/** Invitation acceptance binds a verified, active customer principal; it never trusts phone/email as identity. */
+/**
+ * Consume a bearer invitation for the supplied active customer principal ID.
+ * This method does not authenticate that ID or serialize principal/session and
+ * tenant revocation. Do not expose it until a verified-session boundary exists.
+ */
 export async function acceptBuyerInvitation(
   db: PrismaClient,
   token: string,
@@ -86,6 +95,7 @@ export async function acceptBuyerInvitation(
 ): Promise<{ membershipId: string; tenantId: string }> {
   const tokenHash = hashInvitationToken(token);
   if (!principalId.trim()) throw new Error("An authenticated customer principal is required");
+  if (!Number.isFinite(now.getTime())) throw new Error("A valid invitation timestamp is required");
 
   return db.$transaction(async tx => {
     const invitation = await tx.buyerInvitation.findUnique({
@@ -119,6 +129,16 @@ export async function acceptBuyerInvitation(
     });
     if (existing) throw new Error("Buyer membership already exists");
 
+    // The initial read is not a claim: a second principal or a revocation may
+    // race with it. PostgreSQL rechecks this predicate after any row-lock wait.
+    // Claim first and create the membership in the same transaction, so a
+    // failed membership insert also rolls back the claim.
+    const claimed = await tx.buyerInvitation.updateMany({
+      where: { id: invitation.id, status: "PENDING", expiresAt: { gt: now }, tenant: { status: "ACTIVE" } },
+      data: { status: "ACCEPTED", acceptedAt: now },
+    });
+    if (claimed.count !== 1) throw new Error("Buyer invitation is unavailable");
+
     const membership = await tx.buyerMembership.create({
       data: {
         tenantId: invitation.tenantId,
@@ -132,15 +152,11 @@ export async function acceptBuyerInvitation(
       },
       select: { id: true },
     });
-    await tx.buyerInvitation.update({
-      where: { id: invitation.id },
-      data: { status: "ACCEPTED", acceptedAt: now },
-    });
     return { membershipId: membership.id, tenantId: invitation.tenantId };
   });
 }
 
-/** Approve an existing pending membership; self-approval is explicitly forbidden. */
+/** Internal primitive: self-approval is forbidden, but actor authority is only a caller-supplied snapshot. */
 export async function approveBuyerMembership(
   db: PrismaClient,
   actor: BuyerAuthorizationContext,
@@ -166,7 +182,7 @@ export async function approveBuyerMembership(
   });
 }
 
-/** Suspend or revoke a single membership within the actor's authorized tenant. */
+/** Internal primitive: actor authority is only a caller-supplied snapshot and must not be exposed. */
 export async function changeBuyerMembershipStatus(
   db: PrismaClient,
   actor: BuyerAuthorizationContext,
