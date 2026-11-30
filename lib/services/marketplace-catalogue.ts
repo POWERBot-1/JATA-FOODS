@@ -102,7 +102,7 @@ export async function listMarketplaceProducts(
         },
         {
           stockLots: {
-            some: { status: "AVAILABLE", quantityAvailable: { gt: 0 }, location: { isActive: true },
+            some: { stockOwnerType: "JATA", status: "AVAILABLE", quantityAvailable: { gt: 0 }, location: { isActive: true },
               OR: [{ expiryAt: null }, { expiryAt: { gt: now } }] },
           },
         },
@@ -147,7 +147,7 @@ export async function listMarketplaceProducts(
         },
       },
       stockLots: {
-        where: { status: "AVAILABLE", quantityAvailable: { gt: 0 }, location: { isActive: true },
+        where: { stockOwnerType: "JATA", status: "AVAILABLE", quantityAvailable: { gt: 0 }, location: { isActive: true },
           OR: [{ expiryAt: null }, { expiryAt: { gt: now } }] },
         select: { id: true },
         take: 1,
