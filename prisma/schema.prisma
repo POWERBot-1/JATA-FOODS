@@ -354,6 +354,7 @@ model Supplier {
   custodyLocations       InventoryLocation[] @relation("LocationCustodian")
   memberships            SupplierMembership[]
   stockReceipts           SupplierStockReceipt[]
+  supplierAuditEvents     SupplierAuditEvent[]
   reviewedBy             StaffUser?                @relation("SupplierReviewer", fields: [reviewedByStaffUserId], references: [id])
   approvedBy             StaffUser?                @relation("SupplierApprover", fields: [approvedByStaffUserId], references: [id])
   @@index([status, county])
@@ -1115,6 +1116,7 @@ model CommercePrincipal {
   buyerMemberships BuyerMembership[]
   supplierMemberships SupplierMembership[]
   supplierStockReceipts SupplierStockReceipt[]
+  supplierAuditEvents SupplierAuditEvent[]
   @@index([kind, status])
 }
 
@@ -1183,6 +1185,23 @@ model BuyerMembership {
 }
 
 
+
+
+model SupplierAuditEvent {
+  id          String   @id @default(cuid())
+  supplierId  String
+  principalId String
+  action      String
+  entityType  String
+  entityId    String
+  metadata    Json?
+  createdAt   DateTime @default(now())
+  supplier    Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  principal   CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Restrict)
+  @@index([supplierId, createdAt])
+  @@index([principalId, createdAt])
+  @@index([entityType, entityId, createdAt])
+}
 
 model SupplierStockReceipt {
   id                  String   @id @default(cuid())
