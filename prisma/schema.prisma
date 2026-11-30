@@ -109,6 +109,24 @@ enum StockOwnerType {
   JATA
   SUPPLIER
 }
+
+enum SupplierMembershipRole {
+  SUPPLIER_ADMIN
+  CATALOGUE_MANAGER
+  INVENTORY_MANAGER
+  ORDER_MANAGER
+}
+
+enum SupplierCapability {
+  OFFER_READ
+  OFFER_WRITE
+  INVENTORY_READ
+  INVENTORY_WRITE
+  ORDER_READ
+  ORDER_ACKNOWLEDGE
+  BUSINESS_PROFILE_READ
+  BUSINESS_PROFILE_WRITE
+}
 enum DeliveryStatus {
   PENDING
   ASSIGNED
@@ -327,6 +345,7 @@ model Supplier {
   purchaseOrders         PurchaseOrder[]
   ownedStockLots         StockLot[] @relation("StockLotOwner")
   custodyLocations       InventoryLocation[] @relation("LocationCustodian")
+  memberships            SupplierMembership[]
   reviewedBy             StaffUser?                @relation("SupplierReviewer", fields: [reviewedByStaffUserId], references: [id])
   approvedBy             StaffUser?                @relation("SupplierApprover", fields: [approvedByStaffUserId], references: [id])
   @@index([status, county])
@@ -1084,6 +1103,7 @@ model CommercePrincipal {
   identities     CommerceExternalIdentity[]
   sessions       CommerceSession[]
   buyerMemberships BuyerMembership[]
+  supplierMemberships SupplierMembership[]
   @@index([kind, status])
 }
 
@@ -1149,6 +1169,28 @@ model BuyerMembership {
   @@unique([tenantId, buyerId, principalId])
   @@index([principalId, status, expiresAt])
   @@index([tenantId, status, expiresAt])
+}
+
+
+model SupplierMembership {
+  id           String   @id @default(cuid())
+  supplierId   String
+  principalId  String
+  status       AccountStatus @default(PENDING)
+  role         SupplierMembershipRole
+  capabilities SupplierCapability[] @default([])
+  version      Int      @default(0)
+  approvedAt   DateTime?
+  approvalRef  String?
+  expiresAt    DateTime?
+  revokedAt    DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  supplier     Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  principal    CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Restrict)
+  @@unique([supplierId, principalId])
+  @@index([principalId, status, expiresAt])
+  @@index([supplierId, status, expiresAt])
 }
 
 model BuyerInvitation {
