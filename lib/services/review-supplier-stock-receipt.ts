@@ -55,7 +55,9 @@ export async function reviewSupplierStockReceipt(
       where: { id: input.receiptId },
       select: { id: true, supplierId: true, productId: true, locationId: true,
         lotCode: true, quantityMilli: true, expiryAt: true, temperatureMilliC: true,
-        status: true, evidenceRef: true,
+        status: true, evidenceRef: true, purchaseOrderLineId: true,
+        purchaseOrderLine: { select: { id: true, quantity: true, receivedQuantity: true,
+          purchaseOrder: { select: { id: true, supplierId: true, status: true } } } },
         supplier: { select: { id: true, status: true, foodSafetyVerified: true, foodSafetyValidUntil: true } },
         product: { select: { id: true, status: true, requiresColdChain: true } },
         location: { select: { id: true, isActive: true, locationType: true, custodianSupplierId: true } },
@@ -93,6 +95,22 @@ export async function reviewSupplierStockReceipt(
     if (!Number.isSafeInteger(quantityMilli) || quantityMilli <= 0) {
       throw new SupplierReceiptReviewRejectedError("Receipt quantity is invalid");
     }
+    if (receipt.purchaseOrderLineId) {
+      const line = receipt.purchaseOrderLine;
+      if (!line || line.purchaseOrder.supplierId !== receipt.supplierId ||
+          !["ACKNOWLEDGED", "PARTIALLY_RECEIVED"].includes(line.purchaseOrder.status)) {
+        throw new SupplierReceiptReviewRejectedError("Linked purchase order is no longer eligible for receipt acceptance");
+      }
+      const amount = new Prisma.Decimal(quantityMilli).div(1000);
+      const lineUpdate = await tx.purchaseOrderLine.updateMany({
+        where: { id: line.id, receivedQuantity: { lte: line.quantity.sub(amount) } },
+        data: { receivedQuantity: { increment: amount } },
+      });
+      if (lineUpdate.count !== 1) {
+        throw new SupplierReceiptReviewRejectedError("Accepted receipts would exceed the purchase-order line quantity");
+      }
+    }
+
     const lot = await tx.stockLot.create({
       data: {
         productId: receipt.productId, locationId: receipt.locationId,
@@ -114,12 +132,25 @@ export async function reviewSupplierStockReceipt(
       data: { status: "ACCEPTED", reviewedByStaffUserId: actor.id, reviewedAt: now,
         reviewReference: input.reviewReference },
     });
+    if (receipt.purchaseOrderLineId && receipt.purchaseOrderLine) {
+      const poId = receipt.purchaseOrderLine.purchaseOrder.id;
+      const remaining = await tx.purchaseOrderLine.findMany({
+        where: { purchaseOrderId: poId },
+        select: { quantity: true, receivedQuantity: true },
+      });
+      const complete = remaining.length > 0 && remaining.every(line =>
+        line.receivedQuantity.greaterThanOrEqualTo(line.quantity));
+      await tx.purchaseOrder.updateMany({
+        where: { id: poId, status: { in: ["ACKNOWLEDGED", "PARTIALLY_RECEIVED"] } },
+        data: { status: complete ? "RECEIVED" : "PARTIALLY_RECEIVED" },
+      });
+    }
     await tx.auditEvent.create({
       data: { actorId: actor.id, action: "SUPPLIER_STOCK_RECEIPT_ACCEPTED",
         entityType: "SupplierStockReceipt", entityId: receipt.id,
         metadata: { supplierId: receipt.supplierId, stockLotId: lot.id,
           reviewReference: input.reviewReference, initialLotStatus: "QUARANTINE",
-          quantityAvailable: 0 }, createdAt: now },
+          quantityAvailable: 0, purchaseOrderLineId: receipt.purchaseOrderLineId ?? "" }, createdAt: now },
     });
     return { receiptId: receipt.id, status: "ACCEPTED" as const, stockLotId: lot.id };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
