@@ -231,7 +231,7 @@ export class CollectionExecutor {
          ON CONFLICT (operation_id) DO UPDATE SET phase = 'started', attempts = exec_record.attempts + 1, updated_at = clock_timestamp()`,
         [operationId, tenantId, slot, generation, identity?.pid ?? null, identity?.start ?? null,
          this.options.instanceId ?? "executor"]);
-    } finally { await journal.end().catch(() => {}); }
+    } finally { await this.closeQuietly(journal); }
   }
 
   private async journalPhase(operationId: string, phase: "terminal" | "abandoned" | "retired") {
@@ -244,7 +244,7 @@ export class CollectionExecutor {
       await journal.query(
         `UPDATE ${schema}.exec_record SET phase = $2, updated_at = clock_timestamp() WHERE operation_id = $1`,
         [operationId, phase]);
-    } finally { await journal.end().catch(() => {}); }
+    } finally { await this.closeQuietly(journal); }
   }
 
   /**
@@ -273,7 +273,7 @@ export class CollectionExecutor {
         abandoned.push(row.operation_id);
       }
       return { abandoned, stillLive };
-    } finally { await journal.end().catch(() => {}); }
+    } finally { await this.closeQuietly(journal); }
   }
 
   /** Waits for any shutdown freeze before touching the free list. */
@@ -323,7 +323,7 @@ export class CollectionExecutor {
     const armed = await client.query<{ v: string }>("SELECT current_setting('statement_timeout') AS v");
     const ms = parseDeadline(armed.rows[0].v);
     if (ms === null || ms <= 0 || ms > this.options.statementTimeoutMs) {
-      await client.end().catch(() => {});
+      await this.closeQuietly(client);
       throw new Error(`executor: execution deadline not armed as required (armed: ${armed.rows[0].v})`);
     }
     return client;
@@ -499,11 +499,11 @@ export class CollectionExecutor {
       } else if (last === "TERMINAL_VERIFIED" && releaseGranted && !retireThisBackend) {
         // Verified releasable, but the executor is shutting down: close it cleanly
         // rather than terminating a healthy backend or leaking it.
-        await client.end().catch(() => {});
+        await this.closeQuietly(client);
       } else {
         // Out-of-band retirement: terminate/confirm absence BEFORE closing the
         // owned socket, so a still-running backend is never counted as capacity.
-        await this.retireBackend(client, this.verifier).catch(() => client.end().catch(() => {}));
+        await this.retireBackend(client, this.verifier).catch(() => this.closeQuietly(client));
       }
       if (this.options.journalSchema) {
         await this.journalPhase(reservation.operationId,
@@ -604,7 +604,7 @@ export class CollectionExecutor {
     const conn = new Client({ connectionString: this.options.connectionString, connectionTimeoutMillis: 2000 });
     conn.on("error", () => {});
     await conn.connect();
-    try { await conn.query(sql, params as never[]); } finally { await conn.end().catch(() => {}); }
+    try { await conn.query(sql, params as never[]); } finally { await this.closeQuietly(conn); }
   }
 
   /**
@@ -629,8 +629,27 @@ export class CollectionExecutor {
         await new Promise(resolve => setTimeout(resolve, 20));
       }
     }
-    await client.end().catch(() => {});
+    await this.closeQuietly(client);
     return true;
+  }
+
+  /**
+   * Closes a driver connection without ever letting a socket write surface.
+   *
+   * Measured in CI: terminating a backend whose client is mid-write produced an
+   * unhandled `EPIPE` (`write EPIPE`), because node-postgres writes on a socket the
+   * server has just closed. That is an expected consequence of retiring a backend, not
+   * a defect in the operation, so the close is forced quiet: the client's own error
+   * stream is already handled, and `end()` is guarded on both success and failure.
+   */
+  private async closeQuietly(client: Client): Promise<void> {
+    try {
+      const stream = (client as Client & { connection?: { stream?: NodeJS.WritableStream } }).connection?.stream;
+      stream?.on?.("error", () => {});
+      // `end()` performs a socket write; against an already-terminated backend that can
+      // reject asynchronously. Await it with both rejection and exit-safety.
+      await client.end().catch(() => {});
+    } catch { /* a closed socket is the intended state */ }
   }
 
   /**
@@ -660,7 +679,7 @@ export class CollectionExecutor {
     }
     const idle = [...this.free];
     this.free.length = 0;
-    for (const client of idle) await client.end().catch(() => {});
+    for (const client of idle) await this.closeQuietly(client);
     // Let in-flight operations observe the poison and retire themselves.
     const deadline = Date.now() + this.options.statementTimeoutMs + 5000;
     while (this.inUse.size > 0 && Date.now() < deadline) {
@@ -672,7 +691,11 @@ export class CollectionExecutor {
     const leftovers = [...this.inUse];
     this.inUse.clear();
     for (const client of leftovers) await this.retireBackend(client, this.verifier).catch(() => {});
-    await this.verifier?.end().catch(() => {});
+    // Drain anything that raced back into the pool between the two passes above.
+    const raced = [...this.free];
+    this.free.length = 0;
+    for (const client of raced) await this.closeQuietly(client);
+    if (this.verifier) await this.closeQuietly(this.verifier);
     this.verifier = null;
   }
 }

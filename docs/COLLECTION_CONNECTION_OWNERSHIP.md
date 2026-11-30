@@ -1043,6 +1043,13 @@ still running; a verified backend encountered during shutdown is closed cleanly 
 than terminated or leaked. `stop()` is also idempotent now — a second concurrent call
 awaits the first instead of racing the drain.
 
+A second defect surfaced only in CI (the local run did not reproduce it): retiring a
+backend whose client was mid-write produced an unhandled `EPIPE` (`write EPIPE`), which
+`vitest` reports as an unhandled error and which failed the job. Every connection close in
+the executor now goes through one quiet path that attaches a socket error handler and
+swallows the close-time rejection: a socket error after `pg_terminate_backend` is the
+expected consequence of retiring a backend, not a fault in the operation.
+
 ### 4. Pooler topology — NOT TESTED (and not claimed)
 
 There is **no supported pooler configuration in this repository**, no `pgbouncer`/`pgpool`
