@@ -12,12 +12,15 @@ function setup(role: "OWNER" | "PROCUREMENT" | "SUPPORT" = "PROCUREMENT") {
         id: "receipt1", supplierId: "supplier1", productId: "product1", locationId: "location1",
         lotCode: "LOT-1", quantityMilli: BigInt(12500), expiryAt: new Date(now.getTime()+86400000),
         temperatureMilliC: 4000, status: "PENDING_REVIEW", evidenceRef: "evidence://receipt",
+        purchaseOrderLineId: null, purchaseOrderLine: null,
         supplier: { id: "supplier1", status: "APPROVED", foodSafetyVerified: true, foodSafetyValidUntil: new Date(now.getTime()+86400000) },
         product: { id: "product1", status: "ACTIVE", requiresColdChain: true },
         location: { id: "location1", isActive: true, locationType: "SUPPLIER_WAREHOUSE", custodianSupplierId: "supplier1" },
       }),
       update: vi.fn(),
     },
+    purchaseOrderLine: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    purchaseOrder: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     stockLot: { create: vi.fn().mockResolvedValue({ id: "lot1" }) },
     stockMovement: { create: vi.fn() },
     auditEvent: { create: vi.fn() },
@@ -38,6 +41,25 @@ describe("supplier receipt independent review", () => {
     }));
     expect(tx.stockMovement.create).toHaveBeenCalledOnce();
     expect(tx.auditEvent.create).toHaveBeenCalledOnce();
+  });
+  it("reconciles accepted partial receipts to the linked PO line without releasing stock", async () => {
+    const { db, tx } = setup();
+    const receipt = await tx.supplierStockReceipt.findUnique();
+    tx.supplierStockReceipt.findUnique.mockResolvedValue({
+      ...(receipt as object), purchaseOrderLineId: "pol1",
+      purchaseOrderLine: { id: "pol1", quantity: { sub: () => ({}) },
+        receivedQuantity: { greaterThanOrEqualTo: () => false },
+        purchaseOrder: { id: "po1", supplierId: "supplier1", status: "ACKNOWLEDGED" } },
+    });
+    tx.purchaseOrderLine.findMany.mockResolvedValue([{ quantity: { greaterThanOrEqualTo: () => false },
+      receivedQuantity: { greaterThanOrEqualTo: () => false } }]);
+    const result = await reviewSupplierStockReceipt(db as never, { ...base, decision: "ACCEPT" });
+    expect(result.status).toBe("ACCEPTED");
+    expect(tx.purchaseOrderLine.updateMany).toHaveBeenCalledOnce();
+    expect(tx.purchaseOrder.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: "po1", status: { in: ["ACKNOWLEDGED", "PARTIALLY_RECEIVED"] } },
+      data: { status: "PARTIALLY_RECEIVED" },
+    }));
   });
   it("allows rejection without creating stock", async () => {
     const { db, tx } = setup();
