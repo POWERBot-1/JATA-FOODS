@@ -103,6 +103,12 @@ enum LotStatus {
   RECALLED
   DEPLETED
 }
+
+enum StockOwnerType {
+  UNCLASSIFIED
+  JATA
+  SUPPLIER
+}
 enum DeliveryStatus {
   PENDING
   ASSIGNED
@@ -319,6 +325,8 @@ model Supplier {
   updatedAt              DateTime                  @updatedAt
   products               SupplierProduct[]
   purchaseOrders         PurchaseOrder[]
+  ownedStockLots         StockLot[] @relation("StockLotOwner")
+  custodyLocations       InventoryLocation[] @relation("LocationCustodian")
   reviewedBy             StaffUser?                @relation("SupplierReviewer", fields: [reviewedByStaffUserId], references: [id])
   approvedBy             StaffUser?                @relation("SupplierApprover", fields: [approvedByStaffUserId], references: [id])
   @@index([status, county])
@@ -519,6 +527,8 @@ model InventoryLocation {
   locationType String
   county      String
   isActive    Boolean   @default(false)
+  custodianSupplierId String?
+  custodianSupplier Supplier? @relation("LocationCustodian", fields: [custodianSupplierId], references: [id], onDelete: Restrict)
   lots        StockLot[]
   movements   StockMovement[]
 }
@@ -528,6 +538,9 @@ model StockLot {
   productId       String
   locationId      String
   supplierId      String?
+  stockOwnerType  StockOwnerType @default(UNCLASSIFIED)
+  ownerSupplierId String?
+  ownerSupplier   Supplier? @relation("StockLotOwner", fields: [ownerSupplierId], references: [id], onDelete: Restrict)
   lotCode         String
   quantityReceived Decimal    @db.Decimal(12, 3)
   quantityAvailable Decimal   @db.Decimal(12, 3)
