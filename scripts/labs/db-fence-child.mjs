@@ -14,6 +14,10 @@
 //   attempt  BEGIN, claim, one guarded write, COMMIT; report each step.
 //   stale    no claim at all: attempt INSERT, UPDATE, SELECT, TRUNCATE, COPY.
 //   reclaim  BEGIN, claim with an old generation, report; ROLLBACK.
+//   read     no claim: probe every read route that must fail explicitly
+//            (direct table, controlled function, view, guard_read) and report
+//            SQLSTATE plus returned row counts. Used to prove the read hardening
+//            from a separate OS process with the same workload credentials.
 import { Client } from "pg";
 
 const url = process.env.JATA_FENCE_CHILD_URL ?? "";
@@ -33,7 +37,7 @@ if (
 if (!/^jata_fence_[0-9a-f]{1,24}$/.test(schema)) throw new Error("Invalid fixture schema");
 if (!Number.isInteger(slot) || slot < 0 || slot > 7) throw new Error("Invalid slot");
 if (!/^[0-9a-f]{32}$/.test(generation)) throw new Error("Invalid generation");
-if (!["hold", "attempt", "stale", "reclaim", "unfenced-hold"].includes(action)) throw new Error("Invalid action");
+if (!["hold", "attempt", "stale", "reclaim", "unfenced-hold", "read"].includes(action)) throw new Error("Invalid action");
 
 const send = (value) => { if (process.send) process.send(value); else console.log(JSON.stringify(value)); };
 const fail = (phase, error) => ({ phase, code: error?.code ?? null, message: error?.message ?? String(error) });
@@ -88,6 +92,26 @@ try {
     out.read = out.claim === "ok" ? await read().then(r => ({ rows: r.rowCount }), e => fail("read", e)) : { skipped: true };
     out.commit = await db.query("COMMIT").then(() => "ok", e => fail("commit", e)).then(v => v);
     send({ action, ...out });
+  } else if (action === "read") {
+    // Every route must raise; "rows" must never appear for an unauthorized read.
+    // The control route from the base fixture (direct table SELECT under RLS) is
+    // included so a regression to silent empty reads is visible here.
+    const attempt = async (label, sql) => ({
+      label,
+      outcome: await db.query(sql).then(r => ({ rows: r.rowCount }), e => fail(label, e)),
+    });
+    const results = [
+      await attempt("direct-select", `SELECT id, value FROM ${schema}.secret_value WHERE slot = ${slot}`),
+      await attempt("controlled-read", `SELECT id, value FROM ${schema}.read_secret(${slot})`),
+      await attempt("view-read", `SELECT id, value FROM ${schema}.v_read_secret`),
+      await attempt("legacy-guard-read", `SELECT id, value FROM ${schema}.guard_read(${slot})`),
+      await attempt("controlled-write", `SELECT ${schema}.write_secret(${slot}, 1, 'child')`),
+    ];
+    send({ action, ready: true, results, identity: await identity() });
+    // Close the connection and channel so a parent awaiting process exit is not
+    // held open by the IPC handle (same defect the control path had).
+    await db.end().catch(() => {});
+    if (process.disconnect) process.disconnect();
   } else if (action === "unfenced-hold") {
     // Control: the unsafe durable-ledger shape. The role update succeeds and is
     // committed, then the process signals and waits to be "released" by an

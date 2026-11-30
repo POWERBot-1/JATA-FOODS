@@ -265,3 +265,120 @@ An interactive `prisma.$transaction` with the installed `@prisma/adapter-pg` kee
 ### Tests added
 
 `lib/db-fence-lab.integration.test.ts` (9 deterministic cases: serialization, ordered claim/reassignment queue, privilege bypass matrix, cross-process bypass, process death + successor, observer death, aborted transaction, stale-send regression, no-claim bypass), `lib/db-fence-abandonment.integration.test.ts` (8 cases: control counterexample vs fence, pending-claim invisibility, bounded `lock_timeout`, lost response, committed retry, checkpoint durability/single-use, eight-slot capacity + deadlock, four-process contention), `lib/db-fence-prisma-boundary.integration.test.ts` (1 case: documented adapter boundary). Fixture: `scripts/labs/db-fence-fixture.sql`; harness: `scripts/labs/db-fence-child.mjs`. All are gated on `JATA_FOODS_INTEGRATION=1` with an exact disposable URL and never run against a remote database.
+
+## Database-enforced read authorization and complete protected access (2026-11-29, starting HEAD `caf88c7`)
+
+### The gap this closes
+
+The previous increment proved the write fence but recorded an honest limitation: a bare `SELECT` outside a claim returned **0 rows with SQLSTATE 00000**, indistinguishable from "no data". Three root causes were confirmed experimentally on disposable PostgreSQL 16.16:
+
+1. **A row filter cannot raise.** A `FORCE ROW LEVEL SECURITY` policy is evaluated per row; when the caller's snapshot contains no matching row the expression is never evaluated, so no error is possible. An RLS policy that calls a raising function still returned 0 rows for both an empty table and a populated one.
+2. **The workload role can set custom GUCs.** `set_config('jata.fence_slot','0',false)` was **allowed**, so any transaction-local setting is forgeable and can never be the authorization check. Only the holder's transaction identity (`pg_current_xact_id()`, compared to the stored `xid8`) is unspoofable.
+3. **A leftover route existed.** The base fixture's `guard_read()` kept PostgreSQL's implicit `PUBLIC` EXECUTE, so revoking it from the workload role alone left a silent-read path open. It is now revoked from both.
+
+### Design under test
+
+`scripts/labs/db-fence-read-guard.sql` layers on the proven fixture without modifying it. The workload role loses **every** direct privilege on the protected table and gains only `SECURITY DEFINER` entry points whose first statement asserts generation ownership:
+
+```
+assert_holds(slot)  -> RAISE 42501 unless state='ACTIVE' AND holder_xid = pg_current_xact_id()
+read_secret(slot)   -> assert_holds, then SELECT base table
+write_secret(...)   -> assert_holds, then INSERT ... ON CONFLICT
+v_read_secret       -> view over read_secret()  (fails, never filters)
+```
+
+The comparison uses the caller's own transaction identity, so a GUC, a label, a clock value or a forged generation string cannot satisfy it. The base fixture stays byte-for-byte intact as the regression gate; direct table access is removed only in the hardening layer.
+
+### Unauthorized-read behavior (SQLSTATE evidence, workload role)
+
+| Path | Before hardening | After hardening |
+| --- | --- | --- |
+| `SELECT` from base table | **0 rows, 00000** | `42501` permission denied for table |
+| `INSERT`/`UPDATE`/`DELETE`/`TRUNCATE` | `42501` / **0 rows** / 0 rows / `42501` | `42501` permission denied |
+| `COPY (SELECT …) TO STDOUT` | 0 rows | `42501` permission denied |
+| `INSERT … RETURNING`, writable CTE | `42501` (RLS) | `42501` permission denied |
+| `read_secret()` / `write_secret()` | 0 rows / write allowed | `42501` fence: slot not authorized |
+| `v_read_secret` | 0 rows | `42501` fence: slot not authorized |
+| `guard_read()` (base fixture) | **0 rows** | `42501` permission denied for function |
+| direct partition table | **0 rows** | `42501` permission denied |
+| materialized view copy | **leaked committed rows** | not creatable by the role; none granted |
+
+Every unauthorized read is now an explicit `42501`. No tested route returns an authorization-filtered empty result. Authorized reads of an *empty* table still succeed with 0 rows — the assertion runs before the row scan, so "authorized and empty" remains distinguishable from "not authorized".
+
+### Direct-table access restriction, privilege model and bootstrapping
+
+The workload role has `USAGE` on the schema only: no `SELECT/INSERT/UPDATE/DELETE/TRUNCATE`, no `CREATE` (so it cannot install shadowing objects or its own definer functions), no `EXECUTE` on `revoke()`/`admit()`, and no privilege on `slot`. `PUBLIC` privileges are revoked. **Bootstrap consequence:** without direct access, `CREATE MATERIALIZED VIEW … AS SELECT` and `REFRESH MATERIALIZED VIEW` cannot be performed by the workload role, so any materialization must be an owner-side operation performed under a claim. This is the intended restriction, not a regression.
+
+A **materialized view is a hazard class in its own right**: it copies committed rows and escapes RLS entirely (observed: 5 protected rows readable with no claim). The hardening prevents the role from creating one; nothing in PostgreSQL prevents an owner from doing so, which is why owner-role bypasses are listed separately below.
+
+### Spoofing and bypass results
+
+- **Forged GUC**: setting `jata.fence_slot=3` succeeds and changes nothing — `read_secret(3)` still returns `42501`.
+- **Forged generation**: a random 32-hex string fails the `claim()` predicate with `42501`; no error is distinguishable from a truly stale generation.
+- **Temp-table shadowing**: a temp table named `secret_value` does not satisfy the definer reader; `SECURITY DEFINER … SET search_path = pg_catalog, <schema>` pins resolution to real objects.
+- **search_path hijack**: with `search_path = pg_temp, public`, the schema-qualified call still fails `42501`. Unqualified calls resolve to the caller's shadow — a caller bug, never an authorization bypass, and schema qualification is a documented integration requirement.
+- **Second connection / second transaction / new OS process with the same credentials**: all refused `42501`. A claim from another transaction blocks on the holder's row lock and is bounded with `lock_timeout` → `55P03`.
+- **Connection reuse after commit**: the same backend with no claim is refused `42501`.
+- **Savepoint rollback**: the claim taken before the savepoint survives `ROLLBACK TO SAVEPOINT`; a full `ROLLBACK` ends the authorization. No authorization survives a rolled-back transaction.
+- **Administrative/owner bypass (documented, not prevented):** a superuser, a `BYPASSRLS` role, the object owner acting as itself, `row_security=off` for a role with the needed privileges, or an owner-created materialized view all bypass this model. RLS and function-level assertions do not protect against a database superuser or the schema owner.
+
+### Concurrency, revocation and isolation semantics
+
+- **Revocation waits for live authorized readers.** While a reader holds a claim, `revoke()` is *requested* but blocked; the slot still advertises the same `ACTIVE` generation and the reader keeps working. After the holder commits, `revoke()` returns but the slot is unchanged until the revocation transaction **commits**; only then does every subsequent read fail `42501`. Requested ≠ blocked ≠ returned ≠ committed.
+- **Concurrent readers within one generation**: a second claim from another transaction is refused (blocked on the row lock, bounded by `lock_timeout` → `55P03`, or `42501` once the generation is spent). Sharing one generation across transactions is therefore **not permitted**, and the refusal is explicit.
+- **Isolation levels**: authorized reads succeed at `READ COMMITTED`, `REPEATABLE READ` and `SERIALIZABLE`. A row committed by another writer after the claim is visible at `READ COMMITTED` and snapshot-hidden at `REPEATABLE READ`/`SERIALIZABLE` (observed 2 vs 1 rows). That is legitimate MVCC visibility, not an authorization difference — authorization is identical at every level, and the post-commit refusal is identical too.
+- **Statement failure semantics**: a failed statement aborts its transaction, so a follow-up reports `25P02`; the durable answer for an unauthorized connection, after rollback, is `42501`. Tests assert after rollback for this reason.
+- **Generation single-use**: `holder_xid` persists after commit, so one generation authorizes at most one committed transaction for reads as well as writes. A successor requires a committed `revoke()` then `admit()`.
+
+### Capacity and availability implications
+
+Eight process-local reservations remain the proven local bound; eight slots exist and slot indices outside 0–7 are refused. A long-lived read transaction keeps its slot's row lock for its whole duration, so a revocation or reassignment waits for it **indefinitely** — the availability cost is unbounded wait, mitigated only by bounded *refusal* (`lock_timeout`), never by releasing ownership. Revocation under contention, repeated stale attempts from fresh connections, and deadlock recovery were all exercised: no attempt consumed capacity and no refusal left half-owned state.
+
+### Prisma compatibility (decisive findings)
+
+Using only documented Prisma 7.10.1 APIs and the installed `@prisma/adapter-pg`:
+
+- An interactive `$transaction` with the claim inside it **does** pin one backend: `pg_backend_pid()` is stable across raw statements, and the transaction runs at the role's server-side isolation.
+- **With `max: 1`** a concurrent outer query cannot obtain a backend and fails with a pool connection timeout. That is a pool-size accident, not a guarantee.
+- **With `max: 8`** (matching the application's collection bound) a second checkout **does** get a *different* backend while the claim transaction is open. The work escapes the claimed transaction entirely; only the database's `42501` stops it.
+- Generated model queries emit their own static SQL against a table and **cannot** be routed through `read_secret()`. A hardened deployment therefore cannot use Prisma model reads for protected data at all.
+- Prisma wraps raw-SQL failures as `P2010`; the real SQLSTATE is nested at `meta.driverAdapterError.cause.code` and must be unwrapped by application code that wants to distinguish "refused" from "empty".
+
+**Prisma compatibility: BLOCKED.** The database boundary holds, but the application boundary cannot preserve it: no documented Prisma API routes a generated model read through a claimed transaction, and the adapter pool will hand out unclaimed backends. Integration would require a separate bounded worker pool that performs every protected read through the controlled functions, plus an SQL/model equivalence review — and no adapter hook, monkey patch or second uncontrolled pool is acceptable.
+
+### Known cancellation limitation (unchanged)
+
+Nothing here addresses delayed cancellation. The earlier counterexample stands: a CancelRequest associated with operation A canceled operation B after backend reuse. Transaction rollback is not proof that a delayed cancel cannot arrive; a PID or transaction ID is not complete operation identity; and successful read authorization is **not** evidence that a connection is safe to reuse. Delayed-cancellation safety remains **BLOCKED**, and a quarantined reservation must not be released on ledger or fence state alone.
+
+### Explicit application integration decision
+
+**NOT INTEGRATED — and not integrable on current evidence.** The database candidate now provides complete protected read/write authorization under the tested workload-role model, but application integration remains blocked by the Prisma boundary, the pooler question and the cancellation hazard. No application bootstrap, collection route, Prisma configuration, production schema, migration, deployment or provider was touched. All findings are scoped to PostgreSQL 16.16, disposable local direct connections, one isolated schema and one least-privilege workload role; they do not generalise to other versions, topologies, poolers or deployment configurations.
+
+### Required acceptance matrix
+
+| Acceptance area | Result |
+| --- | --- |
+| Existing write-fence regression | **PASS** (17/17 unchanged, fixture untouched) |
+| Bare SELECT authorization | **PASS** (`42501`, no silent zero rows) |
+| Claimed SELECT authorization | **PASS** |
+| Stale-generation read rejection | **PASS** |
+| Second-connection read rejection | **PASS** |
+| New-process read rejection | **PASS** |
+| View/function authorization | **PASS** (view raises; leftover `guard_read` revoked) |
+| Forged-context prevention | **PASS** (GUC, generation string, temp shadow, search_path) |
+| Direct SQL bypass prevention | **PASS** under the tested workload role; owner/superuser bypass documented |
+| Revocation waits for authorized work | **PASS** |
+| Reassignment after committed revocation | **PASS** |
+| Process-death behavior | **PASS** |
+| Deadlock recovery | **PASS** |
+| Local capacity bound | **PASS** (8 slots) |
+| Fleet-wide capacity | **BLOCKED** |
+| Delayed-cancellation safety | **BLOCKED** |
+| Prisma compatibility | **BLOCKED** (wide pool escapes the claim; model reads cannot route) |
+| Pooler behavior | **NOT TESTED** |
+| Complete-schema suite | **PASS** (312 passed, 25 skipped) |
+| CI raw log/artifact inspection | **NOT TESTED** if the receiver returns EOF |
+| Application integration | **NOT INTEGRATED** |
+| Independent security review | **OUTSTANDING** |
+
+**Feasibility conclusion:** complete protected read *and* write authorization **is** achievable with PostgreSQL alone under this model — direct privileges removed, one asserting entry point per operation, authorization bound to the caller's transaction identity. It is **not** achievable while the application must read through Prisma's generated model API, and it does nothing for delayed cancellation. The candidate is accepted as a complete database-level authorization mechanism for the tested role and schema, and rejected as an application integration path.
