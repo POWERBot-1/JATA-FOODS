@@ -53,11 +53,19 @@ export async function createBuyerInvitation(
     "PURCHASE_APPROVE",
   ].includes(capability))) throw new Error("Unsupported buyer capability");
 
+  const tenant = await db.commerceTenant.findUnique({
+    where: { id: input.tenantId },
+    select: { id: true, buyerId: true, status: true },
+  });
+  if (!tenant || tenant.status !== "ACTIVE") {
+    throw new Error("Buyer tenant is not active");
+  }
+
   const token = randomBytes(32).toString("base64url");
   const invitation = await db.buyerInvitation.create({
     data: {
-      tenantId: input.tenantId,
-      buyerId: actor.tenantId,
+      tenantId: tenant.id,
+      buyerId: tenant.buyerId,
       tokenHash: hashInvitationToken(token),
       invitedEmail: input.invitedEmail?.trim().toLowerCase() || null,
       role: input.role,
