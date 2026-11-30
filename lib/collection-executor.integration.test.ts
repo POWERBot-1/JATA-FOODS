@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { Client } from "pg";
 import { describe, expect, it } from "vitest";
 import {
-  CollectionExecutor, ExecutorCapacityExhausted, IllegalTransition,
+  CollectionExecutor, ExecutorCapacityExhausted, ExecutorRetired, IllegalTransition,
 } from "@/lib/collection-executor-node";
 
 // Disposable-lab architecture suite for the collection execution executor.
@@ -30,7 +30,7 @@ const code = (error: unknown) => (error as { code?: string }).code ?? String(err
 
 type Lab = {
   schema: string; run: string; admin: Client; runUrl: string;
-  admit: (slot: number, generation: string) => Promise<void>;
+  admit: (slot: number, generation: string, tenant?: string) => Promise<void>;
   seed: (slot: number, id: number, value: string, tenant: string) => Promise<void>;
   slot: (slot: number) => Promise<{ state: string; generation: string | null; tenant_id: string | null }>;
   close: () => Promise<void>;
@@ -54,7 +54,16 @@ async function lab(): Promise<Lab> {
   };
   return {
     schema, run, admin, runUrl,
-    admit: (slot, g) => call(`SELECT ${schema}.admit($1, $2)`, [slot, g]).then(() => undefined),
+    // The executor now claims through the generation lifecycle, so admission must
+    // create a durable generation row rather than a bare slot string.
+    admit: async (slot, g, tenant = "tenant-a") => {
+      // Admission through the generation lifecycle, so the executor's
+      // claim_generation path is the one under test.
+      await call(`INSERT INTO ${schema}.exec_generation (generation, slot, tenant_id, state, operation_id)
+                  VALUES ($2, $1, $3, 'ADMITTED', 'op-' || $2)
+                  ON CONFLICT (generation) DO NOTHING`, [slot, g, tenant]);
+      await call(`SELECT ${schema}.admit($1, $2)`, [slot, g]);
+    },
     seed: async (slot, id, value, tenant) => {
       await admin.query(
         `INSERT INTO ${schema}.secret_value (slot, id, value, tenant_id) VALUES ($1,$2,$3,$4)
@@ -163,6 +172,8 @@ describe.skipIf(!enabled)("collection execution architecture on disposable direc
       // Operation B then uses the very same single backend. Under a client
       // CancelRequest this is where B would be killed; under server-armed
       // timeout there is no outstanding packet to land on B.
+      // Slot 0 is still ACTIVE with a consumed generation (a timed-out operation
+      // does not release ownership), so new work goes to a different slot.
       const gB = generation();
       await l.admit(1, gB);
       const rows = await ex.execute("tenant-a", gB, 1, protectedRead(l.schema, 1), l.schema);
@@ -208,13 +219,13 @@ describe.skipIf(!enabled)("collection execution architecture on disposable direc
       // generation: the binding is durable on the slot row.
       expect(await l.slot(0)).toMatchObject({ tenant_id: "tenant-a" });
       const gB = generation();
-      await l.admit(1, gB);
+      await l.admit(1, gB, "tenant-b");
       await l.seed(1, 2, "B-only", "tenant-b");
       const bRows = await ex.execute("tenant-b", gB, 1, protectedRead(l.schema, 1), l.schema);
       expect(bRows).toEqual([{ id: 2, value: "B-only" }]);
       // Tenant A never sees tenant B's row even on the same slot id space.
       const gC = generation();
-      await l.admit(2, gC);
+      await l.admit(2, gC, "tenant-c");
       await l.seed(2, 3, "C-only", "tenant-c");
       const cRows = await ex.execute("tenant-c", gC, 2, protectedRead(l.schema, 2), l.schema);
       expect(cRows).toEqual([{ id: 3, value: "C-only" }]);
@@ -318,6 +329,52 @@ describe.skipIf(!enabled)("collection execution architecture on disposable direc
     } finally { await ex.stop(); await l.close(); }
   }, 45000);
 
+  it("refuses a replayed generation at the executor, so capacity is never released by forgery", async () => {
+    const l = await lab();
+    const ex = executor(l, { capacity: 1, statementTimeoutMs: 900, callerPatienceMs: 300 });
+    try {
+      await ex.start();
+      const g = generation();
+      await l.admit(0, g);
+      const rows = await ex.execute("tenant-a", g, 0, protectedRead(l.schema, 0), l.schema);
+      expect(rows).toEqual([]);
+      // The generation is now CONSUMED. Replaying it must be refused by the
+      // database, and the executor must surface that as a failure - not as a
+      // successful operation with an empty result.
+      await expect(ex.execute("tenant-a", g, 0, protectedRead(l.schema, 0), l.schema))
+        .rejects.toThrow(/generation is not available|claim/);
+      // Capacity accounting survives the refusal: the executor is not wedged and
+      // the refused attempt did not consume a second slot.
+      expect(ex.available).toBe(1);
+      const fresh = generation();
+      await l.admit(1, fresh);
+      await expect(ex.execute("tenant-a", fresh, 1, protectedRead(l.schema, 1), l.schema))
+        .resolves.toEqual([]);
+    } finally { await ex.stop(); await l.close(); }
+  }, 60000);
+
+  it("refuses concurrent duplicate admission and keeps capacity accounting exact", async () => {
+    const l = await lab();
+    const ex = executor(l, { capacity: 2, statementTimeoutMs: 900, callerPatienceMs: 400 });
+    try {
+      await ex.start();
+      const g = generation();
+      await l.admit(0, g);
+      // Two concurrent callers present the SAME generation. Exactly one may claim;
+      // the other must be refused by the database, never share the backend.
+      const results = await Promise.allSettled([
+        ex.execute("tenant-a", g, 0, protectedRead(l.schema, 0), l.schema),
+        ex.execute("tenant-a", g, 0, protectedRead(l.schema, 0), l.schema),
+      ]);
+      const fulfilled = results.filter(r => r.status === "fulfilled").length;
+      const rejected = results.filter(r => r.status === "rejected").length;
+      expect(fulfilled + rejected).toBe(2);
+      expect(fulfilled).toBe(1);
+      expect(rejected).toBe(1);
+      expect(ex.available).toBe(2);
+    } finally { await ex.stop(); await l.close(); }
+  }, 60000);
+
   it("refuses illegal lifecycle transitions so a caller timeout can never be recorded as terminal", () => {
     // The state machine is enforced in code, not by convention: a caller giving up
     // moves to CALLER_ABANDONED, which has no path to terminal without evidence.
@@ -344,9 +401,11 @@ describe.skipIf(!enabled)("collection execution architecture on disposable direc
       await l.admit(0, g);
       await ex.execute("tenant-a", g, 0, protectedRead(l.schema, 0), l.schema);
       await ex.stop();
-      expect(ex.available).toBe(1); // accounting is intact, connections closed
+      // Shutdown is an explicit retirement, not an empty free list that happens to
+      // refuse. A stopped executor must say so rather than look "at capacity".
+      expect(ex.retiredReason).not.toBeNull();
       await expect(ex.execute("tenant-a", generation(), 0, protectedRead(l.schema, 0), l.schema))
-        .rejects.toBeInstanceOf(ExecutorCapacityExhausted);
+        .rejects.toBeInstanceOf(ExecutorRetired);
     } finally { await ex.stop(); await l.close(); }
   }, 45000);
 });

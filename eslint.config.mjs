@@ -24,7 +24,7 @@ export default [
   // must not import it; its own integration test is the only permitted importer.
   {
     files: ["app/**/*.{ts,tsx}", "pages/**/*.{ts,tsx}", "lib/**/*.{ts,tsx}", "components/**/*.{ts,tsx}"],
-    ignores: ["lib/collection-executor.integration.test.ts"],
+    ignores: ["lib/collection-executor.integration.test.ts", "lib/collection-generation-fence.integration.test.ts"],
     rules: { "no-restricted-imports": ["error", { patterns: ["**/collection-executor-node", "**/collection-executor-node.*"] }] },
   },
   {

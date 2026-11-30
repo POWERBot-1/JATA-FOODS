@@ -59,6 +59,10 @@ CREATE TABLE {{schema}}.slot (
   generation text,
   admitted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   holder_xid xid8,
+  -- Bumped on every admission. A claim that started in an older epoch can never
+  -- commit against the current one (see db-exec-tenant.sql / claim_generation).
+  holder_epoch integer NOT NULL DEFAULT 0,
+  holder_pid integer,
   CHECK ((state = 'ACTIVE') = (generation IS NOT NULL))
 );
 INSERT INTO {{schema}}.slot (slot, state) SELECT n, 'FREE' FROM generate_series(0, 7) n;

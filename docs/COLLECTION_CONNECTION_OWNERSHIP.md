@@ -625,3 +625,129 @@ Prisma remains **BLOCKED** for protected reads, and nothing here changes that: a
 | Independent security review | **OUTSTANDING** |
 
 **Conclusion: Option C — safe execution is possible without cancellation, but Prisma cannot carry it.** The architecture proves operation isolation, exclusive ownership, safe abandonment, finite fail-closed capacity and tenant isolation on a disposable direct connection. It does **not** prove a production topology, a pooler path, or any Prisma-compatible way to run protected model reads, and the additional connection budget is unapproved.
+
+## Generation non-reuse, executor holder identity and terminal verification (2026-11-29, starting HEAD `f15e5ae`)
+
+The previous section ended with an explicit defect: a committed claim could be presented again by another process using the same generation string. This increment closes that, and in doing so found two further defects that would have made the executor unsafe in ways the tests were not designed to catch.
+
+### The original replay defect, and its root cause
+
+The generation was a **bare string compared against the slot row**. Three consequences, all measured (probe 54):
+
+| Attack | Result before |
+| --- | --- |
+| Same generation admitted on **two different slots** | **ADMITTED ON BOTH** |
+| Consumed generation replayed after revoke + re-admit | **CLAIMED** |
+| Cross-process replay of a committed claim | **CLAIMED** |
+
+Root cause: generation identity was not durable. Nothing recorded that a generation had ever been *used*, so "never reuse" rested on application discipline — exactly what the directive forbids.
+
+### Generation allocation and one-time consumption
+
+Replaced with a database-enforced lifecycle:
+
+- **Monotonic allocation** from `exec_generation_seq` (`lpad(nextval(...), 20, '0')`). Never reused within a database lifetime.
+- **One durable row per generation** (`exec_generation`, PK on `generation`), `CHECK (state IN ('ADMITTED','CONSUMED','REVOKED'))`.
+- **One admitted generation per slot**, enforced by a partial unique index — not by a procedural check.
+- **`ADMITTED → CONSUMED` happens inside the claim's own UPDATE**, so the statement that authorizes also consumes. A replay arrives with `state = 'CONSUMED'` and matches nothing.
+- **The workload role cannot mint authority**: `allocate_generation()` and `admit_generation()` are not granted to it. Measured: both refuse `42501`. Direct INSERT into `exec_generation` also refuses `42501`; a duplicate generation is rejected `23505` by the primary key.
+
+Measured after the change: replayed consumed generation from another connection → `42501`; old generation after revoke + fresh admission → `42501`; cross-tenant presentation → `42501`; direct `UPDATE exec_generation` → `42501`.
+
+**Invariant:** a generation may be admitted at most once, and once consumed it can never acquire or recover ownership. A replacement worker must be given a *new* generation through `admit_generation`; it cannot inherit authority by knowing the previous one.
+
+### Holder identity: what is authoritative
+
+| Value | Role |
+| --- | --- |
+| `generation` | **authoritative** — durable, one-time, database-allocated |
+| `holder_xid` (`pg_current_xact_id()`) | **authoritative** — bound to the *actual transaction*, unforgeable |
+| `slot.holder_epoch` | **authoritative** — bumped on every admission, so a stale claim cannot commit against a new one |
+| `bound_pid` | descriptive — a recycled pid proves nothing |
+| `operation_id` | descriptive — a label, never an authorization |
+| backend `(pid, backend_start)` | evidence for terminal verification only |
+
+Process ids are explicitly **not** identity. A pid is recorded, but nothing authorizes on it.
+
+Measured (probe 64): a revocation **blocks** on the live claim's row lock (a non-granted lock was observed), the live holder stays authorized while it waits, the revoke completes only after the holder commits, and afterwards the old holder — which still has an open connection and still knows the generation — is refused `42501`. **A stale worker cannot resume.**
+
+### Terminal verification: the original condition was unsound
+
+The previous reuse condition was `state = 'idle' AND backend_xid IS NULL`. Two independent measurements show that is not sufficient:
+
+1. **An open read-only transaction reports `idle` with `backend_xid` NULL.** Measured across BEGIN, BEGIN+SELECT, and a write transaction: only the write case had a non-NULL `backend_xid`. `xact_start IS NOT NULL` is the fact that separates "no transaction" from "idle inside one", and it is now required.
+2. **It can be satisfied by absence of evidence.** A role without `pg_monitor` still sees other sessions' `pg_stat_activity` *row*, but every restricted column is `NULL`. Measured: a plain role reads `{"state": null, "xact_null": true}` — so `state='idle'` is false, but `xact_start IS NULL` is **true**, and any condition that ORs or defaults on that can read "finished" for a backend it cannot see. The verifier therefore returns an explicit **`visible`** flag and refuses to report a terminal without it.
+
+The verifier is a dedicated `INHERIT` role that inherits **only** `pg_monitor`, owns no protected object, and owns the verification function. The workload role cannot execute it (`42501`). Getting this right required three measured corrections: the fixture owner is `NOINHERIT` so a grant to it is inert; PostgreSQL 16 recorded `inherit_option = false` despite `WITH INHERIT TRUE`; and `SET ROLE` is illegal inside a `SECURITY DEFINER` function.
+
+**What is still not proven:** the observation is a point-in-time fact, and the observer sees `idle / xact_start IS NULL` only **1–3 ms after** the executing client's COMMIT returns. The window is small but real, and no atomic release protocol exists. What makes this safe in practice is that reuse requires a **new generation claimed in a new transaction** — a late claim would have to win a claim against a generation that is already `CONSUMED`. **Atomic release remains BLOCKED**; the practical safety comes from generation consumption, not from the snapshot.
+
+### Server-armed timeout: the deadline cannot be trusted to the workload
+
+Measured (probes 54b–58, 62):
+
+| Question | Measured answer |
+| --- | --- |
+| Can the workload disable its own deadline? | **Yes** — `SET statement_timeout = 0` succeeds |
+| Does an enclosing `set_config` govern a nested statement? | **No** |
+| Does `REVOKE SET ON PARAMETER statement_timeout` help? | **No** — ACL empty, `SET`/`set_config`/`RESET` all still allowed |
+| Does an `ALTER ROLE` default hold? | **No** — a client startup option overrides it |
+| Does an inflated deadline look armed? | Yes, to a naive read |
+
+The database **cannot** stop a login role from arming its own deadline to zero. What it can do — and now does — is refuse to execute protected work unless a bounded deadline is already armed: `require_deadline()` rejects absent, zero, and above-ceiling values (`42501`), and it is called **at claim time**, so an operation with no deadline cannot even acquire authority. Measured: no deadline → `42501`; 250 ms → `57014`; 60 000 ms → `42501`; 0 → `42501`; 800 ms with 1200 ms of work → `57014` and the next statement reusable.
+
+**Limitation, stated plainly:** this is a policy gate, not a guarantee. A workload that arms a deadline, passes the gate, and then re-arms to zero *inside its own work* would escape. Closing that fully needs a role-level guarantee the server does not provide, or a separate connection the workload cannot configure.
+
+### Worker death and orphaned backends
+
+Retained from the previous increment and re-confirmed: `SIGKILL` of a worker left its backend **running ~4.7 s** until the server noticed the closed socket, and a second worker claimed during that window because a pre-COMMIT claim leaves **no trace** in the slot row (PostgreSQL rolls it back). This is why the durable `exec_record` journal exists and why `recover()` closes an attempt only when its backend is **provably gone** from `pg_stat_activity`.
+
+### Capacity accounting
+
+Four protected operations per executor instance; exactly `capacity` connections, one per operation; exhaustion refused immediately. New in this increment: the release path takes a **release gate**, so `stop()` freezes releases and drains in-flight operations instead of closing connections under a running verification; and a stopped executor now reports `ExecutorRetired` rather than looking "at capacity" through an empty free list. A refused claim is fail-closed — the transaction is aborted (`25P02`) and must be restarted, which the executor does.
+
+### The CI `P2034` failure: a real defect, found and fixed
+
+Investigation of the intermittent `delivery-assignment` failure found a **genuine classifier bug**, not flakiness:
+
+- Measured: a real serialization failure (`40001`) raised by a raw statement inside a `Serializable` `$transaction` arrives as **`P2010`** with the SQLSTATE at **`meta.driverAdapterError`** (via `cause.originalCode` or `originalCode`).
+- The classifier only inspected `error.cause`, so it returned **`false`** for that shape — the retry branch never ran, and a retryable conflict surfaced as a hard failure.
+- The existing unit tests passed because they only used hand-built `P2034` and top-level `DriverAdapterError` errors.
+
+The classifier now also reads `meta.driverAdapterError`, still narrowly limited to `40001`/`40P01` (a `23505` in the same wrapper is still not retried). A deterministic regression test pins the measured shape. `delivery-assignment` passes **46/46** three times.
+
+The retry itself remains within the existing behaviour: whole transaction retried, internal retries left at 3, no increase. **UNRESOLVED detail:** my contention probe (`zz-retry`) conflicted on every attempt, so I verified the *classification* against real errors but did not observe a `createDeliveryJob` retry that ultimately succeeded under forced `40001`. Claiming otherwise would be wrong.
+
+### Prisma separation
+
+Prisma remains responsible for ordinary queries; the executor owns protected reads through its own bounded interface. No generated model query was routed through `read_tenant`, no adapter internals were patched, no second uncontrolled pool was added. The minimum future contract is `execute(tenantId, generation, slot, work, schema)` with a `query` handle — and it is **not wired into production**. Prisma integration stays **BLOCKED**.
+
+### Acceptance matrix
+
+| Area | Result |
+| --- | --- |
+| Generation uniqueness (monotonic allocator, PK) | **PASS** |
+| One-time generation consumption | **PASS** |
+| Cross-process replay rejection | **PASS** |
+| Stale worker rejection | **PASS** |
+| Holder identity binding (`xid8` + epoch) | **PASS** |
+| Single-backend ownership | **PASS** |
+| Atomic admission | **PASS** |
+| Atomic release | **BLOCKED** (1–3 ms observation window; safety comes from consumption, not the snapshot) |
+| Terminal verification race safety | **PASS in practice / BLOCKED atomically** |
+| Server-armed timeout fires correctly | **PASS** |
+| Workload cannot disable timeout | **PASS at the claim gate / not proven inside the workload** |
+| Caller abandonment | **PASS** |
+| Worker-death recovery | **PASS** (backend outlives process; journal + observation only) |
+| Orphaned backend containment | **PASS** |
+| Tenant isolation | **PASS** |
+| Capacity exhaustion | **PASS** |
+| Capacity double-release prevention | **PASS** (release gate) |
+| Read authorization regression | **PASS** (8/8) |
+| Write fence regression | **PASS** (17/17) |
+| Delivery-assignment `P2034` | **PASS** (classifier defect fixed; end-to-end retry success not observed) |
+| Prisma model integration | **BLOCKED** |
+| Fleet capacity | **BLOCKED** |
+| Pooler behavior | **NOT TESTED** |
+| Production integration | **NOT INTEGRATED** |
+| Independent security review | **OUTSTANDING** |

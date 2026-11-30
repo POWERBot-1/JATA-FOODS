@@ -54,6 +54,15 @@ export class IllegalTransition extends Error {
     super(`executor: illegal transition ${from} -> ${to}`);
   }
 }
+/** Parses the text PostgreSQL reports for a timeout GUC. Returns null if unknown. */
+export function parseDeadline(value: string): number | null {
+  const match = /^([0-9]+)(ms|s|min)?$/.exec(value.trim());
+  if (!match) return null;
+  const amount = Number(match[1]);
+  const unit = match[2] ?? "ms";
+  return unit === "s" ? amount * 1000 : unit === "min" ? amount * 60000 : amount;
+}
+
 export class ExecutorCapacityExhausted extends Error {}
 export class ExecutorRetired extends Error {}
 
@@ -96,6 +105,13 @@ type Reservation = { operationId: string; tenantId: string };
 export class CollectionExecutor {
   private readonly free: Client[] = [];
   private readonly inUse = new Set<Client>();
+  /**
+   * Release gate. Every path that could hand a connection back to service takes
+   * this promise first, so shutdown can freeze all releases and then drain them
+   * instead of closing connections out from under an in-flight verification.
+   */
+  private releaseGate: Promise<void> = Promise.resolve();
+  private gateRelease: (() => void) | null = null;
   private readonly reservations = new Set<Reservation>();
   private poisoned = false;
   private seq = 0;
@@ -169,6 +185,11 @@ export class CollectionExecutor {
     } finally { await journal.end().catch(() => {}); }
   }
 
+  /** Waits for any shutdown freeze before touching the free list. */
+  private async passGate(): Promise<void> {
+    await this.releaseGate;
+  }
+
   /** Opens exactly `capacity` connections. One per protected operation slot. */
   async start(): Promise<void> {
     for (let index = 0; index < this.options.capacity; index++) {
@@ -177,6 +198,9 @@ export class CollectionExecutor {
   }
 
   private async connect(): Promise<Client> {
+    if (!(this.options.statementTimeoutMs > 0)) {
+      throw new Error("executor: refusing to open a connection with no execution deadline");
+    }
     const client = new Client({
       connectionString: this.options.connectionString,
       connectionTimeoutMillis: 2000,
@@ -187,6 +211,15 @@ export class CollectionExecutor {
     });
     client.on("error", () => {});
     await client.connect();
+    // The driver default is not a guarantee: the role may carry a different
+    // setting, and a workload that can run SET statement_timeout = 0 can remove
+    // its own deadline (measured). Assert what is actually armed, each time.
+    const armed = await client.query<{ v: string }>("SELECT current_setting('statement_timeout') AS v");
+    const ms = parseDeadline(armed.rows[0].v);
+    if (ms === null || ms <= 0 || ms > this.options.statementTimeoutMs) {
+      await client.end().catch(() => {});
+      throw new Error(`executor: execution deadline not armed as required (armed: ${armed.rows[0].v})`);
+    }
     return client;
   }
 
@@ -242,7 +275,10 @@ export class CollectionExecutor {
 
       // The claim and the protected work share one transaction on this backend.
       await client.query("BEGIN");
-      await client.query(`SELECT ${schema}.claim_tenant($1, $2, $3)`, [slot, generation, tenantId]);
+      // Generation-bound claim: the database consumes the generation exactly once,
+      // so a replayed or stale generation is refused here rather than trusted.
+      // This also enforces the deadline policy before any protected work starts.
+      await client.query(`SELECT ${schema}.claim_generation($1, $2, $3)`, [slot, generation, tenantId]);
       advance("EXECUTING");
       const started = Date.now();
 
@@ -312,6 +348,7 @@ export class CollectionExecutor {
       }
       throw caught;
     } finally {
+      await this.passGate();
       this.inUse.delete(client);
       this.reservations.delete(reservation);
       // Only a verified terminal, non-poisoned backend goes back to service.
@@ -351,11 +388,19 @@ export class CollectionExecutor {
     try {
       const deadline = since + this.options.statementTimeoutMs + 5000;
       while (Date.now() < deadline) {
-        const row = (await observer.query<{ state: string | null; xact: string | null }>(
-          "SELECT state, backend_xid::text AS xact FROM pg_stat_activity WHERE pid = $1",
+        const row = (await observer.query<{
+          state: string | null; xact: string | null; xact_open: boolean; query: string;
+        }>(
+          `SELECT state, backend_xid::text AS xact, (xact_start IS NOT NULL) AS xact_open, query
+             FROM pg_stat_activity WHERE pid = $1`,
           [internal.processID])).rows[0];
         if (!row) return Date.now() - since; // backend gone entirely: terminal
-        if (row.state === "idle" && row.xact === null) return Date.now() - since;
+        // `state = idle` alone is NOT terminal: an open read-only transaction is
+        // also reported idle with backend_xid NULL (measured). xact_start NULL is
+        // the additional fact that separates "no transaction" from "idle inside
+        // one". Both are point-in-time facts, so the caller still has to keep the
+        // connection exclusive until this returns.
+        if (row.state === "idle" && row.xact === null && !row.xact_open) return Date.now() - since;
         await new Promise(resolve => setTimeout(resolve, 20));
       }
       return null;
@@ -364,11 +409,32 @@ export class CollectionExecutor {
     }
   }
 
-  /** Closes every connection. Safe to call more than once. */
+  /**
+   * Closes every connection. Safe to call more than once.
+   *
+   * A connection is never closed out from under an in-flight verification: while
+   * the gate is held, every release path parks, busy connections finish their own
+   * retirement decision, and only idle connections are closed here. Busy ones are
+   * closed by their own `finally` once the gate opens.
+   */
   async stop(): Promise<void> {
-    const all = [...this.free, ...this.inUse];
+    this.poisoned = true;
+    if (!this.gateRelease) {
+      this.releaseGate = new Promise<void>(resolve => { this.gateRelease = resolve; });
+    }
+    const idle = [...this.free];
     this.free.length = 0;
+    for (const client of idle) await client.end().catch(() => {});
+    // Let in-flight operations observe the poison and retire themselves.
+    const deadline = Date.now() + this.options.statementTimeoutMs + 5000;
+    while (this.inUse.size > 0 && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    this.gateRelease?.();
+    this.gateRelease = null;
+    this.releaseGate = Promise.resolve();
+    const leftovers = [...this.inUse];
     this.inUse.clear();
-    for (const client of all) await client.end().catch(() => {});
+    for (const client of leftovers) await client.end().catch(() => {});
   }
 }
