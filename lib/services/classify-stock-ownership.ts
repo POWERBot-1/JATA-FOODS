@@ -5,13 +5,13 @@ export type StockOwnerClassification =
   | { ownerType: "JATA" }
   | { ownerType: "SUPPLIER"; ownerSupplierId: string };
 
-export interface ClassifyStockLotInput extends StockOwnerClassification {
+export type ClassifyStockLotInput = StockOwnerClassification & {
   lotId: string;
   actorStaffUserId: string;
   staffSessionId: string;
   mfaVerifiedAt: Date;
   now?: Date;
-}
+};
 
 export class StockOwnershipRejectedError extends Error {
   constructor(message = "Stock ownership classification is not authorized or eligible") {
