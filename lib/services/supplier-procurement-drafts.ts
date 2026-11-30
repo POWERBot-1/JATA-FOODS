@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { isRecentMfaVerification } from "./staff-sessions";
 
@@ -14,8 +15,10 @@ export interface SupplierLineAssignment {
 }
 
 /**
- * Builds supplier-attributed DRAFT purchase orders for an already-paid customer order.
- * It does not approve, send, acknowledge, reserve supplier stock or authorize spend.
+ * Builds supplier-attributed DRAFT purchase orders for an order whose stored
+ * status is PAID. This does not verify payment evidence, authenticate a staff
+ * bearer session, approve or send an order, reserve supplier stock, or authorize
+ * spend. Do not expose it without those independently reviewed boundaries.
  */
 export async function createSupplierProcurementDrafts(
   db: PrismaClient,
@@ -89,34 +92,65 @@ export async function createSupplierProcurementDrafts(
         lastAvailabilityConfirmedAt: true, priceValidUntil: true },
     });
     const grouped = new Map<string, typeof assignments>();
-    const offerByPair = new Map(offers.map(o => [`${o.supplierId}:${o.productId}`, o]));
+    // Encode tuples rather than concatenating IDs with a potentially ambiguous delimiter.
+    const pairKey = (supplierId: string, productId: string) => JSON.stringify([supplierId, productId]);
+    const offerByPair = new Map(offers.map(o => [pairKey(o.supplierId, o.productId), o]));
+    const quantityByPair = new Map<string, Prisma.Decimal>();
     for (const assignment of assignments) {
-      const offer = offerByPair.get(`${assignment.supplierId}:${assignment.line.productId}`);
+      const key = pairKey(assignment.supplierId, assignment.line.productId);
+      const offer = offerByPair.get(key);
       const qty = assignment.line.quantity;
       if (!offer || offer.currency !== "KES" || !offer.lastAvailabilityConfirmedAt ||
+          offer.lastAvailabilityConfirmedAt > now ||
           offer.lastAvailabilityConfirmedAt.getTime() < now.getTime() - 24 * 60 * 60_000 ||
-          qty.lessThan(offer.minimumOrderQty) || qty.greaterThan(offer.availableQuantity) ||
-          (offer.capacityQuantity && qty.greaterThan(offer.capacityQuantity)) ||
+          !offer.unitCost.greaterThan(0) || !offer.minimumOrderQty.greaterThan(0) ||
+          !qty.greaterThan(0) || qty.lessThan(offer.minimumOrderQty) ||
           (assignment.line.product.requiresColdChain && !offer.coldChainCapable)) {
         throw new ProcurementDraftRejectedError("Supplier offer, quantity, freshness or cold-chain eligibility failed");
       }
+      const total = (quantityByPair.get(key) ?? new Prisma.Decimal(0)).add(qty);
+      if (total.greaterThan(offer.availableQuantity) ||
+          (offer.capacityQuantity && total.greaterThan(offer.capacityQuantity))) {
+        throw new ProcurementDraftRejectedError("Combined quantity exceeds the supplier offer or capacity");
+      }
+      quantityByPair.set(key, total);
       const rows = grouped.get(assignment.supplierId) ?? [];
       rows.push(assignment);
       grouped.set(assignment.supplierId, rows);
     }
 
-    const keys = supplierIds.map(id => `${input.planKey}:${id}`);
-    const existing = await tx.purchaseOrder.findMany({
-      where: { procurementPlanKey: { in: keys } },
+    const prefix = `${input.planKey}:`;
+    // A plan can contain several supplier POs. Search all of them, not just the
+    // requested supplier keys, before deciding whether a request is a replay.
+    const candidates = await tx.purchaseOrder.findMany({
+      where: { procurementPlanKey: { startsWith: prefix } },
       select: { id: true, supplierId: true, customerOrderId: true, procurementPlanKey: true,
-        status: true, total: true, lines: { select: { id: true } } },
+        status: true, currency: true, total: true,
+        lines: { select: { id: true, customerOrderLineId: true, productId: true,
+          supplierProductId: true, quantity: true, unitCost: true, lineTotal: true } } },
     });
+    // PostgreSQL LIKE treats underscores as wildcards. Filter its candidates
+    // with an exact string prefix so a different key cannot become this plan.
+    const existing = candidates.filter(po => po.procurementPlanKey?.startsWith(prefix));
     if (existing.length > 0) {
-      if (existing.length !== supplierIds.length || existing.some(po =>
-        po.customerOrderId !== order.id || po.status !== "DRAFT" ||
-        !keys.includes(po.procurementPlanKey ?? "") || !grouped.has(po.supplierId))) {
-        throw new ProcurementDraftRejectedError("Procurement plan key conflicts with an existing plan");
-      }
+      const conflict = existing.length !== supplierIds.length || existing.some(po => {
+        const rows = grouped.get(po.supplierId);
+        if (!rows || po.customerOrderId !== order.id || po.status !== "DRAFT" || po.currency !== "KES" ||
+            po.procurementPlanKey !== `${prefix}${po.supplierId}` || po.lines.length !== rows.length) return true;
+        const stored = new Map(po.lines.map(line => [line.customerOrderLineId, line]));
+        let total = new Prisma.Decimal(0);
+        for (const row of rows) {
+          const line = stored.get(row.line.id);
+          const offer = offerByPair.get(pairKey(po.supplierId, row.line.productId))!;
+          const lineTotal = offer.unitCost.mul(row.line.quantity).toDecimalPlaces(2);
+          if (!line || line.productId !== row.line.productId || line.supplierProductId !== offer.id ||
+              !line.quantity.equals(row.line.quantity) || !line.unitCost.equals(offer.unitCost) ||
+              !line.lineTotal.equals(lineTotal)) return true;
+          total = total.add(lineTotal);
+        }
+        return !po.total.equals(total.toDecimalPlaces(2));
+      });
+      if (conflict) throw new ProcurementDraftRejectedError("Procurement plan key conflicts with an existing plan");
       return { purchaseOrders: existing.map(po => ({ id: po.id, supplierId: po.supplierId,
         lineCount: po.lines.length, totalKes: po.total.toString() })), reused: true };
     }
@@ -124,15 +158,17 @@ export async function createSupplierProcurementDrafts(
     const purchaseOrders = [];
     for (const [supplierId, rows] of grouped) {
       const poLines = rows.map(row => {
-        const offer = offerByPair.get(`${supplierId}:${row.line.productId}`)!;
+        const offer = offerByPair.get(pairKey(supplierId, row.line.productId))!;
         const lineTotal = offer.unitCost.mul(row.line.quantity).toDecimalPlaces(2);
         return { productId: row.line.productId, customerOrderLineId: row.line.id,
           supplierProductId: offer.id, quantity: row.line.quantity, unitCost: offer.unitCost, lineTotal };
       });
       const total = poLines.reduce((sum, line) => sum.add(line.lineTotal), new Prisma.Decimal(0)).toDecimalPlaces(2);
-      const key = `${input.planKey}:${supplierId}`;
+      const key = `${prefix}${supplierId}`;
+      // Do not truncate either input: different plans or suppliers often share prefixes.
+      const poNumber = `JFO-${createHash("sha256").update(input.planKey).update("\0").update(supplierId).digest("hex")}`;
       const po = await tx.purchaseOrder.create({
-        data: { poNumber: `JFO-${input.planKey.slice(0, 12)}-${supplierId.slice(0, 8)}`,
+        data: { poNumber,
           procurementPlanKey: key, supplierId, customerOrderId: order.id,
           status: "DRAFT", currency: "KES", total,
           lines: { create: poLines } },

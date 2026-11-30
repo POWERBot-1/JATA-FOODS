@@ -38,12 +38,14 @@ describe("supplier procurement drafts",()=>{
   await expect(createSupplierProcurementDrafts(db as never,{...base,assignments:[]})).rejects.toThrow();
   expect(tx.purchaseOrder.create).not.toHaveBeenCalled();
  });
- it("rejects a stale supplier availability confirmation",async()=>{
-  const{db,tx}=setup();
-  tx.supplierProduct.findMany.mockResolvedValue([{id:"offer1",supplierId:"sup1",productId:"prod1",unitCost:new Prisma.Decimal("120"),currency:"KES",
-   minimumOrderQty:new Prisma.Decimal("1"),availableQuantity:new Prisma.Decimal("10"),capacityQuantity:null,coldChainCapable:true,
-   lastAvailabilityConfirmedAt:new Date(now.getTime()-25*3600000),priceValidUntil:null}]);
-  await expect(createSupplierProcurementDrafts(db as never,base)).rejects.toThrow();
-  expect(tx.purchaseOrder.create).not.toHaveBeenCalled();
+ it("rejects a stale or future-dated supplier availability confirmation",async()=>{
+  for (const lastAvailabilityConfirmedAt of [new Date(now.getTime()-25*3600000), new Date(now.getTime()+1)]) {
+   const{db,tx}=setup();
+   tx.supplierProduct.findMany.mockResolvedValue([{id:"offer1",supplierId:"sup1",productId:"prod1",unitCost:new Prisma.Decimal("120"),currency:"KES",
+    minimumOrderQty:new Prisma.Decimal("1"),availableQuantity:new Prisma.Decimal("10"),capacityQuantity:null,coldChainCapable:true,
+    lastAvailabilityConfirmedAt,priceValidUntil:null}]);
+   await expect(createSupplierProcurementDrafts(db as never,base)).rejects.toThrow();
+   expect(tx.purchaseOrder.create).not.toHaveBeenCalled();
+  }
  });
 });
