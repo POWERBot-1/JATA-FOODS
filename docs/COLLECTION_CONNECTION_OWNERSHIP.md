@@ -208,3 +208,60 @@ Both `pages/collections/[collection].tsx` and `app/api/collections/[collection]/
 - **PASS local:** six new focused tests covering transaction abort, observer snapshot caching, CAS races, stale sends, process loss and observer termination; complete disposable PostgreSQL 16.16 47-table suite **309 passed, 0 failed, 3 audit cases deferred**, then **3 audit guard tests passed** separately. After that full run, only the child-test failure cleanup was hardened; all six new focused tests were rerun. The full suite reran the existing 24 direct lab cases, delayed-cancel, generation/capacity and Prisma ownership tests. The temporary schema was initialized from previously verified CI-generated SQL SHA-256 `2c0eee50ef95471c42f888d9d3e4fe761bf3da088c117167fc610e866bfd77ac`.
 - **PASS local:** typecheck, lint with one existing ESLint warning, high/critical dependency audit, and clean tracked-source build with `PRISMA_SCHEMA_ENGINE_BINARY=/bin/true`. Genuine local Prisma validation **FAIL/BLOCKED** because the schema-engine download returned TLS EOF; the override build is not validation.
 - **PASS local:** headless Chromium 158.0.8127.0 on Debian 12 marketplace smoke including browser navigation, no-JS true 500, keyboard and automated axe; screen reader **NOT TESTED**. Clean build excludes preserved unrelated historical untracked routes. Hosted and pooler behavior **NOT TESTED/BLOCKED**. Exact-head CI metadata and actual artifact/log inspection status are recorded separately in the PR evidence comment.
+
+## Transaction-scoped execution fence investigation (2026-11-29, starting HEAD `1143a5f9`)
+
+### Hypothesis
+
+A durable per-slot/per-generation record alone is convention, not enforcement: the section above proves a quarantined generation can still send SQL. The candidate tested here adds a **server-enforced boundary**: `claim(slot, generation)` runs inside the same transaction as the protected work, **UPDATEs** the slot row (taking PostgreSQL's row lock), and stamps `pg_current_xact_id()`. `revoke()` and `admit()` must touch the same row, so neither can *commit* while any earlier claimed transaction is still open; the protected table has `FORCE ROW LEVEL SECURITY` with a policy calling `holds(slot)`, so every protected statement is refused outside the claimed transaction. A row lock was **not** assumed to be sufficient — each guarantee below is a separate experiment.
+
+### Exact semantics established on disposable direct PostgreSQL 16.16
+
+- **The enforcement is the transaction-scoped row lock, not the recorded stamp.** While a claim is live its `UPDATE` is uncommitted and other sessions see `holder_xid = NULL` (MVCC-vs-lock distinction, probes 26/29/30). After commit the stamp is history, not a lock. No external observer — superuser or otherwise — can read a *pending* claim from the slot table; a liveness view built on that row is therefore impossible and was removed. Liveness must come from waiting on the lock, not from inspecting state.
+- **Revocation request ≠ revocation.** `revoke()` waits on the holder's `transactionid` exclusive lock and stays blocked after the holder commits; only after the revocation's own `COMMIT` do the slot become `REVOKED` and a fresh `claim()` fail `42501`. Assertions therefore separate "requested", "blocked by lock", "function returned" and "committed".
+- **Reassignment waits and loses.** `admit()` takes `FOR UPDATE` first so it queues behind a live claim; on release it re-checks state and refuses (`42501`) rather than replacing a generation that just committed. A new generation only proceeds after an explicit committed `revoke()` then `admit()`.
+- **Abort/rollback releases the stamp** (transaction-scoped, by design). An aborted transaction cannot have executed durable protected work, so this is a documented boundary, not a hole; the guarantee is *at most one committed protected transaction per generation*, not "the generation is single-use even if it never committed".
+- **Bypass refused by PostgreSQL, not the API:** across processes the run role gets `42501` on `INSERT`/`TRUNCATE` of the protected table, zero-row results on `UPDATE`/`SELECT`, cannot read `slot`, cannot `EXECUTE` `revoke`/`admit`, and `COPY` is refused `0A000`. A second connection, a second transaction, a new process with the same credentials and a stale generation all fail the same way.
+- **Direct SQL limitation (accepted):** an unclaimed blind `UPDATE` from the run role is a silent zero-row no-op under RLS, and stays a no-op even with a serializable role default — PostgreSQL has no BEFORE-STATEMENT generation guard for a writable table. Read-only statements outside a claim are likewise not generation-fenced (they return zero rows, not an error). The fence guarantees *no stale protected write or authorization can commit*, not that every bare statement raises.
+- **Process death and observer death are safe:** killing a paused holder makes the server roll the transaction back, releases the lock, and a revocation can then commit; the generation still cannot be reused. Losing the observing connection leaves the slot `REVOKED`/unclaimed. A normal `CHECKPOINT` preserves committed ownership.
+- **Capacity/deadlock:** eight concurrent distinct-slot claimed transactions all succeed in milliseconds; slot indices outside 0–7 are refused. Two transactions claiming slots in opposite order deadlock, PostgreSQL detects it, exactly one is aborted (`40P01`), and both rows are left unheld — capacity failure never leaves a half-owned slot.
+
+### Revocation, reassignment and availability cost
+
+Ordered states are: *revocation requested* → *blocked by the holder's row lock* → *function returned but uncommitted* → *committed revocation* → *old transaction ended (commit or rollback)* → *new generation admitted* → *new first protected statement*. Only the committed revocation and the ended old transaction make reassignment safe. A lease deadline or app-side timeout is **not** a revocation: no timeout releases ownership, so a permanently paused worker blocks revocation and reassignment **indefinitely**. The availability mitigation is bounded *refusal* (`lock_timeout` gives `55P03` and an aborted session, retryable after the holder ends), not silent recovery — safety is never traded for availability. The existing eight process-local reservations stay the documented local bound; no fleet-wide bound is claimed.
+
+### Cancellation and pooling remain separate, unresolved hazards
+
+The known counterexample still stands: a delayed PostgreSQL CancelRequest for generation A canceled generation B after B reused A's backend. The fence cannot fix that, and passing the fence is **not** evidence that a backend is safe to reuse. Until the old transaction **and** the old session are conclusively terminated (or the backend is retired, never pooled), cancellation recovery stays **BLOCKED**. A pooler in transaction mode could move statements across backends and is therefore incompatible with this fence; pooler behavior is **NOT TESTED** and would need explicit authorization and a verified endpoint.
+
+### Prisma/adapter boundary
+
+An interactive `prisma.$transaction` with the installed `@prisma/adapter-pg` keeps one backend (`pg_backend_pid()` stable) and runs the claim plus subsequent raw statements in the same transaction at the role's server-side isolation. But the transaction boundary is only advisory at the application layer: after the callback returns, the adapter releases and reuses the connection, and a later `$queryRaw`/`$executeRaw` runs outside any claim (observed: a blind `UPDATE` still "succeeds" as a zero-row no-op). Nothing in the documented Prisma API lets the application *prove* the connection cannot interleave with unclaimed statements, and Prisma's generated model reads cannot be pinned to the claimed transaction. Application integration is therefore **BLOCKED** unless a single controlled checkout plus a stored-procedure/protected entry point (and a separately bounded worker pool) is reviewed — no adapter hooks, monkey patches or second uncontrolled pool are acceptable.
+
+### Final matrix (disposable direct PostgreSQL 16.16, test roles, isolated schemas)
+
+| Requirement | Status | Evidence |
+| --- | --- | --- |
+| Authorization obtained before first protected SQL | **PASS** | `claim()` runs first; protected `INSERT`/`SELECT` succeed inside, `42501`/0 rows outside |
+| Lock held for the complete operation | **PASS** | Revocation/claim waiters stay blocked until the holder's `COMMIT` |
+| Revocation blocks stale execution | **PASS** | After committed revoke, paused/resumed stale worker's `INSERT` is `42501` |
+| Reassignment waits for old ownership to end | **PASS** | `admit()` queues behind holder, then refuses (`42501`) on live generation |
+| Second-connection bypass prevention | **PASS** | Second tx/process/connection on same credentials: `42501` |
+| Direct SQL bypass prevention | **PASS (writes)** / **BLOCKED (bare reads/no-op writes)** | `42501`/0 rows/`0A000`; blind no-op `UPDATE` and unclaimed reads are not errors |
+| Cross-process serialization | **PASS** | 4 processes, 1 slot: exactly one claim+commit, three `42501` |
+| Process-death behavior | **PASS** | SIGKILL of holder rolls back, releases lock, revocation then commits, generation unusable |
+| Observer-failure behavior | **PASS** | Observer disconnect leaves `REVOKED`/unclaimed, no premature ownership |
+| Delayed-cancellation safety | **BLOCKED** | Prior CancelRequest counterexample unfixed; no backend-reuse proof |
+| Safe capacity recovery | **PASS (bounded refusal)** | `lock_timeout` → `55P03`; no timeout releases ownership |
+| Local resource bounds | **PASS** | Eight reservations / eight slots, ninth refused; local only |
+| Fleet-wide resource bounds | **BLOCKED** | Deployment topology, pooler and Neon limits unverified |
+| Prisma compatibility | **BLOCKED** | Interactive tx pins one backend, but reads can't be fenced and pooled statements run unclaimed |
+| Pooler behavior | **NOT TESTED** | Requires authorization and a verified endpoint |
+| Application integration | **NOT INTEGRATED** | Research only; no production code, role, grant or migration changed |
+| Independent security review | **OUTSTANDING** | Required before any integration |
+
+**Feasibility conclusion:** PostgreSQL *can* prevent a stale generation from executing a protected write or obtaining authorization after a newer generation becomes eligible, using a transaction-scoped row lock plus forced RLS and server-side privileges — every write/authorization bypass attempted was refused by the server. It cannot detect a blind zero-row statement, cannot fence cancellation or pooled backends, and cannot be held from Prisma's documented API. The candidate is therefore **accepted for the narrow write/authorization invariant only**, and rejected as a complete replacement for fail-closed quarantine: quarantine must remain until the cancellation hazard is resolved.
+
+### Tests added
+
+`lib/db-fence-lab.integration.test.ts` (9 deterministic cases: serialization, ordered claim/reassignment queue, privilege bypass matrix, cross-process bypass, process death + successor, observer death, aborted transaction, stale-send regression, no-claim bypass), `lib/db-fence-abandonment.integration.test.ts` (8 cases: control counterexample vs fence, pending-claim invisibility, bounded `lock_timeout`, lost response, committed retry, checkpoint durability/single-use, eight-slot capacity + deadlock, four-process contention), `lib/db-fence-prisma-boundary.integration.test.ts` (1 case: documented adapter boundary). Fixture: `scripts/labs/db-fence-fixture.sql`; harness: `scripts/labs/db-fence-child.mjs`. All are gated on `JATA_FOODS_INTEGRATION=1` with an exact disposable URL and never run against a remote database.
