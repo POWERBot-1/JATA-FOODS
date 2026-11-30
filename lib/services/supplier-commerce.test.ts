@@ -9,7 +9,13 @@ function setup(capabilities: string[] = ["OFFER_WRITE", "INVENTORY_WRITE"]) {
     product: { findUnique: vi.fn().mockResolvedValue({ id: "p1", status: "ACTIVE", requiresColdChain: false }) },
     supplierProduct: { findUnique: vi.fn().mockResolvedValue(null), create: vi.fn().mockResolvedValue({ id: "offer1" }), update: vi.fn() },
     inventoryLocation: { findUnique: vi.fn().mockResolvedValue({ id: "loc1", isActive: true, locationType: "SUPPLIER_WAREHOUSE", custodianSupplierId: "s1" }) },
-    supplierStockReceipt: { create: vi.fn().mockResolvedValue({ id: "receipt1", status: "PENDING_REVIEW" }) },
+    supplierStockReceipt: {
+      create: vi.fn().mockResolvedValue({ id: "receipt1", status: "PENDING_REVIEW" }),
+      aggregate: vi.fn().mockResolvedValue({ _sum: { quantityMilli: 0n } }),
+    },
+    purchaseOrderLine: { findUnique: vi.fn().mockResolvedValue({ id: "pol1", productId: "p1",
+      quantity: { toString: () => "10" }, receivedQuantity: { toString: () => "2" },
+      purchaseOrder: { supplierId: "s1", status: "ACKNOWLEDGED" } }) },
     supplierAuditEvent: { create: vi.fn() },
   };
   const db = { $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)) };
@@ -41,6 +47,28 @@ describe("supplier self-service commerce boundary", () => {
     expect(tx.supplierStockReceipt.create).toHaveBeenCalledOnce();
     expect(tx.supplierAuditEvent.create).toHaveBeenCalledOnce();
     expect(tx.supplierProduct.create).not.toHaveBeenCalled();
+  });
+  it("links partial receipt declarations to acknowledged supplier PO lines and checks outstanding quantity", async () => {
+    const { db, tx } = setup();
+    await submitSupplierStockReceipt(db as never, {
+      supplierId: "s1", principalId: "pr1", productId: "p1", locationId: "loc1",
+      lotCode: "LOT-PO-1", quantityMilli: 3000, purchaseOrderLineId: "pol1", now,
+    });
+    expect(tx.supplierStockReceipt.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ purchaseOrderLineId: "pol1", quantityMilli: 3000n }),
+    }));
+  });
+  it("rejects a PO receipt that exceeds remaining ordered quantity", async () => {
+    const { db, tx } = setup();
+    tx.purchaseOrderLine.findUnique.mockResolvedValue({
+      id: "pol1", productId: "p1", quantity: { toString: () => "10" },
+      receivedQuantity: { toString: () => "8" }, purchaseOrder: { supplierId: "s1", status: "ACKNOWLEDGED" },
+    });
+    await expect(submitSupplierStockReceipt(db as never, {
+      supplierId: "s1", principalId: "pr1", productId: "p1", locationId: "loc1",
+      lotCode: "LOT-PO-2", quantityMilli: 3000, purchaseOrderLineId: "pol1", now,
+    })).rejects.toThrow();
+    expect(tx.supplierStockReceipt.create).not.toHaveBeenCalled();
   });
   it("rejects receipt at another supplier's non-hub location", async () => {
     const { db, tx } = setup();
