@@ -235,3 +235,23 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [ ] CI and route-level integration tests must pass before treating this phase as accepted.
 - [ ] Reverse-proxy signing must be configured and independently tested in the deployment environment before login can operate.
 - [ ] No staff account activation, owner bootstrap endpoint, production secrets, persistent migration or deployment in this phase.
+
+
+## Phase 18 — official Meta WhatsApp Business Platform Cloud API
+- [x] Normalize the user-supplied JATA FOODS number 0724317010 to E.164 +254724317010.
+- [x] Add server-only Meta Cloud API template transport with runtime-configured Graph API version, Phone Number ID and access token.
+- [x] Require both provider selection and explicit live-send flag before any outbound Meta API call.
+- [x] Add bounded serializable transaction retries for transient order-conversion conflicts found during CI.
+- [x] Require exact active buyer WhatsApp consent before a template send.
+- [x] Add Meta GET webhook verification-token challenge.
+- [x] Verify POST webhook raw bytes with Meta App Secret and X-Hub-Signature-256 HMAC-SHA256.
+- [x] Stream and bound webhook bodies to 3 MB.
+- [x] Bind incoming webhook payloads to both the configured Meta Phone Number ID and JATA FOODS display number.
+- [x] Persist verified webhook payloads and OutboxEvent atomically with duplicate-payload receipt protection.
+- [x] Keep the application default provider mock and live WhatsApp disabled.
+- [ ] CI: Prisma validation/generation, PostgreSQL schema sync (`db push`), TypeScript, lint, tests and build.
+- [ ] Establish a complete migration baseline before any deployable migration; no partial migration was retained.
+- [ ] Route-level webhook tests and downstream inbox/order-event processing.
+- [ ] Meta Business/WABA verification, number ownership, phone-number registration and webhook subscription.
+- [ ] Opt-out handling, status reconciliation and independent security review.
+- [ ] Explicit owner approval before provider activation or any live send.
