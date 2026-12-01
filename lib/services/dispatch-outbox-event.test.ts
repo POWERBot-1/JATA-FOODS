@@ -65,7 +65,7 @@ describe("outbox event dispatch", () => {
     const updateMany = vi.fn().mockResolvedValue({ count: 1 });
     const db = {
       whatsAppWebhookReceipt: { findUnique },
-      whatsAppInboundMessage: { updateMany },
+      whatsAppInboundMessage: { findUnique: vi.fn().mockResolvedValue(null), updateMany },
     } as unknown as PrismaClient;
     vi.mocked(processWhatsAppInboundMessage).mockRejectedValueOnce(
       new Error("private buyer message and secret token"),
