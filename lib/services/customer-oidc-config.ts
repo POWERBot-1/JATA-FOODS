@@ -44,7 +44,7 @@ function httpsUrl(value: string): URL {
  * issuer, client ID, callback, or endpoint is supplied by application code.
  */
 export function loadCustomerOidcConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): CustomerOidcConfig | null {
   if (env.CUSTOMER_OIDC_ENABLED !== "true") return null;
 
