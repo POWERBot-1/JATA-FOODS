@@ -61,8 +61,13 @@ export default function SupplierApplicationsPage() {
         setMessage("A valid evidence expiry date is required.");
         return;
       }
+      const expiry = new Date(validUntil + "T23:59:59.000Z");
+      if (!Number.isFinite(expiry.getTime()) || expiry.toISOString().slice(0, 10) !== validUntil) {
+        setMessage("The evidence expiry date is invalid.");
+        return;
+      }
       body.evidenceRef = evidenceRef;
-      body.validUntil = new Date(validUntil + "T23:59:59.000Z").toISOString();
+      body.validUntil = expiry.toISOString();
     }
     if (actionName === "REJECT") body.reasonCode = "OTHER";
 
