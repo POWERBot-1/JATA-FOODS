@@ -152,6 +152,7 @@ describe("customer OIDC client", () => {
       { iss: issuer, sub: " ", auth_time: nowSeconds - 120, iat: nowSeconds - 60 },
       { iss: issuer, sub: "subject", auth_time: nowSeconds - 120, iat: nowSeconds + 61 },
       { iss: issuer, sub: "subject", auth_time: nowSeconds - 601, iat: nowSeconds - 60 },
+      { iss: issuer, sub: "subject", auth_time: nowSeconds - 120, iat: nowSeconds - 60, token_use: "access" },
     ];
     for (const claims of invalidClaims) {
       mocks.authorizationCodeGrant.mockResolvedValueOnce({ claims: () => claims });
