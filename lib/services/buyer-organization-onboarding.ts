@@ -196,7 +196,7 @@ export async function approvePendingBuyerOrganization(
     await tx.$queryRaw`SELECT id FROM "CommercePrincipal" WHERE id = ${membership.principalId} FOR SHARE`;
     const principal = await tx.commercePrincipal.findUnique({ where: { id: membership.principalId }, select: {
       id: true, kind: true, status: true, revokedAt: true, suspendedAt: true,
-      identities: { select: { id: true, verifiedAt: true }, take: 2 },
+      identities: { select: { issuer: true, subject: true, verifiedAt: true }, take: 20 },
     } });
     if (!principal || principal.kind !== "CUSTOMER" || principal.status !== "ACTIVE" ||
         principal.revokedAt || principal.suspendedAt || !hasTrustedExternalIdentity(principal.identities, actor.checkedAt)) {
