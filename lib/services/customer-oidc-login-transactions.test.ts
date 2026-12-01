@@ -19,7 +19,10 @@ function mockDb() {
     },
   };
   const db = {
-    customerOidcLoginTransaction: { create: vi.fn().mockResolvedValue({ id: "tx_1" }) },
+    customerOidcLoginTransaction: {
+      create: vi.fn().mockResolvedValue({ id: "tx_1" }),
+      deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+    },
     $transaction: vi.fn(async (callback: (client: typeof tx) => Promise<unknown>) => callback(tx)),
   };
   return { db, tx };
