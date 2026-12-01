@@ -36,6 +36,8 @@ describe("buyer organization onboarding input boundaries", () => {
       .rejects.toBeInstanceOf(BuyerOrganizationRejectedError);
     await expect(approvePendingBuyerOrganization(db, { ...common, approvalRef: "", capabilities: [] }))
       .rejects.toBeInstanceOf(BuyerOrganizationRejectedError);
+    await expect(approvePendingBuyerOrganization(db, { ...common, capabilities: ["ORDER_SUBMIT"] }))
+      .rejects.toBeInstanceOf(BuyerOrganizationRejectedError);
     expect(transaction).not.toHaveBeenCalled();
   });
 });
