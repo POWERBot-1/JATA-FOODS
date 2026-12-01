@@ -99,6 +99,7 @@ export async function createCustomerOidcLoginTransaction(
   }
 
   const expiresAt = new Date(now.getTime() + TRANSACTION_TTL_MS);
+  await db.customerOidcLoginTransaction.deleteMany({ where: { expiresAt: { lte: now } } });
   await db.customerOidcLoginTransaction.create({
     data: {
       stateHash: tokenHash(input.state),
