@@ -185,6 +185,7 @@ model Buyer {
   quotes        Quote[]
   consents      MessagingConsent[]
   productPrices ProductPrice[]
+  whatsappConversations WhatsAppConversation[]
 }
 
 model BuyerContact {
@@ -197,6 +198,7 @@ model BuyerContact {
   isActive    Boolean  @default(true)
   buyer       Buyer    @relation(fields: [buyerId], references: [id])
   createdAt   DateTime @default(now())
+  whatsappConversations WhatsAppConversation[]
   @@index([buyerId])
   @@unique([buyerId, phoneE164])
 }
@@ -578,9 +580,36 @@ model WhatsAppInboundMessage {
   interactiveId     String?
   providerTimestamp DateTime
   requestsOptOut    Boolean  @default(false)
+  processedAt       DateTime?
+  processError      String?
   receivedAt        DateTime @default(now())
   @@index([fromE164, receivedAt])
   @@index([requestsOptOut, receivedAt])
+}
+
+enum WhatsAppConversationState {
+  AUTOMATED
+  HUMAN_HANDOFF
+  CLOSED
+}
+
+model WhatsAppConversation {
+  id              String   @id @default(cuid())
+  senderE164      String   @unique
+  buyerId         String?
+  buyerContactId  String?
+  state           WhatsAppConversationState @default(AUTOMATED)
+  basket          Json     @default("[]")
+  handoffReason   String?
+  lastResponse    String?
+  lastAppliedInboundMessageId String?
+  lastInboundAt   DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  buyer           Buyer?   @relation(fields: [buyerId], references: [id])
+  buyerContact    BuyerContact? @relation(fields: [buyerContactId], references: [id])
+  @@index([state, updatedAt])
+  @@index([buyerId, state])
 }
 
 model WhatsAppDeliveryStatusEvent {

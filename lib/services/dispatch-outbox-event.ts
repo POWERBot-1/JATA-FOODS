@@ -1,5 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 import type { ClaimedOutboxEvent } from "./outbox-lease";
+import { normalizeWhatsAppWebhook } from "../integrations/whatsapp/normalize-webhook";
+import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
 
 export class UnsupportedOutboxEventError extends Error {
   constructor(eventType: string) {
@@ -9,9 +11,9 @@ export class UnsupportedOutboxEventError extends Error {
 }
 
 /**
- * Acknowledge only webhook receipts whose durable inbox/status rows were
- * committed atomically by ingestVerifiedWhatsAppWebhook. This is deliberately
- * not a buyer conversation processor and never sends a WhatsApp message.
+ * Process only durable inbound WhatsApp messages from a verified webhook.
+ * Delivery-status events are intentionally append-only and do not mutate
+ * order, payment or fulfilment state. This handler never sends a message.
  */
 export async function dispatchOutboxEvent(
   db: PrismaClient,
@@ -25,10 +27,15 @@ export async function dispatchOutboxEvent(
 
   const receipt = await db.whatsAppWebhookReceipt.findUnique({
     where: { payloadHash: event.aggregateId },
-    select: { id: true },
+    select: { id: true, payload: true },
   });
-  if (!receipt) {
-    throw new Error("Durable WhatsApp webhook receipt is missing");
+  if (!receipt) throw new Error("Durable WhatsApp webhook receipt is missing");
+
+  const normalized = normalizeWhatsAppWebhook(receipt.payload);
+  for (const inbound of normalized.inbound) {
+    await processWhatsAppInboundMessage(db, { providerMessageId: inbound.providerMessageId });
   }
+  // Status callbacks remain append-only records; they cannot advance orders,
+  // mark payments paid, or change delivery state.
   return "acknowledged";
 }

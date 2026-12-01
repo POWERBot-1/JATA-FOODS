@@ -46,6 +46,15 @@ export async function publishBuyerQuote(
     });
     if (updated.count !== 1) throw new QuotePublicationRejectedError("Quote state changed; reload before retrying");
 
+    await tx.whatsAppConversation.updateMany({
+      where: {
+        buyerId: quote.buyerId,
+        state: "HUMAN_HANDOFF",
+        handoffReason: `QUOTE_REQUIRES_STAFF_PUBLICATION:${quote.id}`,
+      },
+      data: { state: "AUTOMATED", handoffReason: null },
+    });
+
     await tx.auditEvent.create({
       data: {
         actorId: actor.id,
