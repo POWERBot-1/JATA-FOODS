@@ -10,7 +10,7 @@ describe("WhatsApp webhook POST response contract", () => {
     vi.restoreAllMocks();
   });
 
-  it("returns a correlated 403 for an exact-channel phone mismatch without exposing identifiers", async () => {
+  it("maps a phone-mismatch rejection to a correlated 403 without exposing identifiers", async () => {
     vi.spyOn(ingestModule, "ingestVerifiedWhatsAppWebhook").mockRejectedValueOnce(
       new ingestModule.WhatsAppWebhookIngestError("PHONE_MISMATCH"),
     );
