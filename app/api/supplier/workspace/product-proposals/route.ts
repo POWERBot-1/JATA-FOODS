@@ -1,3 +1,24 @@
+export async function GET(request: NextRequest) {
+  const session = await resolveSupplierCommerceSession(db, request.cookies.get(SUPPLIER_SESSION_COOKIE)?.value);
+  if (!session) return json({ proposals: [] }, 401);
+  if (!session.membership.capabilities.includes("OFFER_READ")) return json({ proposals: [] }, 403);
+  try {
+    const proposals = await db.supplierProductProposal.findMany({
+      where: { supplierId: session.supplierId },
+      orderBy: { createdAt: "desc" }, take: 100,
+      select: {
+        id: true, name: true, status: true, reviewNotes: true, reviewedAt: true,
+        publishedProductId: true, createdAt: true,
+        category: { select: { name: true, slug: true } },
+      },
+    });
+    return json({ proposals: proposals.map(item => ({
+      ...item, reviewedAt: item.reviewedAt?.toISOString() ?? null,
+      createdAt: item.createdAt.toISOString(),
+    })), limit: 100 });
+  } catch { return json({ proposals: [] }, 503); }
+}
+
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { resolveSupplierCommerceSession, SUPPLIER_SESSION_COOKIE } from "@/lib/services/supplier-commerce-sessions";
