@@ -13,6 +13,7 @@ const mixed = { ...valid, entry: [...valid.entry, { ...valid.entry[0], id: "9999
 
 function setup(role = "OWNER") {
   const tx = {
+    $queryRaw: vi.fn().mockResolvedValue([]),
     staffSession: { findUnique: vi.fn().mockResolvedValue({ staffUserId: "owner", mfaVerifiedAt: now, expiresAt: new Date(now.getTime() + 60_000), revokedAt: null }) },
     staffUser: { findUnique: vi.fn().mockResolvedValue({ status: "ACTIVE", role, mfaEnforced: true, mfaCredential: { verifiedAt: now, enabledAt: now } }) },
     whatsAppWebhookReceipt: { findMany: vi.fn().mockResolvedValue([
@@ -31,7 +32,7 @@ function setup(role = "OWNER") {
 
 describe("redacted WhatsApp operations sample", () => {
   it("includes only approved complete receipt payloads and matching stored status events", async () => {
-    const { db, tx } = setup(); const result = await getWhatsAppOperationsSample(db, owner, now);
+    const { db, tx } = setup(); const result = await getWhatsAppOperationsSample(db, owner, () => now);
     expect(result.connection).toBe("UNKNOWN"); expect(result.outboundControl).toBe("PAUSED");
     expect(result.sample.scopedReceipts).toBe(1); expect(result.inbound).toMatchObject({ persisted: 1, processed: 1, optOuts: 1 });
     expect(result.deliveryStatusEvents).toMatchObject({ delivered: 1, failed: 0 });
@@ -46,8 +47,15 @@ describe("redacted WhatsApp operations sample", () => {
 
   it("rejects a non-owner before reading any records", async () => {
     const { db, tx } = setup("OPERATIONS");
-    await expect(getWhatsAppOperationsSample(db, owner, now)).rejects.toThrow("Operations unavailable");
+    await expect(getWhatsAppOperationsSample(db, owner, () => now)).rejects.toThrow("Operations unavailable");
     expect(tx.whatsAppWebhookReceipt.findMany).not.toHaveBeenCalled();
+    expect(tx.auditEvent.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses to return a sample when authorization expires during its reads", async () => {
+    const { db, tx } = setup(); let checks = 0;
+    const clock = () => ++checks === 1 ? now : new Date(now.getTime() + 60_000);
+    await expect(getWhatsAppOperationsSample(db, owner, clock)).rejects.toThrow("Operations unavailable");
     expect(tx.auditEvent.create).not.toHaveBeenCalled();
   });
 });

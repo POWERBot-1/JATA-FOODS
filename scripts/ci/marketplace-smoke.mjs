@@ -14,6 +14,7 @@ import { collectionProcessCleanupSmoke } from './collection-process-cleanup-smok
 import { collectionNetworkHangSmoke } from './collection-network-hang-smoke.mjs';
 import { collectionClientBundleCheck } from './collection-client-bundle-check.mjs';
 import { documentProxyResilienceSmoke } from './document-proxy-resilience.mjs';
+import { whatsappOperationsSmoke } from './whatsapp-operations-smoke.mjs';
 
 const url = 'postgresql://ci:ci@127.0.0.1:5432/jata_foods_ci?schema=public';
 if (process.env.GITHUB_ACTIONS !== 'true' || process.env.DATABASE_URL !== url) throw new Error('CI database required');
@@ -194,6 +195,7 @@ try {
     await context.close();
   } finally { await fallbackBrowser.close(); }
   await browserAcceptance(productId);
+  await whatsappOperationsSmoke('http://127.0.0.1:3190', process.env.CHROMIUM_PATH);
   await marketplaceKeyboardSmoke('http://127.0.0.1:3190/', process.env.CHROMIUM_PATH);
   await collectionNavigationSmoke('http://127.0.0.1:3190/', `${process.env.RUNNER_TEMP}/marketplace-screenshots`, process.env.CHROMIUM_PATH);
   await collectionStreamSmoke('http://127.0.0.1:3190/', process.env.CHROMIUM_PATH);

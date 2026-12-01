@@ -1,10 +1,23 @@
-import type { Prisma } from "@/generated/prisma/client";
+import { Prisma } from "@/generated/prisma/client";
 import { isRecentMfaVerification } from "./staff-sessions";
 
 export interface WhatsAppOwnerSession {
   actorStaffUserId: string;
   staffSessionId: string;
   mfaVerifiedAt: Date;
+}
+
+/**
+ * Order a transaction with changes to the session, owner or MFA enrollment.
+ * Callers must still authorize with the current time after any subsequent lock
+ * wait. These shared locks end when the transaction commits, aborts or expires;
+ * they cannot cancel a network request already sent to a provider.
+ */
+export async function lockWhatsAppOwnerRows(tx: Prisma.TransactionClient, input: WhatsAppOwnerSession): Promise<void> {
+  if (!input.staffSessionId || !input.actorStaffUserId) return;
+  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "StaffSession" WHERE "id" = ${input.staffSessionId} FOR SHARE`);
+  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "StaffUser" WHERE "id" = ${input.actorStaffUserId} FOR SHARE`);
+  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "StaffMfaCredential" WHERE "staffUserId" = ${input.actorStaffUserId} FOR SHARE`);
 }
 
 /** Recheck server-resolved session and owner role inside the operation's transaction. */

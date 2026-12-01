@@ -1,7 +1,7 @@
 import { PrismaClient } from "@/generated/prisma/client";
 import { isExpectedWhatsAppWebhookPhone, JATA_FOODS_WHATSAPP_NUMBER, JATA_FOODS_WHATSAPP_PHONE_ID, JATA_FOODS_WHATSAPP_WABA_ID } from "../integrations/whatsapp/cloud-api";
 import { normalizeWhatsAppWebhook } from "../integrations/whatsapp/normalize-webhook";
-import { isVerifiedWhatsAppOwner, type WhatsAppOwnerSession } from "./whatsapp-owner-authorization";
+import { isVerifiedWhatsAppOwner, lockWhatsAppOwnerRows, type WhatsAppOwnerSession } from "./whatsapp-owner-authorization";
 import { readWhatsAppOutboundControl } from "./whatsapp-outbound-control";
 
 const MAX_RECEIPTS = 20;
@@ -13,8 +13,10 @@ const MAX_EVENTS = 500;
  * first WABA/phone metadata, then reject the entire payload if any entry or
  * change is outside the approved channel. Nothing is inferred from a flag.
  */
-export async function getWhatsAppOperationsSample(db: PrismaClient, owner: WhatsAppOwnerSession, now = new Date()) {
+export async function getWhatsAppOperationsSample(db: PrismaClient, owner: WhatsAppOwnerSession, clock: () => Date = () => new Date()) {
   return db.$transaction(async (tx) => {
+    await lockWhatsAppOwnerRows(tx, owner);
+    const now = clock();
     if (!await isVerifiedWhatsAppOwner(tx, owner, now)) throw new Error("Operations unavailable");
     const candidates = await tx.whatsAppWebhookReceipt.findMany({
       where: { AND: [
@@ -72,10 +74,14 @@ export async function getWhatsAppOperationsSample(db: PrismaClient, owner: Whats
       if (row.attempts > 1) queue.withRetryAttempts += 1;
       if (row.lastError) queue.withRecordedError += 1;
     }
+    // Do not return a sample if a session or MFA challenge expired during the
+    // reads. The owner/session/MFA row locks order concurrent revocation.
+    if (!await isVerifiedWhatsAppOwner(tx, owner, clock())) throw new Error("Operations unavailable");
     await tx.auditEvent.create({ data: {
       actorId: owner.actorStaffUserId, action: "WHATSAPP_OPERATIONS_VIEWED", entityType: "WhatsAppChannel",
       entityId: "jata-foods-approved-channel", metadata: { sampledReceipts: scoped.length }, createdAt: now,
     } });
+    if (!await isVerifiedWhatsAppOwner(tx, owner, clock())) throw new Error("Operations unavailable");
     return {
       observedAt: now, connection: "UNKNOWN" as const, outboundControl, lastWorkerCompletedAt: lastWorker?.createdAt ?? null,
       scope: "approved-channel-receipt-sample" as const,

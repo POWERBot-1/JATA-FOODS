@@ -1,5 +1,5 @@
 import { Prisma, type PrismaClient } from "@/generated/prisma/client";
-import { isVerifiedWhatsAppOwner, type WhatsAppOwnerSession } from "./whatsapp-owner-authorization";
+import { isVerifiedWhatsAppOwner, lockWhatsAppOwnerRows, type WhatsAppOwnerSession } from "./whatsapp-owner-authorization";
 
 // This is deliberately one control for the one approved channel, not a tenant model.
 // Missing, damaged, or unreadable state is PAUSED. It never changes environment switches.
@@ -11,7 +11,11 @@ const where = { scope_key: { scope: WHATSAPP_CONTROL_SCOPE, key: WHATSAPP_CONTRO
 export type WhatsAppControlState = "PAUSED" | "ACTIVE";
 export type WhatsAppControlReason = "INCIDENT" | "MAINTENANCE" | "CONTROLLED_ACTIVATION" | "OTHER";
 
-/** Held through the outbound network attempt, so an acknowledged pause orders after it. */
+/**
+ * Serializes a healthy send transaction with pause. If the transaction expires
+ * or its connection is lost, PostgreSQL releases this lock even if an already
+ * started provider request is still unresolved; pause cannot retract that call.
+ */
 export async function lockWhatsAppOutboundForSend(tx: Prisma.TransactionClient): Promise<void> {
   await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${LOCK_KEY}, 0)) IS NULL`);
 }
@@ -28,15 +32,6 @@ export async function readWhatsAppOutboundControl(tx: Prisma.TransactionClient):
   return "ACTIVE";
 }
 
-/** Lock the session, user and MFA credential so concurrent revocation is ordered with the change. */
-async function lockAndAuthorizeOwner(tx: Prisma.TransactionClient, owner: WhatsAppOwnerSession, now: Date): Promise<boolean> {
-  if (!owner.staffSessionId || !owner.actorStaffUserId) return false;
-  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "StaffSession" WHERE "id" = ${owner.staffSessionId} FOR SHARE`);
-  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "StaffUser" WHERE "id" = ${owner.actorStaffUserId} FOR SHARE`);
-  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "StaffMfaCredential" WHERE "staffUserId" = ${owner.actorStaffUserId} FOR SHARE`);
-  return isVerifiedWhatsAppOwner(tx, owner, now);
-}
-
 export class WhatsAppControlError extends Error {
   constructor() { super("WhatsApp outbound control unavailable"); this.name = "WhatsAppControlError"; }
 }
@@ -50,14 +45,14 @@ export async function setWhatsAppOutboundControl(
   db: PrismaClient,
   owner: WhatsAppOwnerSession,
   input: { state: WhatsAppControlState; reason: WhatsAppControlReason },
-  now?: Date,
 ): Promise<{ state: WhatsAppControlState; changed: boolean }> {
   if ((input.state !== "ACTIVE" && input.state !== "PAUSED") ||
       !["INCIDENT", "MAINTENANCE", "CONTROLLED_ACTIVATION", "OTHER"].includes(input.reason)) throw new WhatsAppControlError();
   return db.$transaction(async (tx) => {
-    if (!await lockAndAuthorizeOwner(tx, owner, now ?? new Date())) throw new WhatsAppControlError();
+    await lockWhatsAppOwnerRows(tx, owner);
+    if (!await isVerifiedWhatsAppOwner(tx, owner, new Date())) throw new WhatsAppControlError();
     await lockWhatsAppOutboundForChange(tx);
-    const authorizedAt = now ?? new Date();
+    const authorizedAt = new Date();
     if (!await isVerifiedWhatsAppOwner(tx, owner, authorizedAt)) throw new WhatsAppControlError();
     const previous = await readWhatsAppOutboundControl(tx);
     await tx.idempotencyRecord.upsert({
@@ -74,9 +69,10 @@ export async function setWhatsAppOutboundControl(
 }
 
 /** Only the verified owner can read this control through the API. */
-export async function getWhatsAppOutboundControl(db: PrismaClient, owner: WhatsAppOwnerSession, now = new Date()) {
+export async function getWhatsAppOutboundControl(db: PrismaClient, owner: WhatsAppOwnerSession) {
   return db.$transaction(async (tx) => {
-    if (!await lockAndAuthorizeOwner(tx, owner, now)) throw new WhatsAppControlError();
+    await lockWhatsAppOwnerRows(tx, owner);
+    if (!await isVerifiedWhatsAppOwner(tx, owner, new Date())) throw new WhatsAppControlError();
     return { state: await readWhatsAppOutboundControl(tx) };
   });
 }

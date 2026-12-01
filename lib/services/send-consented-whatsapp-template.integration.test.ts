@@ -6,7 +6,7 @@ import { ingestVerifiedWhatsAppWebhook } from "./whatsapp-webhook-ingest";
 import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
 import { closeWhatsAppHandoff, getWhatsAppHandoff, listWhatsAppHandoffs } from "./whatsapp-handoff-owner";
 import { acknowledgeUnhandledWhatsAppReceipt, getUnhandledWhatsAppReceipt, listUnhandledWhatsAppReceipts } from "./whatsapp-unhandled-owner";
-import { setWhatsAppOutboundControl, WHATSAPP_CONTROL_SCOPE, WHATSAPP_CONTROL_KEY } from "./whatsapp-outbound-control";
+import { getWhatsAppOutboundControl, lockWhatsAppOutboundForSend, setWhatsAppOutboundControl, WhatsAppControlError, WHATSAPP_CONTROL_SCOPE, WHATSAPP_CONTROL_KEY } from "./whatsapp-outbound-control";
 import { sendConsentedWhatsAppTemplate, WHATSAPP_SEND_AUDIT_ACTION, WHATSAPP_SEND_IDEMPOTENCY_SCOPE, type SendInput } from "./send-consented-whatsapp-template";
 
 // Replace only the configured business-number constant; all routing, ingestion,
@@ -34,6 +34,7 @@ const receiptHashes: string[] = [];
 const inboundIds: string[] = [];
 const statusIds: string[] = [];
 const conversationIds: string[] = [];
+const additionalSessionIds: string[] = [];
 let ownerId = "";
 let sessionId = "";
 let mfaAt: Date;
@@ -66,6 +67,15 @@ async function buyerWith(to: string, consent: "GRANTED" | "REVOKED" | null, acti
 function input(buyerId: string, to: string, idempotencyKey = key()): SendInput {
   return { buyerId, to, templateName: "approved_template", languageCode: "en", idempotencyKey,
     actorStaffUserId: ownerId, staffSessionId: sessionId, mfaVerifiedAt: mfaAt };
+}
+
+async function additionalSession(label: string, expiresAt = new Date(Date.now() + 60_000), verifiedAt = mfaAt) {
+  const session = await db.staffSession.create({ data: {
+    staffUserId: ownerId, tokenHash: createHash("sha256").update(`${run}-${label}-${sequence++}`).digest("hex"),
+    mfaVerifiedAt: verifiedAt, expiresAt,
+  } });
+  additionalSessionIds.push(session.id);
+  return { actorStaffUserId: ownerId, staffSessionId: session.id, mfaVerifiedAt: verifiedAt };
 }
 
 function namedDatabase(applicationName: string) {
@@ -110,7 +120,22 @@ async function waitForSpecificAdvisoryWait(key: string, waitingApplicationName: 
     if (rows.length === 1 && rows[0].pid !== holderPid) return;
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
-  throw new Error("The synthetic webhook was not blocked by the intended sender transaction");
+  throw new Error("The synthetic operation was not blocked by the intended advisory lock holder");
+}
+
+async function waitForSpecificTransactionBlock(waitingApplicationName: string, holderPid: number, finished: () => boolean) {
+  for (let i = 0; i < 75; i += 1) {
+    const rows = await db.$queryRaw<Array<{ pid: number }>>(Prisma.sql`
+      SELECT actor.pid FROM pg_stat_activity actor
+      WHERE actor.datname = current_database() AND actor.application_name = ${waitingApplicationName}
+        AND actor.state = 'active' AND actor.wait_event_type = 'Lock'
+        AND ${holderPid}::integer = ANY(pg_blocking_pids(actor.pid))
+    `);
+    if (rows.length === 1 && rows[0].pid !== holderPid) return;
+    if (finished()) throw new Error("The synthetic operation completed before the intended transaction released its lock");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw new Error("The synthetic operation was not blocked by the intended transaction");
 }
 
 describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () => {
@@ -153,6 +178,7 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
     await db.messagingConsent.deleteMany({ where: { buyerId: { in: buyerIds } } });
     await db.buyerContact.deleteMany({ where: { buyerId: { in: buyerIds } } });
     await db.buyer.deleteMany({ where: { id: { in: buyerIds } } });
+    await db.staffSession.deleteMany({ where: { id: { in: additionalSessionIds } } });
     if (sessionId) await db.staffSession.deleteMany({ where: { id: sessionId } });
     if (ownerId) await db.staffUser.deleteMany({ where: { id: ownerId } });
     await db.$disconnect();
@@ -196,7 +222,7 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
     let sending: Promise<unknown> | undefined; let pausing: Promise<unknown> | undefined;
     try {
       sending = sendConsentedWhatsAppTemplate(senderDb, input(buyer.id, to), { env: ENV, fetchImpl });
-      await sendingStarted;
+      expect(await Promise.race([sendingStarted.then(() => true), sending.then(() => false)])).toBe(true);
       const senderPid = await lockHolder("WHATSAPP_OUTBOUND_CONTROL_V1", senderName, "ShareLock");
       pausing = setWhatsAppOutboundControl(pauseDb, principal, { state: "PAUSED", reason: "INCIDENT" });
       try { await waitForSpecificAdvisoryWait("WHATSAPP_OUTBOUND_CONTROL_V1", pauseName, senderPid); } finally { release(); }
@@ -210,7 +236,108 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
       await setWhatsAppOutboundControl(db, principal, { state: "ACTIVE", reason: "CONTROLLED_ACTIVATION" });
       await senderDb.$disconnect(); await pauseDb.$disconnect();
     }
-  });
+  }, 15_000);
+
+  it.each(["session", "MFA"] as const)("rejects a control change when %s expires while waiting for the outbound lock", async (expiring) => {
+    const holderName = `${run}-expiry-holder`; const controlName = `${run}-expiry-control`;
+    const holderDb = namedDatabase(holderName); const controlDb = namedDatabase(controlName);
+    let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; });
+    let acquired!: () => void; const ready = new Promise<void>((resolve) => { acquired = resolve; });
+    const holding = holderDb.$transaction(async (tx) => {
+      await lockWhatsAppOutboundForSend(tx); acquired(); await held;
+    }, { timeout: 15_000 });
+    let changing: Promise<unknown> | undefined;
+    try {
+      expect(await Promise.race([ready.then(() => true), holding.then(() => false, () => false)])).toBe(true);
+      const holderPid = await lockHolder("WHATSAPP_OUTBOUND_CONTROL_V1", holderName, "ShareLock");
+      const expiresAt = new Date(Date.now() + 6_000);
+      // MFA remains recent for five minutes; backdate this disposable credential
+      // so its challenge expires at the same deadline used for the session case.
+      const verifiedAt = expiring === "MFA" ? new Date(expiresAt.getTime() - 5 * 60_000) : mfaAt;
+      if (expiring === "MFA") await db.staffMfaCredential.update({ where: { staffUserId: ownerId }, data: { verifiedAt, enabledAt: verifiedAt } });
+      const principal = await additionalSession(`control-${expiring}`, expiring === "session" ? expiresAt : new Date(Date.now() + 60_000), verifiedAt);
+      expect(await getWhatsAppOutboundControl(db, principal)).toEqual({ state: "ACTIVE" });
+      const auditCount = await db.auditEvent.count({ where: { action: "WHATSAPP_OUTBOUND_CONTROL_CHANGED", actorId: ownerId } });
+      // Attach the rejection handler immediately: rejection is the expected outcome.
+      changing = setWhatsAppOutboundControl(controlDb, principal, { state: "PAUSED", reason: "INCIDENT" })
+        .then((value) => value, (error: unknown) => error);
+      await waitForSpecificAdvisoryWait("WHATSAPP_OUTBOUND_CONTROL_V1", controlName, holderPid);
+      expect(Date.now()).toBeLessThan(expiresAt.getTime());
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, expiresAt.getTime() - Date.now() + 50)));
+      release(); await holding;
+      expect(await changing).toBeInstanceOf(WhatsAppControlError);
+      const control = await db.idempotencyRecord.findUniqueOrThrow({ where: { scope_key: { scope: WHATSAPP_CONTROL_SCOPE, key: WHATSAPP_CONTROL_KEY } } });
+      expect(control.response).toEqual({ state: "ACTIVE" });
+      expect(await db.auditEvent.count({ where: { action: "WHATSAPP_OUTBOUND_CONTROL_CHANGED", actorId: ownerId } })).toBe(auditCount);
+    } finally {
+      release(); await Promise.allSettled([holding, ...(changing ? [changing] : [])]);
+      if (expiring === "MFA") await db.staffMfaCredential.update({ where: { staffUserId: ownerId }, data: { verifiedAt: mfaAt, enabledAt: mfaAt } });
+      await setWhatsAppOutboundControl(db, { actorStaffUserId: ownerId, staffSessionId: sessionId, mfaVerifiedAt: mfaAt },
+        { state: "ACTIVE", reason: "CONTROLLED_ACTIVATION" });
+      await Promise.all([holderDb.$disconnect(), controlDb.$disconnect()]);
+    }
+  }, 20_000);
+
+  it.each(["session", "owner role", "MFA credential"] as const)("orders an in-flight send before %s revocation and rejects later sends", async (revoked) => {
+    const to = address(); const buyer = await buyerWith(to, "GRANTED"); const principal = await additionalSession(`send-${revoked}`);
+    const senderName = `${run}-auth-sender`; const revokeName = `${run}-auth-revoke`;
+    const senderDb = namedDatabase(senderName); const revokeDb = namedDatabase(revokeName);
+    let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; });
+    let started!: () => void; const ready = new Promise<void>((resolve) => { started = resolve; });
+    const fetchImpl = vi.fn(async () => { started(); await held; return new Response(JSON.stringify({ messages: [{ id: "wamid.auth-race" }] }), { status: 200 }); });
+    const sending = sendConsentedWhatsAppTemplate(senderDb, { ...input(buyer.id, to), ...principal }, { env: ENV, fetchImpl });
+    let revoking: Promise<unknown> | undefined; let finished = false;
+    try {
+      expect(await Promise.race([ready.then(() => true), sending.then(() => false)])).toBe(true);
+      const holderPid = await lockHolder("WHATSAPP_OUTBOUND_CONTROL_V1", senderName, "ShareLock");
+      const update = revoked === "session"
+        ? revokeDb.staffSession.update({ where: { id: principal.staffSessionId }, data: { revokedAt: new Date() } })
+        : revoked === "owner role"
+          ? revokeDb.staffUser.update({ where: { id: ownerId }, data: { role: "OPERATIONS" } })
+          : revokeDb.staffMfaCredential.update({ where: { staffUserId: ownerId }, data: { enabledAt: null } });
+      revoking = update.then(() => null, (error: unknown) => error).finally(() => { finished = true; });
+      await waitForSpecificTransactionBlock(revokeName, holderPid, () => finished);
+      release();
+      expect(await sending).toMatchObject({ state: "SENT" });
+      expect(await revoking).toBeNull();
+      const later = okFetch();
+      expect(await sendConsentedWhatsAppTemplate(db, { ...input(buyer.id, to), ...principal }, { env: ENV, fetchImpl: later }))
+        .toMatchObject({ state: "REFUSED", reason: "AUTHORIZATION_DENIED" });
+      expect(later).not.toHaveBeenCalled();
+    } finally {
+      release(); await Promise.allSettled([sending, ...(revoking ? [revoking] : [])]);
+      if (revoked === "owner role") await db.staffUser.update({ where: { id: ownerId }, data: { role: "OWNER" } });
+      if (revoked === "MFA credential") await db.staffMfaCredential.update({ where: { staffUserId: ownerId }, data: { enabledAt: mfaAt } });
+      await Promise.all([senderDb.$disconnect(), revokeDb.$disconnect()]);
+    }
+  }, 15_000);
+
+  it("observes a session revocation that locked first before attempting to send", async () => {
+    const to = address(); const buyer = await buyerWith(to, "GRANTED"); const principal = await additionalSession("revoke-first");
+    const revokeName = `${run}-first-revoke`; const senderName = `${run}-second-send`;
+    const revokeDb = namedDatabase(revokeName); const senderDb = namedDatabase(senderName);
+    let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; });
+    let acquired!: (pid: number) => void; const ready = new Promise<number>((resolve) => { acquired = resolve; });
+    const revoking = revokeDb.$transaction(async (tx) => {
+      await tx.staffSession.update({ where: { id: principal.staffSessionId }, data: { revokedAt: new Date() } });
+      const [row] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+      acquired(row.pid); await held;
+    }, { timeout: 10_000 });
+    const fetchImpl = okFetch(); let finished = false; let sending: Promise<unknown> | undefined;
+    try {
+      const holderPid = await Promise.race([ready, revoking.then(() => { throw new Error("Revocation ended before the test lock was held"); })]);
+      sending = sendConsentedWhatsAppTemplate(senderDb, { ...input(buyer.id, to), ...principal }, { env: ENV, fetchImpl })
+        .finally(() => { finished = true; });
+      await waitForSpecificTransactionBlock(senderName, holderPid, () => finished);
+      expect(fetchImpl).not.toHaveBeenCalled();
+      release(); await revoking;
+      expect(await sending).toMatchObject({ state: "REFUSED", reason: "AUTHORIZATION_DENIED" });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      release(); await Promise.allSettled([revoking, ...(sending ? [sending] : [])]);
+      await Promise.all([senderDb.$disconnect(), revokeDb.$disconnect()]);
+    }
+  }, 15_000);
 
   it("persists an append-only attempt and result with no recipient or token", async () => {
     const to = address(); const buyer = await buyerWith(to, "GRANTED"); const fetchImpl = okFetch();

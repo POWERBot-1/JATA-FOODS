@@ -8,7 +8,7 @@ import {
   type GraphApiDependencies,
 } from "../integrations/whatsapp/graph-api";
 import { JATA_FOODS_WHATSAPP_NUMBER, JATA_FOODS_WHATSAPP_PHONE_ID, JATA_FOODS_WHATSAPP_WABA_ID, resolveWhatsAppPhoneNumberId, resolveWhatsAppWabaId } from "../integrations/whatsapp/cloud-api";
-import { isVerifiedWhatsAppOwner } from "./whatsapp-owner-authorization";
+import { isVerifiedWhatsAppOwner, lockWhatsAppOwnerRows } from "./whatsapp-owner-authorization";
 import { hasUnreviewedWhatsAppInbound, lockWhatsAppUnhandledForSend } from "./whatsapp-unhandled-boundary";
 import { lockWhatsAppAddress } from "./whatsapp-consent";
 import { lockWhatsAppOutboundForSend, readWhatsAppOutboundControl } from "./whatsapp-outbound-control";
@@ -169,9 +169,12 @@ function readStored(record: { requestHash: string; response: Prisma.JsonValue | 
  * key only reads the result. Audit entries are append-only and contain neither
  * recipient, template parameters, provider text nor credentials.
  *
- * The send holds the same transaction-scoped address lock used by STOP ingest
- * and rechecks consent and active, unambiguous buyer ownership immediately
- * before the call. No buyer-scoped authority is inferred from a phone number.
+ * The send holds shared owner/session/MFA row locks and the same transaction-
+ * scoped address lock used by STOP ingest, then rechecks authorization, consent
+ * and active, unambiguous buyer ownership before the call. No buyer-scoped
+ * authority is inferred from a phone number. These locks end if the transaction
+ * aborts or its connection is lost; an already-started provider call cannot be
+ * retracted and its outcome must be reconciled.
  */
 export async function sendConsentedWhatsAppTemplate(
   db: PrismaClient,
@@ -200,6 +203,9 @@ export async function sendConsentedWhatsAppTemplate(
   let auditEventId: string;
   try {
     const claim = await db.$transaction(async (tx) => {
+      // Lock in the same session -> user -> MFA order as the owner control, and
+      // before the outbound/unhandled/address locks, to order revocation.
+      await lockWhatsAppOwnerRows(tx, input);
       if (!await isVerifiedWhatsAppOwner(tx, input, clock())) {
         return { outcome: { state: "REFUSED", reason: "AUTHORIZATION_DENIED", auditEventId: null, replayed: false } as SendOutcome };
       }
@@ -216,6 +222,9 @@ export async function sendConsentedWhatsAppTemplate(
       await lockWhatsAppAddress(tx, input.to);
       const refusal = await eligibility(tx, input);
       if (refusal) return { outcome: { state: "REFUSED", reason: refusal, auditEventId: null, replayed: false } as SendOutcome };
+      if (!await isVerifiedWhatsAppOwner(tx, input, clock())) {
+        return { outcome: { state: "REFUSED", reason: "AUTHORIZATION_DENIED", auditEventId: null, replayed: false } as SendOutcome };
+      }
       const audit = await tx.auditEvent.create({
         data: { actorId: input.actorStaffUserId, action: WHATSAPP_SEND_AUDIT_ACTION, entityType: AUDIT_ENTITY, entityId: input.buyerId, metadata: { phase: "ATTEMPTED" } },
         select: { id: true },
@@ -239,6 +248,7 @@ export async function sendConsentedWhatsAppTemplate(
 
   try {
     return await db.$transaction(async (tx) => {
+      await lockWhatsAppOwnerRows(tx, input);
       await lockWhatsAppOutboundForSend(tx);
       const paused = await readWhatsAppOutboundControl(tx) !== "ACTIVE";
       await lockWhatsAppUnhandledForSend(tx);
@@ -259,6 +269,10 @@ export async function sendConsentedWhatsAppTemplate(
         const refusal = await eligibility(tx, input);
         if (refusal) {
           outcome = { state: "REFUSED", reason: refusal, auditEventId, replayed: false };
+        } else if (!await isVerifiedWhatsAppOwner(tx, input, clock())) {
+          // Eligibility reads can take time. A session or recent MFA must still
+          // be valid immediately before starting the provider request.
+          outcome = { state: "REFUSED", reason: "AUTHORIZATION_DENIED", auditEventId, replayed: false };
         } else {
           try {
             const result = await sendWhatsAppTemplateMessage(resolved.config!, {

@@ -43,7 +43,7 @@ export default function WhatsAppOperationsPage() {
       const response = await fetch("/api/staff/whatsapp/outbound-control", { method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ state, reason: state === "PAUSED" ? "INCIDENT" : "CONTROLLED_ACTIVATION" }) });
       if (!response.ok) throw new Error("unavailable");
-      await refresh(); setMessage(state === "PAUSED" ? "Pause recorded. An earlier in-flight send may still be delivered." : "Database gate resumed; this alone does not enable messaging.");
+      await refresh(); setMessage(state === "PAUSED" ? "Pause recorded. In-flight requests may still be accepted or delivered; reconcile unknown attempts." : "Database gate resumed; this alone does not enable messaging.");
     } catch { setMessage("Control unavailable; do not assume the change took effect."); }
     finally { setBusy(false); }
   }

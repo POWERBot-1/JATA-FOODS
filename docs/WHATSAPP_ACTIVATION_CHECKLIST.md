@@ -66,5 +66,5 @@ any new intent. A 429 exposes any bounded `Retry-After`; no automatic resend occ
 handoff endpoint can review or close a handoff, but closing does not enable automation or send.
 
 Use the owner/MFA outbound pause and disarm the outbound/live switches through a controlled deployment change to stop new sends; an
-in-flight request may already have been accepted. Never delete the account, WABA or number to reset
+in-flight request may still be accepted or delivered after pause, especially if its database lock was released by a timeout or connection loss. Reconcile unknown attempts. Never delete the account, WABA or number to reset
 an error. Controlled activation is authorized, but PR merge remains a separate owner decision.

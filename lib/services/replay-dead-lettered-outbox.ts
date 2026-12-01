@@ -15,11 +15,10 @@ export class DeadLetterReplayRejectedError extends Error {
  */
 export async function replayDeadLetteredOutboxEvent(
   db: PrismaClient,
-  input: { eventId: string; actorStaffUserId: string; staffSessionId: string; mfaVerifiedAt: Date; now?: Date },
+  input: { eventId: string; actorStaffUserId: string; staffSessionId: string; mfaVerifiedAt: Date },
 ): Promise<{ eventId: string; replayedAt: Date }> {
-  const now = input.now ?? new Date();
   if (!input.eventId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
-      !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now)) {
+      !isRecentMfaVerification(input.mfaVerifiedAt, new Date())) {
     throw new DeadLetterReplayRejectedError("Valid event, staff actor and timestamp are required");
   }
 
@@ -32,8 +31,10 @@ export async function replayDeadLetteredOutboxEvent(
       where: { id: input.staffSessionId },
       select: { staffUserId: true, mfaVerifiedAt: true, expiresAt: true, revokedAt: true },
     });
+    const authorizedAt = new Date();
     if (!session || session.staffUserId !== input.actorStaffUserId || session.revokedAt ||
-        session.expiresAt <= now || session.mfaVerifiedAt.getTime() !== input.mfaVerifiedAt.getTime()) {
+        session.expiresAt <= authorizedAt || !isRecentMfaVerification(input.mfaVerifiedAt, authorizedAt) ||
+        session.mfaVerifiedAt.getTime() !== input.mfaVerifiedAt.getTime()) {
       throw new DeadLetterReplayRejectedError();
     }
 
@@ -76,8 +77,17 @@ export async function replayDeadLetteredOutboxEvent(
       throw new DeadLetterReplayRejectedError();
     }
 
+    // Keep the approved receipt stable and wait for the exact dead-letter row
+    // before using a fresh authorization time. Concurrent changes can cause a
+    // serializable abort, which is a refusal rather than an unsafe replay.
+    await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "WhatsAppWebhookReceipt" WHERE "payloadHash" = ${event.aggregateId} FOR SHARE`);
     const receipt = await tx.whatsAppWebhookReceipt.findUnique({ where: { payloadHash: event.aggregateId }, select: { payload: true } });
     if (!receipt || !isExpectedWhatsAppWebhookPhone(receipt.payload, JATA_FOODS_WHATSAPP_PHONE_ID, JATA_FOODS_WHATSAPP_WABA_ID)) {
+      throw new DeadLetterReplayRejectedError();
+    }
+    await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "OutboxEvent" WHERE "id" = ${event.id} FOR UPDATE`);
+    const replayedAt = new Date();
+    if (session.expiresAt <= replayedAt || !isRecentMfaVerification(input.mfaVerifiedAt, replayedAt)) {
       throw new DeadLetterReplayRejectedError();
     }
 
@@ -92,7 +102,7 @@ export async function replayDeadLetteredOutboxEvent(
       data: {
         deadLetteredAt: null,
         attempts: 0,
-        availableAt: now,
+        availableAt: replayedAt,
         leaseToken: null,
         leaseExpiresAt: null,
         lastError: null,
@@ -111,10 +121,14 @@ export async function replayDeadLetteredOutboxEvent(
           aggregateType: event.aggregateType,
           aggregateHash: event.aggregateId,
         },
-        createdAt: now,
+        createdAt: replayedAt,
       },
     });
-
-    return { eventId: event.id, replayedAt: now };
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    // Expiry during a slow update/audit must roll the entire replay back.
+    const completedAt = new Date();
+    if (session.expiresAt <= completedAt || !isRecentMfaVerification(input.mfaVerifiedAt, completedAt)) {
+      throw new DeadLetterReplayRejectedError();
+    }
+    return { eventId: event.id, replayedAt };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 5000, timeout: 15_000 });
 }

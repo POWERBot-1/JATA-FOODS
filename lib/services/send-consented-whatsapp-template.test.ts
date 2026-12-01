@@ -148,6 +148,22 @@ describe("owner-authorized WhatsApp outbound template path", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it("rechecks owner expiry after lock waits and again immediately before transport", async () => {
+    const expired = new Date(NOW.getTime() + 60_000);
+    {
+      const { db, audit, createRecord } = setup(); const fetchImpl = accepted(); let checks = 0;
+      expect(await sendConsentedWhatsAppTemplate(db, INPUT, { env: ENV, fetchImpl, now: () => ++checks === 1 ? NOW : expired }))
+        .toMatchObject({ state: "REFUSED", reason: "AUTHORIZATION_DENIED" });
+      expect(audit).not.toHaveBeenCalled(); expect(createRecord).not.toHaveBeenCalled(); expect(fetchImpl).not.toHaveBeenCalled();
+    }
+    {
+      const { db, audit } = setup(); const fetchImpl = accepted(); let checks = 0;
+      expect(await sendConsentedWhatsAppTemplate(db, INPUT, { env: ENV, fetchImpl, now: () => ++checks <= 3 ? NOW : expired }))
+        .toMatchObject({ state: "REFUSED", reason: "AUTHORIZATION_DENIED" });
+      expect(audit).toHaveBeenCalledTimes(2); expect(fetchImpl).not.toHaveBeenCalled();
+    }
+  });
+
   it("requires the buyer's consent and honors a revocation on any shared address", async () => {
     for (const consents of [[], [{ buyerId: "buyer-2", status: "GRANTED" }],
       [{ buyerId: "buyer-1", status: "GRANTED" }, { buyerId: "buyer-2", status: "REVOKED" }]]) {
@@ -192,7 +208,7 @@ describe("owner-authorized WhatsApp outbound template path", () => {
     expect(audit.mock.calls[0][0].data).toMatchObject({ action: WHATSAPP_SEND_AUDIT_ACTION, metadata: { phase: "ATTEMPTED" } });
     expect(audit.mock.calls[1][0].data.metadata).toMatchObject({ phase: "SENT" });
     expect(JSON.stringify(audit.mock.calls)).not.toContain("wamid.synthetic");
-    expect(queryRaw).toHaveBeenCalledTimes(8);
+    expect(queryRaw).toHaveBeenCalledTimes(14);
     const persisted = JSON.stringify(audit.mock.calls) + JSON.stringify(createRecord.mock.calls);
     expect(persisted).not.toContain(ENV.WHATSAPP_ACCESS_TOKEN);
     expect(persisted).not.toContain(INPUT.to);

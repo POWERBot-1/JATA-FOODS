@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Prisma } from "@/generated/prisma/client";
 import { createDbClient } from "../db";
 import {
   DeadLetterReplayRejectedError,
@@ -19,7 +20,7 @@ async function verifyDisposable() {
 
 describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
   const stamp = Date.now();
-  const now = new Date("2026-11-28T12:00:00.000Z");
+  const now = new Date();
   const eventIds: string[] = [];
   const receiptHashes: string[] = [];
   let operatorId = "";
@@ -27,6 +28,27 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
   let unverifiedOperatorId = "";
   let unverifiedSessionId = "";
   const extraSessionIds: string[] = [];
+
+  function namedDatabase(applicationName: string) {
+    const url = new URL(process.env.DATABASE_URL!);
+    url.searchParams.set("application_name", applicationName);
+    return createDbClient(url.toString());
+  }
+
+  async function waitForSpecificTransactionBlock(applicationName: string, holderPid: number, finished: () => boolean) {
+    for (let i = 0; i < 75; i += 1) {
+      const rows = await db.$queryRaw<Array<{ pid: number }>>(Prisma.sql`
+        SELECT actor.pid FROM pg_stat_activity actor
+        WHERE actor.datname = current_database() AND actor.application_name = ${applicationName}
+          AND actor.state = 'active' AND actor.wait_event_type = 'Lock'
+          AND ${holderPid}::integer = ANY(pg_blocking_pids(actor.pid))
+      `);
+      if (rows.length === 1 && rows[0].pid !== holderPid) return;
+      if (finished()) throw new Error("Replay completed before the intended row lock was released");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    throw new Error("Replay did not wait on the intended row lock");
+  }
 
   async function createDeadLetterEvent(eventType = "whatsapp.webhook.received") {
     const aggregateHash = createHash("sha256").update(`${stamp}-${eventIds.length}-outbox-replay`).digest("hex");
@@ -130,16 +152,18 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
 
   it("replays a supported dead letter once and writes an audit event", async () => {
     const eventId = await createDeadLetterEvent();
-    const result = await replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, staffSessionId: operatorSessionId, mfaVerifiedAt: now, now });
+    const beforeReplay = new Date();
+    const result = await replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, staffSessionId: operatorSessionId, mfaVerifiedAt: now });
 
-    expect(result).toEqual({ eventId, replayedAt: now });
+    expect(result.eventId).toBe(eventId);
+    expect(result.replayedAt.getTime()).toBeGreaterThanOrEqual(beforeReplay.getTime());
     expect(await db.outboxEvent.findUnique({
       where: { id: eventId },
       select: { deadLetteredAt: true, attempts: true, availableAt: true, leaseToken: true, leaseExpiresAt: true, lastError: true },
     })).toMatchObject({
       deadLetteredAt: null,
       attempts: 0,
-      availableAt: now,
+      availableAt: result.replayedAt,
       leaseToken: null,
       leaseExpiresAt: null,
       lastError: null,
@@ -154,13 +178,13 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
         aggregateType: "WHATSAPP_WEBHOOK",
       },
     });
-    await expect(replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, staffSessionId: operatorSessionId, mfaVerifiedAt: now, now }))
+    await expect(replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, staffSessionId: operatorSessionId, mfaVerifiedAt: now }))
       .rejects.toBeInstanceOf(DeadLetterReplayRejectedError);
   });
 
   it("rejects unsupported event types without clearing the dead letter", async () => {
     const eventId = await createDeadLetterEvent("orders.created");
-    await expect(replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, staffSessionId: operatorSessionId, mfaVerifiedAt: now, now }))
+    await expect(replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, staffSessionId: operatorSessionId, mfaVerifiedAt: now }))
       .rejects.toBeInstanceOf(DeadLetterReplayRejectedError);
     expect(await db.outboxEvent.findUnique({
       where: { id: eventId }, select: { deadLetteredAt: true, attempts: true },
@@ -175,7 +199,7 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
         metadata: { phone_number_id: "1410689095470986", display_phone_number: "254724317010" },
       } }] }],
     } } });
-    await expect(replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, staffSessionId: operatorSessionId, mfaVerifiedAt: now, now })).rejects.toBeInstanceOf(DeadLetterReplayRejectedError);
+    await expect(replayDeadLetteredOutboxEvent(db, { eventId, actorStaffUserId: operatorId, staffSessionId: operatorSessionId, mfaVerifiedAt: now })).rejects.toBeInstanceOf(DeadLetterReplayRejectedError);
     expect((await db.outboxEvent.findUniqueOrThrow({ where: { id: eventId } })).deadLetteredAt).not.toBeNull();
   });
 
@@ -199,17 +223,66 @@ describe.skipIf(!enabled)("PostgreSQL audited dead-letter replay", () => {
       actorStaffUserId: operatorId,
       staffSessionId: revokedSession.id,
       mfaVerifiedAt: now,
-      now,
     })).rejects.toBeInstanceOf(DeadLetterReplayRejectedError);
     expect(await db.outboxEvent.findUnique({
       where: { id: eventId }, select: { deadLetteredAt: true, attempts: true },
     })).toMatchObject({ deadLetteredAt: new Date(now.getTime() - 30_000), attempts: 8 });
   });
 
+  it.each([
+    ["session", "authorization"], ["MFA", "authorization"], ["session", "dead-letter"], ["MFA", "dead-letter"],
+  ] as const)("rejects replay when %s expires while waiting for the %s row lock", async (expiring, lockedRow) => {
+    const eventId = await createDeadLetterEvent();
+    const initiallyAuthorizedEventId = await createDeadLetterEvent();
+    const deadline = new Date(Date.now() + 4_000);
+    const mfaVerifiedAt = expiring === "MFA" ? new Date(deadline.getTime() - 5 * 60_000) : new Date();
+    if (expiring === "MFA") await db.staffMfaCredential.update({ where: { staffUserId: operatorId }, data: { verifiedAt: mfaVerifiedAt, enabledAt: mfaVerifiedAt } });
+    const session = await db.staffSession.create({ data: {
+      staffUserId: operatorId, tokenHash: createHash("sha256").update(`${stamp}-${eventId}-${expiring}`).digest("hex"),
+      mfaVerifiedAt, expiresAt: expiring === "session" ? deadline : new Date(Date.now() + 60_000),
+    } });
+    extraSessionIds.push(session.id);
+    // The same principal can replay a different event before expiry; the later
+    // refusal must therefore be caused by expiry during the lock wait.
+    expect(await replayDeadLetteredOutboxEvent(db, { eventId: initiallyAuthorizedEventId, actorStaffUserId: operatorId, staffSessionId: session.id, mfaVerifiedAt }))
+      .toMatchObject({ eventId: initiallyAuthorizedEventId });
+    const holderDb = namedDatabase(`replay-${stamp}-holder`); const replayName = `replay-${stamp}-waiter`;
+    const replayDb = namedDatabase(replayName);
+    let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; });
+    let acquired!: (pid: number) => void; const ready = new Promise<number>((resolve) => { acquired = resolve; });
+    const holding = holderDb.$transaction(async (tx) => {
+      if (lockedRow === "authorization") {
+        await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "StaffSession" WHERE "id" = ${session.id} FOR UPDATE`);
+      } else {
+        await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "OutboxEvent" WHERE "id" = ${eventId} FOR UPDATE`);
+      }
+      const [row] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+      acquired(row.pid); await held;
+    }, { timeout: 10_000 });
+    let replaying: Promise<unknown> | undefined; let finished = false;
+    try {
+      const holderPid = await Promise.race([ready, holding.then(() => { throw new Error("The requested row lock was not held"); })]);
+      replaying = replayDeadLetteredOutboxEvent(replayDb, { eventId, actorStaffUserId: operatorId, staffSessionId: session.id, mfaVerifiedAt })
+        .then((value) => value, (error: unknown) => error).finally(() => { finished = true; });
+      await waitForSpecificTransactionBlock(replayName, holderPid, () => finished);
+      expect(Date.now()).toBeLessThan(deadline.getTime());
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, deadline.getTime() - Date.now() + 50)));
+      release(); await holding;
+      expect(await replaying).toBeInstanceOf(DeadLetterReplayRejectedError);
+      const event = await db.outboxEvent.findUniqueOrThrow({ where: { id: eventId } });
+      expect(event.deadLetteredAt).not.toBeNull(); expect(event.attempts).toBe(8);
+      expect(await db.auditEvent.count({ where: { action: "OUTBOX_EVENT_REPLAYED", entityId: eventId } })).toBe(0);
+    } finally {
+      release(); await Promise.allSettled([holding, ...(replaying ? [replaying] : [])]);
+      if (expiring === "MFA") await db.staffMfaCredential.update({ where: { staffUserId: operatorId }, data: { verifiedAt: now, enabledAt: now } });
+      await Promise.all([holderDb.$disconnect(), replayDb.$disconnect()]);
+    }
+  }, 15_000);
+
   it("rejects an operator without an enabled verified MFA credential", async () => {
     const eventId = await createDeadLetterEvent();
     await expect(replayDeadLetteredOutboxEvent(db, {
-      eventId, actorStaffUserId: unverifiedOperatorId, staffSessionId: unverifiedSessionId, mfaVerifiedAt: now, now,
+      eventId, actorStaffUserId: unverifiedOperatorId, staffSessionId: unverifiedSessionId, mfaVerifiedAt: now,
     })).rejects.toBeInstanceOf(DeadLetterReplayRejectedError);
     expect(await db.outboxEvent.findUnique({
       where: { id: eventId }, select: { deadLetteredAt: true, attempts: true },

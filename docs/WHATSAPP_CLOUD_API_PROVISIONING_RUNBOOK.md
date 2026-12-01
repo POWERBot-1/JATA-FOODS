@@ -215,11 +215,15 @@ endpoint is publicly reachable or subscribed at Meta.
   to one configured business phone, with buyer-specific contact/consent checks; it is not a general
   multi-WABA tenant model. Association between the configured phone ID and WABA must be verified at Meta.
 - STOP and send share a PostgreSQL transaction-scoped address lock; an unhandled-inbound boundary uses
-  a shared/exclusive advisory lock. The send holds a transaction across its single network call. The
-  default Graph deadline is 10 seconds and webhook ingestion permits a 20-second transaction; slow
-  callbacks may still fail or be retried. Test evidence is for the disposable local PostgreSQL fixture,
-  not hosting/proxy timeouts, production poolers, independent consent-writing paths, fleet throughput or
-  Meta latency requirements. Those require independent design and operational review before activation.
+  a shared/exclusive advisory lock. The send also locks the owner session, user and MFA rows in a fixed
+  order and rechecks authorization before its single network call. While the transaction remains
+  healthy, concurrent revocation and pause wait for those locks. Transaction expiry or connection loss
+  releases the locks even if a provider request is still unresolved; pause or revocation cannot retract
+  that request. The default Graph deadline is 10 seconds and webhook ingestion permits a 20-second
+  transaction; slow callbacks may still fail or be retried. Test evidence is for the disposable local
+  PostgreSQL fixture, not hosting/proxy timeouts, production poolers, independent consent-writing paths,
+  fleet throughput or Meta latency requirements. Those require independent design and operational review
+  before activation.
 - Audit entries are appended by these application paths, but the append-only trigger is **review-only**
   SQL, tested on the disposable CI database. It is not a production migration or proof of production
   database privileges. No Prisma schema change or deployable migration is included in this increment.
