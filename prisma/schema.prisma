@@ -1209,6 +1209,7 @@ enum CommerceSessionAssurance {
   PASSWORDLESS_VERIFIED
   MFA_VERIFIED
   PHISHING_RESISTANT
+  OIDC_VERIFIED
 }
 enum BuyerMembershipStatus {
   PENDING
@@ -1290,6 +1291,17 @@ model CommerceSession {
   whatsappLinkChallenges CommerceWhatsAppLinkChallenge[]
   @@index([principalId, expiresAt])
   @@index([expiresAt, revokedAt])
+}
+
+model CustomerOidcLoginTransaction {
+  id                 String   @id @default(cuid())
+  stateHash          String   @unique
+  browserBindingHash String
+  encryptedSecrets   String
+  expiresAt          DateTime
+  consumedAt         DateTime?
+  createdAt          DateTime @default(now())
+  @@index([expiresAt, consumedAt])
 }
 
 model CommerceTenant {
