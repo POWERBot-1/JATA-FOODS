@@ -62,16 +62,18 @@ also says app-sent echoes must be digested and displayed. Verify current details
 before deciding; none of those onboarding or synchronization requests has been made here.
 
 **Repository gap:** coexistence's `history`, `smb_app_state_sync`, `smb_message_echoes` and
-`account_update` webhooks and onboarding/synchronization flow are not implemented. The webhook
-accepts `messages` only and rejects mixed unsupported fields rather than silently discarding them.
-Coexistence must remain blocked until those paths are implemented and tested. The outbound switch also
-refuses `coexistence` or `business_app` as the configured number location. A mixed supported/unsupported
-callback is rejected in its entirety with HTTP 403; the `messages` portion is **not** persisted. Even
-a valid STOP in that mixed callback is not recorded by that delivery and does not itself block sends.
-Meta says non-200 deliveries are retried with decreasing frequency for up to seven days, after which events may be lost.
-Do not subscribe to unsupported fields or attempt coexistence before implementing them.
-This retry policy is documented by [Meta](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/overview/),
-not observed through a live callback in this session.
+`account_update` semantics and onboarding/synchronization flow are not implemented. After verifying
+its signature, the application isolates each change: only `messages` changes that independently match
+both the configured WABA and exact phone ID/display number are processed. A matching STOP is persisted
+and suppresses sends even when the same callback includes unsupported or malformed siblings. A
+phone-scoped unsupported change is retained for owner review; an unscoped fragment is **redacted**,
+counted and blocks new sends pending independent investigation. Explicitly foreign fragments are
+excluded and counted, not processed or retained. A callback with no independently matching phone is
+still refused. These are conservative single-channel controls, not general tenant isolation or
+coexistence support. Coexistence must remain blocked; the outbound switch refuses `coexistence` or
+`business_app`. Do not subscribe to unsupported fields or attempt coexistence before implementing and
+testing them. Meta documents retries for non-200 deliveries, but those retries have not been observed
+through a live callback in this session.
 
 Before considering a destructive path, the owner should independently verify backups/exports and
 Meta's current recovery instructions. A backup does not establish that chats can be restored in Cloud
@@ -155,8 +157,12 @@ ownership or payment and may change later. The owner must arrange any necessary 
 verify public resolution and a valid HTTPS certificate before deployment and webhook configuration. No DNS records have been invented or changed here.
 
 The actual repository callback route is `/api/webhooks/whatsapp`. It handles the GET challenge,
-verifies POST HMAC-SHA256 against raw bytes, checks every configured WABA entry, phone ID and number, and persists
-verified events. The application accepts bodies up to 3 MiB; upstream proxy or hosting limits have not
+verifies POST HMAC-SHA256 against raw bytes and independently scopes each processed change to the exact
+WABA, phone ID and display number. The receipt key hashes the original signed bytes, but the stored
+receipt is a scoped projection, not the raw body; foreign/unscoped content is omitted and invalid JSONB
+text may be repaired for review. The original signature cannot be reverified from this projection.
+Legacy receipts may still contain raw data. Both are sensitive and require access/retention controls.
+The application accepts bodies up to 3 MiB; upstream proxy or hosting limits have not
 been tested. The existing inbound worker route is `/api/internal/whatsapp-worker`; it requires its own
 token, explicit enablement and an approved scheduler. The repository does not establish that a deployed
 endpoint is publicly reachable or subscribed at Meta.
@@ -184,17 +190,23 @@ endpoint is publicly reachable or subscribed at Meta.
   only the 20 most recent messages, with no pagination; older items can be missed and need a separate
   operational solution before activation. A close never sends or enables automation. Existing inbound
   buyer automation remains disabled because verified buyer authority is not available. The owner-only
-  `/api/staff/whatsapp/unhandled-webhooks` endpoint indexes flagged receipts and can return the raw
-  receipt for review; the payload may contain personal data and must not be logged or shared. A
-  phone-less or malformed inbound blocks all new outbound sends because it could be an opt-out. The
-  owner must inspect it and resolve every identity and opt-out before explicitly attesting review via
-  POST `{ "hash": "<receipt hash>", "confirmedConsentAndIdentityReviewed": true, "revokeAddresses": [] }`
-  to the same endpoint. For each resolved opt-out, provide the independently verified E.164 address
-  in `revokeAddresses` (up to 20 entries, one per explicit unhandled STOP; repeated addresses are
-  permitted). Consent revocation and review are committed together. An address with no existing contact
-  or consent record, or an unresolved/over-limit batch, remains blocked for escalation; do not fabricate
-  a contact or attest an unresolved opt-out. The owner assertion is not automatic BSUID-to-phone
-  verification, and the review never grants consent. The request contains sensitive data and must not
+  `/api/staff/whatsapp/unhandled-webhooks` endpoint indexes flagged receipts and returns the stored
+  projection for review; it may contain personal data and must not be logged or shared. A phone-less,
+  malformed, unsupported, unscoped or sanitized inbound blocks all new outbound sends because it could
+  be an opt-out. Unsupported-only scoped receipts have no worker event and are not included in the
+  bounded operations receipt sample; the review index still lists them. The owner must inspect and
+  resolve every identity and opt-out before explicitly attesting review via POST
+  `{ "hash": "<receipt hash>", "confirmedConsentAndIdentityReviewed": true, "revokeAddresses": [] }`.
+  If the audit reports `unscopedCount` or `sanitizedCount`, an additional
+  `"confirmedRedactedFragmentsReviewed": true` is required: the stored projection cannot show all
+  original content, so the owner must independently investigate the missing/repaired fragments before
+  attesting. If that investigation is impossible, keep the block and escalate; no provider source of
+  the missing data is guaranteed. For each resolved opt-out, provide the independently verified E.164
+  address in `revokeAddresses` (up to 20 entries, one per explicit unhandled STOP; repeated addresses
+  are permitted). Consent revocation and review are committed together. An address with no existing
+  contact or consent record, or an unresolved/over-limit batch, remains blocked for escalation; do not
+  fabricate a contact or attest an unresolved opt-out. The owner assertion is not automatic
+  BSUID-to-phone verification, and review never grants consent. The request is sensitive and must not
   be logged. No UI for these endpoints is supplied. Existing staff-only dead-letter replay covers
   inbound worker failures.
 - The owner-only `POST /api/staff/whatsapp/templates/send` accepts an explicit approved template,

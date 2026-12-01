@@ -24,7 +24,9 @@ function setup(role = "OWNER") {
       { providerMessageId: "wamid.out", state: "failed", providerTimestamp: new Date(1795881602 * 1000), recipientE164: "+254700000001" }]) },
     outboxEvent: { findMany: vi.fn().mockResolvedValue([{ id: "event-1", processedAt: null, deadLetteredAt: now, attempts: 8, leaseExpiresAt: null, lastError: "OUTBOX_PROCESSING_FAILED" }]) },
     idempotencyRecord: { findUnique: vi.fn().mockResolvedValue(null) },
-    auditEvent: { findFirst: vi.fn().mockResolvedValue({ createdAt: now }), create: vi.fn().mockResolvedValue({ id: "audit" }) },
+    auditEvent: { findFirst: vi.fn().mockResolvedValue({ createdAt: now }),
+      findMany: vi.fn().mockResolvedValue([{ entityId: "validhash", metadata: { unsupportedScopedCount: 1, unscopedCount: 1, sanitizedCount: 1 } }]),
+      create: vi.fn().mockResolvedValue({ id: "audit" }) },
   };
   const db = { $transaction: vi.fn(async (f: (client: unknown) => unknown) => f(tx)) } as unknown as PrismaClient;
   return { db, tx };
@@ -37,6 +39,8 @@ describe("redacted WhatsApp operations sample", () => {
     expect(result.sample.scopedReceipts).toBe(1); expect(result.inbound).toMatchObject({ persisted: 1, processed: 1, optOuts: 1 });
     expect(result.deliveryStatusEvents).toMatchObject({ delivered: 1, failed: 0 });
     expect(result.queue).toMatchObject({ deadLettered: 1, withRetryAttempts: 1 });
+    expect(result.unhandled.inbound).toBe(3);
+    expect(result.unavailable).toContain("unsupported-only receipts outside this sample");
     expect(result.deadLetterEventIds).toEqual(["event-1"]);
     expect(tx.outboxEvent.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ aggregateId: { in: ["validhash"] } }) }));
     expect(tx.auditEvent.create).toHaveBeenCalledTimes(1);

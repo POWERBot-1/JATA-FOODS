@@ -31,7 +31,7 @@ export async function listUnhandledWhatsAppReceipts(db: PrismaClient, principal:
   });
 }
 
-/** The raw signed receipt may contain personal data; return it only to the owner. */
+/** The verified, possibly redacted projection may contain personal data; return it only to the owner. */
 export async function getUnhandledWhatsAppReceipt(db: PrismaClient, principal: WhatsAppOwnerSession, hash: string) {
   if (!/^[a-f0-9]{64}$/.test(hash)) throw new WhatsAppUnhandledAccessError();
   return db.$transaction(async (tx) => {
@@ -60,8 +60,10 @@ export async function acknowledgeUnhandledWhatsAppReceipt(
   hash: string,
   confirmedConsentAndIdentityReviewed: boolean,
   revokeAddresses: string[] = [],
+  confirmedRedactedFragmentsReviewed = false,
 ) {
   if (!/^[a-f0-9]{64}$/.test(hash) || confirmedConsentAndIdentityReviewed !== true ||
+      typeof confirmedRedactedFragmentsReviewed !== "boolean" ||
       !Array.isArray(revokeAddresses) || revokeAddresses.length > 20 ||
       revokeAddresses.some((address) => typeof address !== "string" || !/^\+[1-9]\d{7,14}$/.test(address))) {
     throw new WhatsAppUnhandledAccessError();
@@ -70,10 +72,21 @@ export async function acknowledgeUnhandledWhatsAppReceipt(
     await lockWhatsAppUnhandledForWrite(tx);
     if (!await isVerifiedWhatsAppOwner(tx, principal, new Date())) throw new WhatsAppUnhandledAccessError();
     const where = { entityType: "WhatsAppWebhookReceipt", entityId: hash };
-    const pending = await tx.auditEvent.findFirst({ where: { ...where, action: "WHATSAPP_UNHANDLED_WEBHOOK" }, select: { id: true } });
+    const pending = await tx.auditEvent.findFirst({ where: { ...where, action: "WHATSAPP_UNHANDLED_WEBHOOK" }, select: { id: true, metadata: true } });
     if (!pending) throw new WhatsAppUnhandledAccessError();
     const reviewed = await tx.auditEvent.findFirst({ where: { ...where, action: "WHATSAPP_UNHANDLED_REVIEWED" }, select: { id: true } });
     if (reviewed) return { hash, reviewed: true, replayed: true };
+    const metadata = pending.metadata && typeof pending.metadata === "object" && !Array.isArray(pending.metadata) ? pending.metadata : {};
+    const count = (key: string): number => {
+      const value = metadata[key];
+      if (value === undefined) return 0; // legacy receipts did not contain these fields
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new WhatsAppUnhandledAccessError();
+      return value;
+    };
+    const hasRedactedFragments = count("unscopedCount") > 0 || count("sanitizedCount") > 0;
+    // The stored projection cannot show redacted contents. The owner must
+    // explicitly attest an independent investigation, not merely review JSON.
+    if (hasRedactedFragments && !confirmedRedactedFragmentsReviewed) throw new WhatsAppUnhandledAccessError();
     // The source receipt must still exist for the owner to have reviewed it.
     const receipt = await tx.whatsAppWebhookReceipt.findUnique({ where: { payloadHash: hash }, select: { payload: true } });
     if (!receipt) throw new WhatsAppUnhandledAccessError();
@@ -92,7 +105,7 @@ export async function acknowledgeUnhandledWhatsAppReceipt(
     }
     await tx.auditEvent.create({ data: {
       actorId: principal.actorStaffUserId, action: "WHATSAPP_UNHANDLED_REVIEWED", ...where,
-      metadata: { consentAndIdentityReviewed: true, revokedAddressCount: uniqueAddresses.length },
+      metadata: { consentAndIdentityReviewed: true, redactedFragmentsReviewed: hasRedactedFragments, revokedAddressCount: uniqueAddresses.length },
     } });
     return { hash, reviewed: true, replayed: false };
   });

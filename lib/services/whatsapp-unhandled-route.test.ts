@@ -28,10 +28,11 @@ describe("unhandled WhatsApp review endpoint", () => {
     expect(mocks.acknowledge).not.toHaveBeenCalled();
     mocks.acknowledge.mockResolvedValue({ reviewed: true });
     expect((await POST(post(body))).status).toBe(200);
-    expect(mocks.acknowledge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ actorStaffUserId: "owner-1" }), body.hash, true, []);
+    expect(mocks.acknowledge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ actorStaffUserId: "owner-1" }), body.hash, true, [], false);
     expect((await POST(post({ ...body, revokeAddresses: [42] }))).status).toBe(400);
-    expect((await POST(post({ ...body, revokeAddresses: ["+12025550123"] }))).status).toBe(200);
-    expect(mocks.acknowledge).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), body.hash, true, ["+12025550123"]);
+    expect((await POST(post({ ...body, confirmedRedactedFragmentsReviewed: "true" }))).status).toBe(400);
+    expect((await POST(post({ ...body, revokeAddresses: ["+12025550123"], confirmedRedactedFragmentsReviewed: true }))).status).toBe(200);
+    expect(mocks.acknowledge).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), body.hash, true, ["+12025550123"], true);
   });
   it("returns a no-store list or detail and never echoes error text", async () => {
     mocks.list.mockResolvedValue([]); mocks.detail.mockResolvedValueOnce({ payload: { synthetic: true } });

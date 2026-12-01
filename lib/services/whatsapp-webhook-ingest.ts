@@ -4,11 +4,11 @@ import {
   JATA_FOODS_WHATSAPP_NUMBER,
   JATA_FOODS_WHATSAPP_PHONE_ID,
   JATA_FOODS_WHATSAPP_WABA_ID,
-  isExpectedWhatsAppWebhookPhone,
   normalizeWhatsAppE164,
   verifyWhatsAppWebhookSignature,
 } from "../integrations/whatsapp/cloud-api";
 import { normalizeWhatsAppWebhook } from "../integrations/whatsapp/normalize-webhook";
+import { scopeWhatsAppWebhook, type ScopedWhatsAppWebhook } from "../integrations/whatsapp/scope-webhook";
 import { lockWhatsAppUnhandledForWrite } from "./whatsapp-unhandled-boundary";
 import { lockWhatsAppAddress, revokeWhatsAppAddressConsent } from "./whatsapp-consent";
 
@@ -34,51 +34,62 @@ export async function ingestVerifiedWhatsAppWebhook(
     throw new WhatsAppWebhookIngestError("INVALID_SIGNATURE");
   }
 
-  let payload: unknown;
-  let events: ReturnType<typeof normalizeWhatsAppWebhook>;
+  let rawPayload: unknown;
   try {
-    payload = JSON.parse(Buffer.from(input.rawBody).toString("utf8"));
-    events = normalizeWhatsAppWebhook(payload);
+    // Do not silently repair invalid UTF-8 into fabricated provider data.
+    rawPayload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(input.rawBody));
   } catch {
     throw new WhatsAppWebhookIngestError("INVALID_PAYLOAD");
   }
 
-  try {
-    const businessPhone = normalizeWhatsAppE164(input.businessPhoneE164);
-    if (businessPhone !== JATA_FOODS_WHATSAPP_NUMBER ||
-        input.phoneNumberId !== JATA_FOODS_WHATSAPP_PHONE_ID || input.wabaId !== JATA_FOODS_WHATSAPP_WABA_ID ||
-        !isExpectedWhatsAppWebhookPhone(payload, input.phoneNumberId, input.wabaId, businessPhone)) {
-      throw new WhatsAppWebhookIngestError("PHONE_MISMATCH");
-    }
-  } catch (error) {
-    if (error instanceof WhatsAppWebhookIngestError) throw error;
-    throw new WhatsAppWebhookIngestError("PHONE_MISMATCH");
-  }
+  let businessPhone: string;
+  try { businessPhone = normalizeWhatsAppE164(input.businessPhoneE164); }
+  catch { throw new WhatsAppWebhookIngestError("PHONE_MISMATCH"); }
+  if (businessPhone !== JATA_FOODS_WHATSAPP_NUMBER || input.phoneNumberId !== JATA_FOODS_WHATSAPP_PHONE_ID ||
+      input.wabaId !== JATA_FOODS_WHATSAPP_WABA_ID) throw new WhatsAppWebhookIngestError("PHONE_MISMATCH");
 
+  let scoped: ScopedWhatsAppWebhook | null;
+  try { scoped = scopeWhatsAppWebhook(rawPayload, input.phoneNumberId, input.wabaId, businessPhone); }
+  catch { throw new WhatsAppWebhookIngestError("INVALID_PAYLOAD"); }
+  if (!scoped) throw new WhatsAppWebhookIngestError("PHONE_MISMATCH");
+  const payload = scoped.payload;
+  const events = normalizeWhatsAppWebhook(payload);
+  // An unsupported or unattributable change might contain an opt-out. A
+  // sanitized value also requires review; do not silently unblock sending.
+  const reviewInboundCount = events.unhandled.inbound + scoped.unsupportedScopedCount + scoped.unscopedCount + scoped.sanitizedCount;
   const payloadHash = createHash("sha256").update(input.rawBody).digest("hex");
   try {
     await db.$transaction(async (tx) => {
       // Lock before address locks, matching the outbound path. An inbound whose
       // identity cannot be resolved may be an opt-out and blocks later sends.
-      if (events.unhandled.inbound > 0) await lockWhatsAppUnhandledForWrite(tx);
+      if (reviewInboundCount > 0) await lockWhatsAppUnhandledForWrite(tx);
       await tx.whatsAppWebhookReceipt.create({
         data: { payloadHash, payload: payload as Prisma.InputJsonValue },
       });
-      await tx.outboxEvent.create({
+      // Unsupported-only scoped callbacks have no supported worker events;
+      // their receipt and review blocker are sufficient and remain durable.
+      if (scoped.messageChangeCount > 0) await tx.outboxEvent.create({
         data: {
           aggregateType: "WHATSAPP_WEBHOOK",
           aggregateId: payloadHash,
           eventType: "whatsapp.webhook.received",
-          payload: payload as Prisma.InputJsonValue,
+          payload: { receiptHash: payloadHash },
         },
       });
-      if (events.unhandled.inbound > 0 || events.unhandled.statuses > 0 || events.unhandled.other > 0) {
-        // Keep the verified raw receipt for owner review. No phone, message
-        // text, business-scoped user ID, or provider error is copied to audit.
+      if (reviewInboundCount > 0 || events.unhandled.statuses > 0 || events.unhandled.other > 0) {
+        // Only a scoped/sanitized projection is retained; audit has counts,
+        // never phone, message text, scoped user ID or provider error text.
         await tx.auditEvent.create({ data: {
           action: "WHATSAPP_UNHANDLED_WEBHOOK", entityType: "WhatsAppWebhookReceipt", entityId: payloadHash,
-          metadata: { inboundCount: events.unhandled.inbound, statusCount: events.unhandled.statuses,
-            otherCount: events.unhandled.other, explicitOptOutCount: events.unhandled.explicitOptOut },
+          metadata: { inboundCount: reviewInboundCount, statusCount: events.unhandled.statuses,
+            otherCount: events.unhandled.other, explicitOptOutCount: events.unhandled.explicitOptOut,
+            unsupportedScopedCount: scoped.unsupportedScopedCount, unscopedCount: scoped.unscopedCount,
+            sanitizedCount: scoped.sanitizedCount, foreignCount: scoped.foreignCount },
+        } });
+      } else if (scoped.foreignCount > 0) {
+        await tx.auditEvent.create({ data: {
+          action: "WHATSAPP_FOREIGN_WEBHOOK_EXCLUDED", entityType: "WhatsAppWebhookReceipt", entityId: payloadHash,
+          metadata: { foreignCount: scoped.foreignCount },
         } });
       }
 

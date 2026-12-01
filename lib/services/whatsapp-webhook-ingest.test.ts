@@ -19,6 +19,14 @@ const input = { rawBody, signatureHeader: "sha256=" + createHmac("sha256", secre
 const uniqueError = () => new Prisma.PrismaClientKnownRequestError("synthetic unique error", { code: "P2002", clientVersion: "test" });
 
 describe("webhook duplicate recognition", () => {
+  it("rejects a correctly signed body with invalid UTF-8 without touching the database", async () => {
+    const invalid = Buffer.concat([Buffer.from('{"object":"whatsapp_business_account","entry":[],"x":"'), Buffer.from([0xff]), Buffer.from('"}')]);
+    const signatureHeader = "sha256=" + createHmac("sha256", secret).update(invalid).digest("hex");
+    const db = { $transaction: vi.fn() } as unknown as PrismaClient;
+    await expect(ingestVerifiedWhatsAppWebhook(db, { ...input, rawBody: invalid, signatureHeader })).rejects.toThrow("INVALID_PAYLOAD");
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
   it("acknowledges a unique conflict only after confirming the exact receipt exists", async () => {
     const findUnique = vi.fn().mockResolvedValue({ id: "existing" });
     const db = { $transaction: vi.fn().mockRejectedValue(uniqueError()), whatsAppWebhookReceipt: { findUnique } } as unknown as PrismaClient;

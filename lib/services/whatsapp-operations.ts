@@ -49,7 +49,7 @@ export async function getWhatsAppOperationsSample(db: PrismaClient, owner: Whats
         statusKeys.add(key); statusFilters.set(key, { providerMessageId: event.providerMessageId, state: event.state, providerTimestamp: event.timestamp, recipientE164: event.recipientE164 });
       }
     }
-    const [inboundRows, statusRows, outboxRows, outboundControl, lastWorker] = await Promise.all([
+    const [inboundRows, statusRows, outboxRows, outboundControl, lastWorker, scopeAudits] = await Promise.all([
       tx.whatsAppInboundMessage.findMany({ where: { providerMessageId: { in: [...inboundIds] } },
         select: { processedAt: true, processError: true, requestsOptOut: true } }),
       tx.whatsAppDeliveryStatusEvent.findMany({ where: { OR: [...statusFilters.values()] },
@@ -60,7 +60,22 @@ export async function getWhatsAppOperationsSample(db: PrismaClient, owner: Whats
       readWhatsAppOutboundControl(tx),
       tx.auditEvent.findFirst({ where: { action: "WHATSAPP_WORKER_COMPLETED", entityType: "WhatsAppChannel", entityId: "jata-foods-approved-channel" },
         orderBy: { createdAt: "desc" }, select: { createdAt: true } }),
+      tx.auditEvent.findMany({ where: { action: "WHATSAPP_UNHANDLED_WEBHOOK", entityType: "WhatsAppWebhookReceipt",
+        entityId: { in: scoped.map((row) => row.payloadHash) } },
+        select: { entityId: true, metadata: true }, take: MAX_RECEIPTS * 4 }),
     ]);
+    // The normalizer cannot see excluded or unsupported fragments in the
+    // projected messages. Include their recorded audit counts in this sample.
+    const seenAudits = new Set<string>();
+    for (const audit of scopeAudits) {
+      if (seenAudits.has(audit.entityId)) continue;
+      seenAudits.add(audit.entityId);
+      const data = audit.metadata && typeof audit.metadata === "object" && !Array.isArray(audit.metadata) ? audit.metadata : {};
+      for (const key of ["unsupportedScopedCount", "unscopedCount", "sanitizedCount"] as const) {
+        const value = data[key];
+        if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) unhandled.inbound += value;
+      }
+    }
     const deliveries = { sent: 0, delivered: 0, read: 0, failed: 0 };
     for (const row of statusRows) {
       const key = JSON.stringify([row.providerMessageId, row.state, row.providerTimestamp.toISOString(), row.recipientE164]);
@@ -91,7 +106,7 @@ export async function getWhatsAppOperationsSample(db: PrismaClient, owner: Whats
         pending: inboundRows.filter((r) => !r.processedAt).length, withRecordedError: inboundRows.filter((r) => r.processError).length,
         optOuts: inboundRows.filter((r) => r.requestsOptOut).length },
       deliveryStatusEvents: deliveries, queue, deadLetterEventIds: outboxRows.filter((r) => !r.processedAt && r.deadLetteredAt).map((r) => r.id), unhandled,
-      unavailable: ["live connection", "full historical totals", "duplicate delivery attempts", "continuous worker health", "tenant-isolated conversation and order metrics", "outbound attempts outside this receipt sample", "incident ledger"],
+      unavailable: ["live connection", "full historical totals", "unsupported-only receipts outside this sample", "duplicate delivery attempts", "continuous worker health", "tenant-isolated conversation and order metrics", "outbound attempts outside this receipt sample", "incident ledger"],
     };
   }, { maxWait: 5000, timeout: 15_000 });
 }

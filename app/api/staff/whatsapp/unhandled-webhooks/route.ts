@@ -60,16 +60,18 @@ export async function POST(request: NextRequest) {
     if (raw === null) return json({ error: "Invalid request" }, 413);
     const body: unknown = JSON.parse(raw);
     if (!body || typeof body !== "object" || Array.isArray(body) ||
-        Object.keys(body).some((key) => !["hash", "confirmedConsentAndIdentityReviewed", "revokeAddresses"].includes(key)) ||
+        Object.keys(body).some((key) => !["hash", "confirmedConsentAndIdentityReviewed", "revokeAddresses", "confirmedRedactedFragmentsReviewed"].includes(key)) ||
         !("hash" in body) || typeof body.hash !== "string" ||
         !("confirmedConsentAndIdentityReviewed" in body) || body.confirmedConsentAndIdentityReviewed !== true ||
+        ("confirmedRedactedFragmentsReviewed" in body && typeof body.confirmedRedactedFragmentsReviewed !== "boolean") ||
         ("revokeAddresses" in body && (!Array.isArray(body.revokeAddresses) ||
           body.revokeAddresses.some((address: unknown) => typeof address !== "string")))) {
       return json({ error: "Invalid request" }, 400);
     }
     const principal = { actorStaffUserId: verified.session.staffUserId, staffSessionId: verified.session.id, mfaVerifiedAt: verified.session.mfaVerifiedAt };
     const addresses = "revokeAddresses" in body ? body.revokeAddresses as string[] : [];
-    return json(await acknowledgeUnhandledWhatsAppReceipt(db, principal, body.hash, true, addresses), 200);
+    const redactedReviewed = "confirmedRedactedFragmentsReviewed" in body && body.confirmedRedactedFragmentsReviewed === true;
+    return json(await acknowledgeUnhandledWhatsAppReceipt(db, principal, body.hash, true, addresses, redactedReviewed), 200);
   } catch {
     return json({ error: "Review unavailable" }, 409);
   }
