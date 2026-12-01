@@ -3,7 +3,6 @@ import { db } from "@/lib/db";
 import { hasStaffPermission } from "@/lib/domain/authorization";
 import { getVerifiedStaffPrincipal, hasTrustedRequestOrigin, STAFF_SESSION_COOKIE } from "@/lib/services/staff-http-auth";
 import { approveSupplierMembership, revokeSupplierMembership, type SupplierMembershipCapability, type SupplierMembershipRole } from "@/lib/services/supplier-memberships";
-import { SupplierAuthorizationRejectedError } from "@/lib/services/supplier-memberships";
 import { SupplierMembershipRejectedError } from "@/lib/services/supplier-memberships";
 
 export const runtime = "nodejs";
