@@ -34,6 +34,7 @@ describe("customer OIDC configuration boundary", () => {
     });
     for (const change of [
       { CUSTOMER_OIDC_CLIENT_ID: "" },
+      { CUSTOMER_OIDC_CLIENT_ID: "public client" },
       { CUSTOMER_OIDC_ISSUER: "http://identity.example.test/tenant" },
       { CUSTOMER_OIDC_TOKEN_ENDPOINT: "http://identity.example.test/token" },
       { CUSTOMER_OIDC_JWKS_URI: "https://user:password@example.test/keys" },
