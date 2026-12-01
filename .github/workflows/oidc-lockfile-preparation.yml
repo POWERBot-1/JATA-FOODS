@@ -1,0 +1,31 @@
+name: OIDC dependency lockfile preparation
+
+on:
+  push:
+    branches:
+      - phase-26/customer-oidc-runtime
+    paths:
+      - .github/workflows/oidc-lockfile-preparation.yml
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - name: Generate exact openid-client lockfile
+        run: npm install --package-lock-only --ignore-scripts --save-exact openid-client@6.9.1
+      - name: Validate lockfile reproducibility
+        run: npm ci --ignore-scripts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openid-client-package-lock
+          path: package-lock.json
+          if-no-files-found: error
+          retention-days: 2
