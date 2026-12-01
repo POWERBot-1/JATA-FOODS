@@ -34,7 +34,7 @@ function required(value: string | undefined): string {
 function httpsUrl(value: string): URL {
   let url: URL;
   try { url = new URL(value); } catch { throw new CustomerOidcConfigurationError(); }
-  if (url.protocol !== "https:" || url.username || url.password || url.hash ||
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
       (url.port && url.port !== "443") || url.href !== value) throw new CustomerOidcConfigurationError();
   return url;
 }
