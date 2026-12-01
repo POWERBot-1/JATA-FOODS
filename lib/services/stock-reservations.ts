@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import type { BuyerAuthorization } from "./buyer-authorization";
 import { assertBuyerAuthorizationFresh, requireLockedBuyer } from "./buyer-authorization-transaction";
+import { hasRecordedDecreaseMismatch } from "./recorded-stock-decreases";
 
 export class StockReservationRejectedError extends Error {
   constructor(message = "Stock reservation is not eligible") { super(message); this.name = "StockReservationRejectedError"; }
@@ -65,7 +66,8 @@ export async function assertLotLedger(tx: Prisma.TransactionClient, lot: LedgerL
     orderLine: { select: { productId: true, fulfilmentMode: true, order: { select: { buyerId: true } } } },
   } });
   const total = rows.reduce((sum, row) => sum.add(row.quantity), new Prisma.Decimal(0));
-  if (!lot.quantityReceived.greaterThan(0) || lot.quantityAvailable.lessThan(0) || lot.quantityReserved.lessThan(0) ||
+  if (!lot.quantityReceived.isFinite() || !lot.quantityAvailable.isFinite() || !lot.quantityReserved.isFinite() ||
+      !lot.quantityReceived.greaterThan(0) || lot.quantityAvailable.lessThan(0) || lot.quantityReserved.lessThan(0) ||
       lot.quantityAvailable.add(lot.quantityReserved).greaterThan(lot.quantityReceived) ||
       !total.equals(lot.quantityReserved) || rows.some(row => !row.quantity.greaterThan(0) ||
       row.locationId !== lot.locationId || !row.tenantId || !row.buyerId || !row.principalId ||
@@ -132,6 +134,9 @@ export async function reserveSupplierOrJataStock(
     if (input.expiresAt <= now) throw new StockReservationRejectedError("Reservation expired");
     assertEligibleLot(lot, line.productId, input.expiresAt, now, Boolean(prior));
     await assertLotLedger(tx, lot, now);
+    if (await hasRecordedDecreaseMismatch(tx, lot)) {
+      throw new StockReservationRejectedError("Lot balance conflicts with recorded stock decreases");
+    }
     const alreadyAllocated = await assertLineLedger(tx, line, actor.tenant.id, actor.tenant.buyerId, now);
     if (prior) {
       const finalNow = await assertBuyerAuthorizationFresh(tx, actor);
@@ -204,6 +209,11 @@ export async function releaseStockReservation(
       Boolean(lot.qualityReleasedAt && lot.qualityReleasedAt <= now &&
         lot.qualityReleasedByStaffUserId?.trim() && lot.qualityReleaseReference?.trim()) &&
       (!lot.product.requiresColdChain || lot.temperatureC !== null);
+    // A non-restoring release is still a safety action. A release that would
+    // add sellable stock must first pass the one-sided recorded-decrease bound.
+    if (restore && await hasRecordedDecreaseMismatch(tx, lot)) {
+      throw new StockReservationRejectedError("Lot balance conflicts with recorded stock decreases");
+    }
     await tx.stockLot.update({ where: { id: lot.id }, data: { quantityReserved: { decrement: reservation.quantity },
       ...(restore ? { quantityAvailable: { increment: reservation.quantity }, status: "AVAILABLE" as const } : expiredLot ? { status: "EXPIRED" as const } : {}) } });
     await tx.stockReservation.update({ where: { id: reservation.id }, data: { status: expired ? "EXPIRED" : "RELEASED", releasedAt: now } });

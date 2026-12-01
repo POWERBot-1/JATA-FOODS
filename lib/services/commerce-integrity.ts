@@ -2,6 +2,7 @@ import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { assertStaffAuthorizationFresh, lockStaffAuthorization, type StaffAuthorization } from "./staff-authorization-transaction";
 import { inspectOfferCapacity } from "./supplier-capacity";
 import { isSupplierReceiptCustodyAllowed } from "./supplier-custody";
+import { hasRecordedDecreaseMismatch } from "./recorded-stock-decreases";
 
 export type CommerceIntegrityIssue = { code: string; entityId: string };
 
@@ -70,6 +71,7 @@ export async function inspectCommerceOrder(tx: Prisma.TransactionClient, orderId
     const active = lot.reservations.filter(r => r.status === "ACTIVE").reduce((sum, r) => sum.add(r.quantity), new Prisma.Decimal(0));
     if (!active.equals(lot.quantityReserved) || lot.quantityAvailable.lessThan(0) || lot.quantityReserved.lessThan(0) ||
         lot.quantityAvailable.add(lot.quantityReserved).greaterThan(lot.quantityReceived)) add("LOT_BALANCE_MISMATCH", lot.id);
+    if (await hasRecordedDecreaseMismatch(tx, lot)) add("LOT_RECORDED_DECREASE_MISMATCH", lot.id);
     for (const line of order.lines) for (const r of line.stockReservations.filter(r => r.lotId === lot.id)) {
       if (lot.productId !== line.productId || r.locationId !== lot.locationId) add("RESERVATION_LOT_MISMATCH", r.id);
       if (r.status === "ACTIVE" && (lot.stockOwnerType !== "JATA" || lot.ownerSupplierId !== null ||

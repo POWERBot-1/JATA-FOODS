@@ -19,20 +19,34 @@ const stamp = randomUUID().replaceAll("-", "");
 const buyerId = `reservation_buyer_${stamp}`, tenantId = `reservation_tenant_${stamp}`;
 const principalId = `reservation_principal_${stamp}`, membershipId = `reservation_member_${stamp}`;
 const categoryId = `reservation_category_${stamp}`, productId = `reservation_product_${stamp}`;
-const locationId = `reservation_location_${stamp}`, siteId = `reservation_site_${stamp}`;
+const locationId = `reservation_location_${stamp}`, otherLocationId = `reservation_other_location_${stamp}`, siteId = `reservation_site_${stamp}`;
 const orderId = `reservation_order_${stamp}`, staffId = `reservation_staff_${stamp}`;
-const lineIds = Array.from({ length: 15 }, (_, n) => `reservation_line_${n}_${stamp}`);
-const lotIds = Array.from({ length: 15 }, (_, n) => `reservation_lot_${n}_${stamp}`);
+const lineIds = Array.from({ length: 20 }, (_, n) => `reservation_line_${n}_${stamp}`);
+const lotIds = Array.from({ length: 20 }, (_, n) => `reservation_lot_${n}_${stamp}`);
 const token = randomBytes(32).toString("base64url");
 const staffToken = randomBytes(32).toString("base64url"), staffSessionId = `reservation_staff_session_${stamp}`;
 const staffAuthorization = { sessionToken: staffToken, sessionId: staffSessionId, staffUserId: staffId, staffVersion: 0 };
+const decreaseKey = `stock_decrease_fixture_${stamp}`;
+const decreaseKeys = [decreaseKey, `stock_decrease_history_${stamp}`, `stock_decrease_safety_${stamp}`,
+  `stock_decrease_valid_${stamp}`, `stock_decrease_race_${stamp}`, `stock_decrease_nan_${stamp}`];
+let verifiedDisposable = false;
 let authorization: BuyerAuthorization;
+async function verifyDisposable() {
+  const [identity] = await db.$queryRaw<Array<{ name: string; role: string; dir: string; port: number }>>`
+    SELECT current_database() AS name, current_user AS role, current_setting('data_directory') AS dir, inet_server_port() AS port`;
+  const expectedDir = process.env.GITHUB_ACTIONS === "true" ? "/var/lib/postgresql/data" : `${process.cwd()}/node_modules/.lab/main`;
+  if (!identity || identity.name !== "jata_foods_ci" || identity.role !== "ci" || identity.dir !== expectedDir || identity.port !== 5432) {
+    throw new Error("Stock reservation integration requires the verified disposable database");
+  }
+}
 const expiry = () => new Date(Date.now() + 10 * 60_000);
 const base = (lot: number, line: number, key: string, quantityMilli = 1000) => ({ authorization, tenantId,
   lotId: lotIds[lot], orderLineId: lineIds[line], idempotencyKey: `${key}-${stamp}`, quantityMilli, expiresAt: expiry() });
 
 describe.skipIf(!enabled)("PostgreSQL buyer stock authorization and reservation integrity", () => {
   beforeAll(async () => {
+    await verifyDisposable();
+    verifiedDisposable = true;
     await db.staffUser.create({ data: { id: staffId, email: `${staffId}@example.invalid`, displayName: "fixture", role: "OWNER", status: "ACTIVE",
       commerceCapabilities: ["CAPACITY_MANAGE", "STOCK_OWNERSHIP", "STOCK_QUALITY", "STOCK_ADJUST"], mfaCredential: { create: { encryptedSecret: "fixture", encryptionKeyVersion: "fixture",
         verifiedAt: new Date(Date.now()-3600_000), enabledAt: new Date(Date.now()-3600_000) } } } });
@@ -52,6 +66,7 @@ describe.skipIf(!enabled)("PostgreSQL buyer stock authorization and reservation 
     await db.productCategory.create({ data: { id: categoryId, name: `Fixture ${stamp}`, slug: `reservation-${stamp}` } });
     await db.product.create({ data: { id: productId, categoryId, sku: productId, name: "Fixture", baseUnit: "kg", storageType: "AMBIENT", status: "ACTIVE" } });
     await db.inventoryLocation.create({ data: { id: locationId, name: "Fixture", locationType: "TEST", county: "TEST", isActive: true } });
+    await db.inventoryLocation.create({ data: { id: otherLocationId, name: "Other fixture", locationType: "TEST", county: "TEST", isActive: true } });
     await db.customerOrder.create({ data: { id: orderId, orderNumber: orderId, buyerId, deliverySiteId: siteId, status: "CONFIRMED",
       subtotal: String(lineIds.length * 5), total: String(lineIds.length * 5),
       lines: { create: lineIds.map(id => ({ id, productId, quantity: "5", unitPrice: "1", lineTotal: "5", fulfilmentMode: "JATA_STOCK" as const })) } } });
@@ -65,6 +80,9 @@ describe.skipIf(!enabled)("PostgreSQL buyer stock authorization and reservation 
     }
   });
   afterAll(async () => {
+    if (!verifiedDisposable) { await db.$disconnect(); return; }
+    await verifyDisposable();
+    await db.idempotencyRecord.deleteMany({ where: { scope: "stock.decrease.v1", key: { in: decreaseKeys } } });
     const reservations = await db.stockReservation.findMany({ where: { lotId: { in: lotIds } }, select: { id: true } });
     await db.auditEvent.deleteMany({ where: { entityType: "StockReservation", entityId: { in: reservations.map(r => r.id) } } });
     await db.auditEvent.deleteMany({ where: { entityType: "StockLot", entityId: { in: lotIds } } });
@@ -72,7 +90,7 @@ describe.skipIf(!enabled)("PostgreSQL buyer stock authorization and reservation 
     await db.stockReservation.deleteMany({ where: { lotId: { in: lotIds } } });
     await db.stockLot.deleteMany({ where: { id: { in: lotIds } } });
     await db.customerOrder.deleteMany({ where: { id: orderId } });
-    await db.inventoryLocation.deleteMany({ where: { id: locationId } });
+    await db.inventoryLocation.deleteMany({ where: { id: { in: [locationId, otherLocationId] } } });
     await db.product.deleteMany({ where: { id: productId } });
     await db.productCategory.deleteMany({ where: { id: categoryId } });
     await db.deliverySite.deleteMany({ where: { id: siteId } });
@@ -213,6 +231,100 @@ describe.skipIf(!enabled)("PostgreSQL buyer stock authorization and reservation 
     expect((await db.stockLot.findUniqueOrThrow({ where: { id: lotIds[14] } })).quantityReserved.toString()).toBe("1");
     await db.orderLine.update({ where: { id: lineIds[14] }, data: { quantity: "5" } });
   });
+  it("blocks allocating or restoring a balance inflated above its recorded decreases but permits a safety write-off", async () => {
+    const reservationRequest = base(15, 15, "recorded-decrease");
+    const reserved = await reserveSupplierOrJataStock(db, reservationRequest);
+    await recordStockDecrease(db, { lotId: lotIds[15], authorization: staffAuthorization, quantityMilli: 1000,
+      reason: "fixture damage", evidenceReference: "fixture-decrease", idempotencyKey: decreaseKeys[1] });
+    // A legacy/out-of-band change has incorrectly recreated a written-off unit.
+    await db.stockLot.update({ where: { id: lotIds[15] }, data: { quantityAvailable: "4" } });
+    await expect(reserveSupplierOrJataStock(db, base(15, 16, "recorded-decrease-overstatement")))
+      .rejects.toThrow("recorded stock decreases");
+    await expect(reserveSupplierOrJataStock(db, reservationRequest)).rejects.toThrow("recorded stock decreases");
+    const report = await reconcileCommerceOrder(db, { authorization: staffAuthorization, orderId });
+    expect(report.status).toBe("BLOCKED");
+    expect(report.issues).toContainEqual({ code: "LOT_RECORDED_DECREASE_MISMATCH", entityId: lotIds[15] });
+    await expect(releaseStockReservation(db, { authorization, tenantId, reservationId: reserved.reservationId }))
+      .rejects.toThrow("recorded stock decreases");
+    const before = await db.stockLot.findUniqueOrThrow({ where: { id: lotIds[15] } });
+    expect([before.quantityAvailable.toString(), before.quantityReserved.toString()]).toEqual(["4", "1"]);
+    expect(await db.stockReservation.count({ where: { lotId: lotIds[15] } })).toBe(1);
+    expect(await db.stockMovement.count({ where: { lotId: lotIds[15], type: "RESERVATION" } })).toBe(1);
+    expect(await db.stockMovement.count({ where: { lotId: lotIds[15], type: "RELEASE" } })).toBe(0);
+    expect(await db.auditEvent.count({ where: { entityType: "StockReservation", entityId: reserved.reservationId,
+      action: "BUYER_STOCK_RESERVATION_RELEASED" } })).toBe(0);
+    // Safety decreases are not a sellable restoration and remain possible;
+    // they are not treated as repair of the underlying history.
+    await expect(recordStockDecrease(db, { lotId: lotIds[15], authorization: staffAuthorization, quantityMilli: 500,
+      reason: "additional fixture damage", evidenceReference: "fixture-safety", idempotencyKey: decreaseKeys[2] }))
+      .resolves.toMatchObject({ quantityRemainingMilli: 3500, replayed: false });
+    // A release that cannot restore sellable inventory remains available.
+    await db.stockLot.update({ where: { id: lotIds[15] }, data: { qualityReleaseReference: null } });
+    await expect(releaseStockReservation(db, { authorization, tenantId, reservationId: reserved.reservationId }))
+      .resolves.toMatchObject({ status: "RELEASED" });
+    const after = await db.stockLot.findUniqueOrThrow({ where: { id: lotIds[15] } });
+    expect([after.quantityAvailable.toString(), after.quantityReserved.toString()]).toEqual(["3.5", "0"]);
+    const audit = await db.auditEvent.findFirstOrThrow({ where: { entityType: "StockReservation", entityId: reserved.reservationId,
+      action: "BUYER_STOCK_RESERVATION_RELEASED" } });
+    expect(audit.metadata).toMatchObject({ restoredToSellable: false });
+  });
+  it("permits valid decreases and does not assume missing quantity was restored after an ineligible release", async () => {
+    await recordStockDecrease(db, { lotId: lotIds[16], authorization: staffAuthorization, quantityMilli: 1000,
+      reason: "fixture damage", evidenceReference: "valid-decrease", idempotencyKey: decreaseKeys[3] });
+    const first = await reserveSupplierOrJataStock(db, base(16, 16, "valid-decrease"));
+    await releaseStockReservation(db, { authorization, tenantId, reservationId: first.reservationId });
+    expect((await db.stockLot.findUniqueOrThrow({ where: { id: lotIds[16] } })).quantityAvailable.toString()).toBe("4");
+    const second = await reserveSupplierOrJataStock(db, base(16, 16, "no-restore"));
+    await db.stockLot.update({ where: { id: lotIds[16] }, data: { qualityReleaseReference: null } });
+    await releaseStockReservation(db, { authorization, tenantId, reservationId: second.reservationId });
+    expect((await db.stockLot.findUniqueOrThrow({ where: { id: lotIds[16] } })).quantityAvailable.toString()).toBe("3");
+    const report = await reconcileCommerceOrder(db, { authorization: staffAuthorization, orderId });
+    expect(report.issues).not.toContainEqual({ code: "LOT_RECORDED_DECREASE_MISMATCH", entityId: lotIds[16] });
+    // Simulate externally restored fixture evidence, not a production reinspection workflow.
+    await db.stockLot.update({ where: { id: lotIds[16] }, data: { qualityReleaseReference: "fixture-quality" } });
+    await expect(reserveSupplierOrJataStock(db, base(16, 16, "less-than-received"))).resolves.toMatchObject({ status: "ACTIVE" });
+    expect((await db.stockLot.findUniqueOrThrow({ where: { id: lotIds[16] } })).quantityAvailable.toString()).toBe("2");
+  });
+  it("fails closed on ambiguous non-positive or differently located adjustment history", async () => {
+    const movement = await db.stockMovement.create({ data: { lotId: lotIds[17], locationId, type: "ADJUSTMENT",
+      quantity: "0", reference: "legacy-ambiguous" } });
+    for (const quantity of ["0", "-1"]) {
+      await db.stockMovement.update({ where: { id: movement.id }, data: { quantity } });
+      await expect(reserveSupplierOrJataStock(db, base(17, 17, `ambiguous-${quantity}`)))
+        .rejects.toThrow("recorded stock decreases");
+    }
+    // Keep the arithmetic within the bound; only the location is contradictory.
+    await db.stockLot.update({ where: { id: lotIds[17] }, data: { quantityAvailable: "4.5" } });
+    await db.stockMovement.update({ where: { id: movement.id }, data: { quantity: "0.5", locationId: otherLocationId } });
+    await expect(reserveSupplierOrJataStock(db, base(17, 17, "wrong-movement-location")))
+      .rejects.toThrow("recorded stock decreases");
+    await db.stockMovement.update({ where: { id: movement.id }, data: { locationId } });
+    await expect(reserveSupplierOrJataStock(db, base(17, 17, "valid-movement-location"))).resolves.toMatchObject({ status: "ACTIVE" });
+  });
+  it("serializes a recorded decrease against an allocation on the same lot", async () => {
+    const outcomes = await Promise.allSettled([
+      reserveSupplierOrJataStock(db, base(18, 18, "decrease-race", 4000)),
+      recordStockDecrease(db, { lotId: lotIds[18], authorization: staffAuthorization, quantityMilli: 2000,
+        reason: "fixture damage", evidenceReference: "race-decrease", idempotencyKey: decreaseKeys[4] }),
+    ]);
+    expect(outcomes.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    const lot = await db.stockLot.findUniqueOrThrow({ where: { id: lotIds[18] } });
+    const adjustments = await db.stockMovement.aggregate({ where: { lotId: lotIds[18], type: "ADJUSTMENT" }, _sum: { quantity: true } });
+    expect(lot.quantityAvailable.add(lot.quantityReserved).add(adjustments._sum.quantity ?? 0).toString()).toBe("5");
+    expect(await db.stockMovement.count({ where: { lotId: lotIds[18], type: "ADJUSTMENT" } })).toBe(outcomes[1].status === "fulfilled" ? 1 : 0);
+  });
+  it("rejects non-finite lot balances and adjustment sums", async () => {
+    // PostgreSQL numeric accepts NaN; use only this suite's synthetic IDs.
+    await db.$executeRaw`UPDATE "StockLot" SET "quantityAvailable" = 'NaN'::numeric WHERE id = ${lotIds[19]}`;
+    await expect(reserveSupplierOrJataStock(db, base(19, 19, "nan-balance"))).rejects.toThrow();
+    await expect(recordStockDecrease(db, { lotId: lotIds[19], authorization: staffAuthorization, quantityMilli: 1000,
+      reason: "fixture damage", evidenceReference: "nan-decrease", idempotencyKey: decreaseKeys[5] })).rejects.toThrow();
+    await db.stockLot.update({ where: { id: lotIds[19] }, data: { quantityAvailable: "5" } });
+    const movement = await db.stockMovement.create({ data: { lotId: lotIds[19], locationId, type: "ADJUSTMENT",
+      quantity: "1", reference: "legacy-nan" } });
+    await db.$executeRaw`UPDATE "StockMovement" SET quantity = 'NaN'::numeric WHERE id = ${movement.id}`;
+    await expect(reserveSupplierOrJataStock(db, base(19, 19, "nan-decrease"))).rejects.toThrow("recorded stock decreases");
+  });
   it("rejects another buyer's order line even with a valid bearer and capability", async () => {
     const otherBuyer = `other_buyer_${stamp}`, otherSite = `other_site_${stamp}`, otherOrder = `other_order_${stamp}`, otherLine = `other_line_${stamp}`;
     await db.buyer.create({ data: { id: otherBuyer, legalName: "Other fixture", businessType: "TEST", status: "ACTIVE" } });
@@ -289,7 +401,7 @@ describe.skipIf(!enabled)("PostgreSQL buyer stock authorization and reservation 
     await releaseQuarantinedStock(db, { lotId: lotIds[8], authorization: staffAuthorization,
       qualityReference: "fixture-quality", inspectionNotes: "Fixture inspection" });
     await recordStockDecrease(db, { lotId: lotIds[8], authorization: staffAuthorization, quantityMilli: 1000,
-      reason: "fixture damage", evidenceReference: "fixture-evidence" });
+      reason: "fixture damage", evidenceReference: "fixture-evidence", idempotencyKey: decreaseKey });
     const lot = await db.stockLot.findUniqueOrThrow({ where: { id: lotIds[8] } });
     expect([lot.stockOwnerType, lot.status, lot.quantityAvailable.toString()]).toEqual(["JATA", "AVAILABLE", "4"]);
     expect(await db.auditEvent.count({ where: { entityType: "StockLot", entityId: lot.id } })).toBe(3);
@@ -302,7 +414,7 @@ describe.skipIf(!enabled)("PostgreSQL buyer stock authorization and reservation 
     expect((await db.stockLot.findUniqueOrThrow({ where: { id: lot.id } })).quantityAvailable.toString()).toBe("0");
     await db.staffUser.update({ where: { id: staffId }, data: { commerceVersion: { increment: 1 } } });
     await expect(recordStockDecrease(db, { lotId: lotIds[8], authorization: staffAuthorization, quantityMilli: 1000,
-      reason: "fixture damage", evidenceReference: "fixture-evidence" })).rejects.toThrow();
+      reason: "fixture damage", evidenceReference: "fixture-evidence", idempotencyKey: decreaseKey })).rejects.toThrow();
   });
 
 });

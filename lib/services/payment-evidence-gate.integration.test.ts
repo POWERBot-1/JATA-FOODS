@@ -31,19 +31,23 @@ const poIds = poKinds.map(kind => id(`po_${kind}`));
 const receiptId = id("pending_receipt"), acceptedId = id("accepted_receipt"), lotId = id("lot");
 const staffToken = randomBytes(32).toString("base64url"), supplierToken = randomBytes(32).toString("base64url");
 const staffAuthorization = { sessionToken: staffToken, sessionId: staffSessionId, staffUserId: staffId, staffVersion: 0 };
+const decreaseKey = `payment_gate_decrease_${stamp}`;
 const supplierAuthorization = { sessionToken: supplierToken, sessionId: supplierSessionId, principalId,
   principalVersion: 0, membershipId, membershipVersion: 0 };
 let verifiedDisposable = false;
+async function verifyDisposable() {
+  const [identity] = await db.$queryRaw<Array<{ name: string; role: string; dir: string; port: number }>>`
+    SELECT current_database() AS name, current_user AS role, current_setting('data_directory') AS dir, inet_server_port() AS port`;
+  const expectedDir = process.env.GITHUB_ACTIONS === "true"
+    ? "/var/lib/postgresql/data" : `${process.cwd()}/node_modules/.lab/main`;
+  if (!identity || identity.name !== "jata_foods_ci" || identity.role !== "ci" || identity.dir !== expectedDir || identity.port !== 5432) {
+    throw new Error("Payment gate integration requires the verified disposable database");
+  }
+}
 
 describe.skipIf(!enabled)("unmocked payment evidence gate on disposable PostgreSQL", () => {
   beforeAll(async () => {
-    const [identity] = await db.$queryRaw<Array<{ name: string; role: string; dir: string }>>`
-      SELECT current_database() AS name, current_user AS role, current_setting('data_directory') AS dir`;
-    const expectedDir = process.env.GITHUB_ACTIONS === "true"
-      ? "/var/lib/postgresql/data" : `${process.cwd()}/node_modules/.lab/main`;
-    if (!identity || identity.name !== "jata_foods_ci" || identity.role !== "ci" || identity.dir !== expectedDir) {
-      throw new Error("Payment gate integration requires the verified disposable database");
-    }
+    await verifyDisposable();
     verifiedDisposable = true;
     const now = new Date(), past = new Date(now.getTime() - 60_000), future = new Date(now.getTime() + 86_400_000);
     await db.staffUser.create({ data: { id: staffId, email: `${staffId}@example.invalid`, displayName: "Synthetic staff",
@@ -110,6 +114,8 @@ describe.skipIf(!enabled)("unmocked payment evidence gate on disposable PostgreS
     // If identity verification failed, even scoped fixture cleanup must not run.
     if (!verifiedDisposable) { await db.$disconnect(); return; }
     try {
+      await verifyDisposable();
+      await db.idempotencyRecord.deleteMany({ where: { scope: "stock.decrease.v1", key: decreaseKey } });
       // Include generated IDs if an assertion fails after an unexpected write.
       // All lookups are scoped to this run's random fixture IDs.
       const [pos, receipts, lots] = await Promise.all([
@@ -249,8 +255,8 @@ describe.skipIf(!enabled)("unmocked payment evidence gate on disposable PostgreS
       qualityReleasedAt: new Date(Date.now() - 1000), qualityReleasedByStaffUserId: staffId, qualityReleaseReference: "legacy-fixture" } });
     try {
       await expect(recordStockDecrease(db, { lotId, authorization: staffAuthorization, quantityMilli: 1000,
-        reason: "Synthetic damaged goods", evidenceReference: "synthetic-disposal" }))
-        .resolves.toEqual({ lotId, quantityRemainingMilli: 0 });
+        reason: "Synthetic damaged goods", evidenceReference: "synthetic-disposal", idempotencyKey: decreaseKey }))
+        .resolves.toEqual({ lotId, quantityRemainingMilli: 0, replayed: false });
       expect((await db.stockLot.findUniqueOrThrow({ where: { id: lotId } })).quantityAvailable.toString()).toBe("0");
       expect(await db.auditEvent.count({ where: { entityType: "StockLot", entityId: lotId, action: "STOCK_QUANTITY_DECREASED" } })).toBe(1);
     } finally {
