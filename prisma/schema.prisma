@@ -153,6 +153,7 @@ model Buyer {
   orders        CustomerOrder[]
   quotes        Quote[]
   consents      MessagingConsent[]
+  productPrices ProductPrice[]
 }
 
 model BuyerContact {
@@ -235,6 +236,26 @@ model Product {
   quoteLines      QuoteLine[]
   purchaseLines   PurchaseOrderLine[]
   stockLots       StockLot[]
+  prices          ProductPrice[]
+}
+
+
+model ProductPrice {
+  id           String   @id @default(cuid())
+  productId    String
+  buyerId      String?
+  unitPrice    Decimal  @db.Decimal(12, 2)
+  currency     String   @default("KES")
+  minimumQty   Decimal  @default(1) @db.Decimal(12, 3)
+  validFrom    DateTime @default(now())
+  validUntil   DateTime?
+  isActive     Boolean  @default(true)
+  product      Product  @relation(fields: [productId], references: [id])
+  buyer        Buyer?   @relation(fields: [buyerId], references: [id])
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  @@index([productId, buyerId, isActive])
+  @@index([validFrom, validUntil])
 }
 
 model SupplierProduct {
