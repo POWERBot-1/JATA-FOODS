@@ -275,3 +275,15 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [ ] Add human handoff and idempotent message delivery-status reconciliation.
 - [ ] Full CI and independent security review before any customer-facing activation.
 - [ ] No live WhatsApp send, Meta number migration, production migration or deployment.
+
+
+## Phase 20 — gated WhatsApp outbox worker runtime
+- [x] Add a disabled-by-default authenticated worker endpoint with bounded batch size.
+- [x] Claim outbox events using PostgreSQL SKIP LOCKED leases; complete/reschedule only with the matching unexpired lease.
+- [x] Add bounded retry/dead-letter handling and reject unsupported event types.
+- [x] Acknowledge only webhook events whose durable receipt is present; inbox/status/opt-out persistence remains atomic in the verified webhook transaction.
+- [x] Add unit coverage for the registered event handler.
+- [ ] Disposable-PostgreSQL concurrency tests proving two workers cannot claim the same active event.
+- [ ] Monitoring, schedule configuration, dead-letter alerting and safe replay controls.
+- [ ] Buyer conversation processor, explicit quote acceptance over authenticated WhatsApp identity, human handoff and delivery-status reconciliation.
+- [ ] Keep worker disabled and live WhatsApp sending disabled until provider verification, independent review and explicit owner approval.
