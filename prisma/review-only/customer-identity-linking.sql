@@ -21,6 +21,7 @@ CREATE INDEX "CommerceEmailLoginChallenge_expiresAt_consumedAt_idx"
 CREATE TABLE "CommerceWhatsAppLinkChallenge" (
   "id" TEXT NOT NULL,
   "principalId" TEXT NOT NULL,
+  "sessionId" TEXT NOT NULL,
   "tokenHash" TEXT NOT NULL,
   "phoneE164" TEXT NOT NULL,
   "attempts" INTEGER NOT NULL DEFAULT 0,
@@ -33,11 +34,17 @@ CREATE UNIQUE INDEX "CommerceWhatsAppLinkChallenge_tokenHash_key"
   ON "CommerceWhatsAppLinkChallenge"("tokenHash");
 CREATE INDEX "CommerceWhatsAppLinkChallenge_principalId_expiresAt_consume_idx"
   ON "CommerceWhatsAppLinkChallenge"("principalId", "expiresAt", "consumedAt");
+CREATE INDEX "CommerceWhatsAppLinkChallenge_sessionId_expiresAt_consumedA_idx"
+  ON "CommerceWhatsAppLinkChallenge"("sessionId", "expiresAt", "consumedAt");
 CREATE INDEX "CommerceWhatsAppLinkChallenge_phoneE164_expiresAt_consumedA_idx"
   ON "CommerceWhatsAppLinkChallenge"("phoneE164", "expiresAt", "consumedAt");
 ALTER TABLE "CommerceWhatsAppLinkChallenge"
   ADD CONSTRAINT "CommerceWhatsAppLinkChallenge_principalId_fkey"
   FOREIGN KEY ("principalId") REFERENCES "CommercePrincipal"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "CommerceWhatsAppLinkChallenge"
+  ADD CONSTRAINT "CommerceWhatsAppLinkChallenge_sessionId_fkey"
+  FOREIGN KEY ("sessionId") REFERENCES "CommerceSession"("id")
   ON DELETE CASCADE ON UPDATE CASCADE;
 
 CREATE TABLE "CommerceWhatsAppIdentity" (

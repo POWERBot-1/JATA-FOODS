@@ -71,7 +71,7 @@ export async function getWhatsAppOperationsSample(db: PrismaClient, owner: Whats
       if (seenAudits.has(audit.entityId)) continue;
       seenAudits.add(audit.entityId);
       const data = audit.metadata && typeof audit.metadata === "object" && !Array.isArray(audit.metadata) ? audit.metadata : {};
-      for (const key of ["unsupportedScopedCount", "unscopedCount", "sanitizedCount"] as const) {
+      for (const key of ["unsupportedScopedCount", "unscopedCount", "sanitizedCount", "credentialReviewCount"] as const) {
         const value = data[key];
         if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) unhandled.inbound += value;
       }

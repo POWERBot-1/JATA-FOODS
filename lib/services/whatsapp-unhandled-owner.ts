@@ -106,7 +106,7 @@ export async function acknowledgeUnhandledWhatsAppReceipt(
       if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new WhatsAppUnhandledAccessError();
       return value;
     };
-    const hasRedactedFragments = count("unscopedCount") > 0 || count("sanitizedCount") > 0;
+    const hasRedactedFragments = count("unscopedCount") > 0 || count("sanitizedCount") > 0 || count("credentialReviewCount") > 0;
     // The stored projection cannot show redacted contents. The owner must
     // explicitly attest an independent investigation, not merely review JSON.
     if (hasRedactedFragments && !confirmedRedactedFragmentsReviewed) throw new WhatsAppUnhandledAccessError();

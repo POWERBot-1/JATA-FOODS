@@ -1245,6 +1245,7 @@ model CommerceSession {
   rotatedAt      DateTime?
   createdAt      DateTime @default(now())
   principal      CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Cascade)
+  whatsappLinkChallenges CommerceWhatsAppLinkChallenge[]
   @@index([principalId, expiresAt])
   @@index([expiresAt, revokedAt])
 }
@@ -1392,6 +1393,7 @@ model CommerceEmailLoginChallenge {
 model CommerceWhatsAppLinkChallenge {
   id          String   @id @default(cuid())
   principalId String
+  sessionId   String
   tokenHash   String   @unique
   phoneE164   String
   attempts    Int      @default(0)
@@ -1399,7 +1401,9 @@ model CommerceWhatsAppLinkChallenge {
   consumedAt  DateTime?
   createdAt   DateTime @default(now())
   principal   CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Cascade)
+  session     CommerceSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   @@index([principalId, expiresAt, consumedAt])
+  @@index([sessionId, expiresAt, consumedAt])
   @@index([phoneE164, expiresAt, consumedAt])
 }
 

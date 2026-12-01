@@ -48,12 +48,13 @@ export async function issueCommerceSession(
       select: {
         principalId: true,
         verifiedAt: true,
-        principal: { select: { id: true, kind: true, status: true } },
+        principal: { select: { id: true, kind: true, status: true, revokedAt: true, suspendedAt: true } },
       },
     });
 
     if (!mapping || mapping.verifiedAt > identity.verifiedAt ||
-        mapping.principal.kind !== "CUSTOMER" || mapping.principal.status !== "ACTIVE") {
+        mapping.principal.kind !== "CUSTOMER" || mapping.principal.status !== "ACTIVE" ||
+        mapping.principal.revokedAt || mapping.principal.suspendedAt) {
       throw new Error("Commerce identity is not eligible for a session");
     }
 
@@ -95,14 +96,15 @@ export async function resolveCommerceSession(
       assurance: true,
       expiresAt: true,
       revokedAt: true,
+      rotatedAt: true,
       authenticatedAt: true,
-      principal: { select: { status: true, kind: true } },
+      principal: { select: { status: true, kind: true, revokedAt: true, suspendedAt: true } },
     },
   });
 
-  if (!session || session.revokedAt || session.expiresAt <= now ||
+  if (!session || session.revokedAt || session.rotatedAt || session.expiresAt <= now ||
       session.authenticatedAt > now || session.principal.kind !== "CUSTOMER" ||
-      (session.principal.status !== "ACTIVE" && session.principal.status !== "PENDING")) return null;
+      session.principal.status !== "ACTIVE" || session.principal.revokedAt || session.principal.suspendedAt) return null;
 
   return {
     id: session.id,

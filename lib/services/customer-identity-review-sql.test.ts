@@ -10,6 +10,9 @@ describe("customer identity review-only SQL", () => {
       '  ON "CommerceWhatsAppLinkChallenge"("principalId", "expiresAt", "consumedAt");');
     expect(sql).toContain('CREATE INDEX "CommerceWhatsAppLinkChallenge_phoneE164_expiresAt_consumedA_idx"\n' +
       '  ON "CommerceWhatsAppLinkChallenge"("phoneE164", "expiresAt", "consumedAt");');
+    expect(sql).toContain('CREATE INDEX "CommerceWhatsAppLinkChallenge_sessionId_expiresAt_consumedA_idx"\n' +
+      '  ON "CommerceWhatsAppLinkChallenge"("sessionId", "expiresAt", "consumedAt");');
+    expect(sql).toContain('FOREIGN KEY ("sessionId") REFERENCES "CommerceSession"("id")');
     const names = [...sql.matchAll(/CREATE (?:UNIQUE )?INDEX "([^"]+)"/g)].map((match) => match[1]);
     expect(names.length).toBeGreaterThan(0);
     expect(new Set(names).size).toBe(names.length);

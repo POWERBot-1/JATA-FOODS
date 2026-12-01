@@ -59,10 +59,11 @@ describe("unhandled WhatsApp webhook review", () => {
     expect(JSON.stringify(auditCreate.mock.calls)).not.toContain(address);
   });
 
-  it("requires a separate attestation for fragments omitted or repaired in the stored projection", async () => {
+  it.each([{ unscopedCount: 1 }, { sanitizedCount: 1 }, { credentialReviewCount: 1 }])(
+    "requires independent attestation for redacted fragments %s", async (metadata) => {
     const { db, principal, auditFind, auditCreate, receiptFind } = setup();
     auditFind.mockImplementation(async ({ where }: { where: { action: string } }) =>
-      where.action === "WHATSAPP_UNHANDLED_WEBHOOK" ? { id: "pending", metadata: { unscopedCount: 1, sanitizedCount: 0 } } : null);
+      where.action === "WHATSAPP_UNHANDLED_WEBHOOK" ? { id: "pending", metadata } : null);
     receiptFind.mockResolvedValue({ payload: { object: "whatsapp_business_account", entry: [] }, receivedAt: new Date() });
     const hash = "b".repeat(64);
     await expect(acknowledgeUnhandledWhatsAppReceipt(db, principal, hash, true)).rejects.toThrow("WhatsApp review unavailable");

@@ -8,9 +8,12 @@ import {
   verifyWhatsAppWebhookSignature,
 } from "../integrations/whatsapp/cloud-api";
 import { normalizeWhatsAppWebhook } from "../integrations/whatsapp/normalize-webhook";
+import { redactWhatsAppLinkCredentials, whatsappLinkToken } from "../integrations/whatsapp/redact-link-credentials";
 import { scopeWhatsAppWebhook, type ScopedWhatsAppWebhook } from "../integrations/whatsapp/scope-webhook";
 import { lockWhatsAppUnhandledForWrite } from "./whatsapp-unhandled-boundary";
 import { lockWhatsAppAddress, revokeWhatsAppAddressConsent } from "./whatsapp-consent";
+import { completeVerifiedWhatsAppLinks, customerWhatsAppDatabaseNow, lockWhatsAppLinkAuthorities,
+  prepareWhatsAppLinkCandidates } from "./customer-whatsapp-webhook-linking";
 
 export class WhatsAppWebhookIngestError extends Error {
   constructor(readonly code: "INVALID_SIGNATURE" | "INVALID_PAYLOAD" | "PHONE_MISMATCH" | "PERSISTENCE_FAILURE") {
@@ -52,11 +55,20 @@ export async function ingestVerifiedWhatsAppWebhook(
   try { scoped = scopeWhatsAppWebhook(rawPayload, input.phoneNumberId, input.wabaId, businessPhone); }
   catch { throw new WhatsAppWebhookIngestError("INVALID_PAYLOAD"); }
   if (!scoped) throw new WhatsAppWebhookIngestError("PHONE_MISMATCH");
-  const payload = scoped.payload;
+  const rawEvents = normalizeWhatsAppWebhook(scoped.payload);
+  // The signed bytes are used only for verification/hash and never persisted.
+  // Even malformed or unsupported fragments must not retain LINK bearers.
+  const redacted = redactWhatsAppLinkCredentials(scoped.payload);
+  const payload = redacted.payload;
   const events = normalizeWhatsAppWebhook(payload);
-  // An unsupported or unattributable change might contain an opt-out. A
-  // sanitized value also requires review; do not silently unblock sending.
-  const reviewInboundCount = events.unhandled.inbound + scoped.unsupportedScopedCount + scoped.unscopedCount + scoped.sanitizedCount;
+  const nonCommandRedactions = rawEvents.inbound.filter((event) => event.text !== redacted.redactText(event.text) &&
+    !whatsappLinkToken(event.text)).length;
+  const linkCandidates = prepareWhatsAppLinkCandidates(rawEvents.inbound, events.inbound, redacted.redactText);
+  const tooManyLinks = linkCandidates.length > 128;
+  // An unsupported, unattributable, structurally altered or unusually large
+  // link fragment might contain an opt-out. Keep outbound blocked for review.
+  const reviewInboundCount = Math.max(rawEvents.unhandled.inbound, events.unhandled.inbound) + scoped.unsupportedScopedCount +
+    scoped.unscopedCount + scoped.sanitizedCount + redacted.reviewCount + nonCommandRedactions + (tooManyLinks ? 1 : 0);
   const payloadHash = createHash("sha256").update(input.rawBody).digest("hex");
   try {
     await db.$transaction(async (tx) => {
@@ -82,9 +94,10 @@ export async function ingestVerifiedWhatsAppWebhook(
         await tx.auditEvent.create({ data: {
           action: "WHATSAPP_UNHANDLED_WEBHOOK", entityType: "WhatsAppWebhookReceipt", entityId: payloadHash,
           metadata: { inboundCount: reviewInboundCount, statusCount: events.unhandled.statuses,
-            otherCount: events.unhandled.other, explicitOptOutCount: events.unhandled.explicitOptOut,
+            otherCount: events.unhandled.other, explicitOptOutCount: rawEvents.unhandled.explicitOptOut,
             unsupportedScopedCount: scoped.unsupportedScopedCount, unscopedCount: scoped.unscopedCount,
-            sanitizedCount: scoped.sanitizedCount, foreignCount: scoped.foreignCount },
+            sanitizedCount: scoped.sanitizedCount, foreignCount: scoped.foreignCount,
+            credentialReviewCount: redacted.reviewCount + nonCommandRedactions + (tooManyLinks ? 1 : 0) },
         } });
       } else if (scoped.foreignCount > 0) {
         await tx.auditEvent.create({ data: {
@@ -100,7 +113,7 @@ export async function ingestVerifiedWhatsAppWebhook(
             fromE164: event.fromE164,
             profileName: event.profileName,
             kind: event.kind,
-            text: event.text && /^LINK [A-Za-z0-9_-]{32}$/.test(event.text.trim()) ? "[WHATSAPP_LINK_CHALLENGE]" : event.text,
+            text: event.text,
             interactiveId: event.interactiveId,
             providerTimestamp: event.timestamp,
             requestsOptOut: event.requestsOptOut,
@@ -109,44 +122,17 @@ export async function ingestVerifiedWhatsAppWebhook(
         });
       }
 
-      // A link token is accepted only inside this transaction, after the
-      // raw Meta signature, WABA, phone-number ID and business-number scope passed.
-      // The sender must match the phone selected by the authenticated customer.
-      let linkedCount = 0;
-      for (const event of events.inbound) {
-        const match = event.kind === "text" ? /^LINK ([A-Za-z0-9_-]{32})$/.exec((event.text ?? "").trim()) : null;
-        if (!match) continue;
-        const tokenHash = createHash("sha256").update(match[1], "utf8").digest("hex");
-        const challenge = await tx.commerceWhatsAppLinkChallenge.findFirst({
-          where: { tokenHash, phoneE164: event.fromE164, consumedAt: null, expiresAt: { gt: new Date() }, attempts: { lt: 5 } },
-          select: { id: true, principalId: true },
-        });
-        if (!challenge) continue;
-        const consumed = await tx.commerceWhatsAppLinkChallenge.updateMany({
-          where: { id: challenge.id, tokenHash, phoneE164: event.fromE164, consumedAt: null, expiresAt: { gt: new Date() }, attempts: { lt: 5 } },
-          data: { consumedAt: new Date() },
-        });
-        if (consumed.count !== 1) continue;
-        const existing = await tx.commerceWhatsAppIdentity.findUnique({
-          where: { phoneE164: event.fromE164 }, select: { id: true, principalId: true, revokedAt: true },
-        });
-        if (!existing) {
-          await tx.commerceWhatsAppIdentity.create({
-            data: { principalId: challenge.principalId, phoneE164: event.fromE164, verifiedAt: new Date() },
-          });
-          linkedCount += 1;
-        } else if (existing.principalId === challenge.principalId) {
-          if (existing.revokedAt) await tx.commerceWhatsAppIdentity.update({
-            where: { id: existing.id }, data: { revokedAt: null, verifiedAt: new Date() },
-          });
-          linkedCount += 1;
-        }
-        // A phone already owned by another principal is never reassigned here.
-        await tx.whatsAppInboundMessage.updateMany({
-          where: { providerMessageId: event.providerMessageId, processedAt: null },
-          data: { processedAt: new Date() },
-        });
-      }
+      // Link proof is considered only after signature and exact channel scope.
+      // Lock sessions/principals first, then acquire the union of link and STOP
+      // sender locks in one stable order. Redacted structural anomalies never link.
+      const optOutSenders = [...new Set([
+        ...rawEvents.inbound.filter((event) => event.requestsOptOut).map((event) => event.fromE164),
+        ...rawEvents.unhandledOptOutAddresses,
+      ])].sort();
+      const prepared = await lockWhatsAppLinkAuthorities(tx,
+        redacted.reviewCount > 0 || tooManyLinks ? [] : linkCandidates);
+      for (const address of [...new Set([...optOutSenders, ...prepared.addresses])].sort()) await lockWhatsAppAddress(tx, address);
+      const { linkedCount, mustCommitBefore } = await completeVerifiedWhatsAppLinks(tx, prepared);
       if (linkedCount > 0) {
         await tx.auditEvent.create({ data: {
           action: "CUSTOMER_WHATSAPP_IDENTITY_LINKED", entityType: "WhatsAppIdentityLink",
@@ -154,25 +140,15 @@ export async function ingestVerifiedWhatsAppWebhook(
         } });
       }
 
-      // STOP-style requests revoke the sender address across every matching
-      // consent record, even if the phone is shared by multiple buyer accounts.
-      // This avoids sending to an opted-out number when identity is ambiguous.
-      const optOutSenders = [...new Set([
-        ...events.inbound.filter((event) => event.requestsOptOut).map((event) => event.fromE164),
-        ...events.unhandledOptOutAddresses,
-      ])];
-      // Use the same transaction-scoped sender lock as inbound processing.
-      // Sorting provides a stable lock acquisition order for multi-sender payloads.
-      optOutSenders.sort();
+      // STOP still revokes every matching consent even if identity is ambiguous.
       for (const address of optOutSenders) {
-        await lockWhatsAppAddress(tx, address);
         await revokeWhatsAppAddressConsent(tx, address, "WHATSAPP_INBOUND_OPT_OUT", new Date());
       }
       if (optOutSenders.length > 0) {
         // A receipt-correlated audit contains counts only, never addresses or text.
         await tx.auditEvent.create({ data: {
           action: "WHATSAPP_INBOUND_OPT_OUT", entityType: "WhatsAppWebhookReceipt", entityId: payloadHash,
-          metadata: { addressCount: optOutSenders.length, malformedAddressCount: events.unhandledOptOutAddresses.length },
+          metadata: { addressCount: optOutSenders.length, malformedAddressCount: rawEvents.unhandledOptOutAddresses.length },
         } });
       }
 
@@ -187,6 +163,11 @@ export async function ingestVerifiedWhatsAppWebhook(
           })),
           skipDuplicates: true,
         });
+      }
+      if (mustCommitBefore && await customerWhatsAppDatabaseNow(tx) >= mustCommitBefore) {
+        // Roll back links and the receipt together; the provider can retry and
+        // an expired challenge will then be ignored without losing any STOP.
+        throw new Error("WhatsApp link authorization expired");
       }
     }, { maxWait: 5000, timeout: 20_000 });
   } catch (error) {

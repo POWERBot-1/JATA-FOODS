@@ -83,6 +83,25 @@ describe("commerce session lifecycle", () => {
     });
   });
 
+  it("rejects pending, suspended, revoked and rotated customer authority", async () => {
+    const token = createCommerceSessionToken();
+    const base = { id: "session_1", principalId: "principal_1", assurance: "PASSWORDLESS_VERIFIED",
+      expiresAt: new Date(now.getTime() + 1000), revokedAt: null, rotatedAt: null,
+      authenticatedAt: new Date(now.getTime() - 1000),
+      principal: { status: "ACTIVE", kind: "CUSTOMER", revokedAt: null, suspendedAt: null } };
+    for (const change of [
+      { principal: { ...base.principal, status: "PENDING" } },
+      { principal: { ...base.principal, revokedAt: now } },
+      { principal: { ...base.principal, suspendedAt: now } },
+      { rotatedAt: now },
+      { revokedAt: now },
+    ]) {
+      const { db } = mockDb();
+      db.commerceSession.findUnique.mockResolvedValue({ ...base, ...change });
+      expect(await resolveCommerceSession(db as never, token, now)).toBeNull();
+    }
+  });
+
   it("rejects malformed credentials without querying the database", async () => {
     const { db } = mockDb();
     expect(await resolveCommerceSession(db as never, "not-a-token", now)).toBeNull();

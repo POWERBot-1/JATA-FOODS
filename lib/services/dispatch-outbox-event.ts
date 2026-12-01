@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { PrismaClient } from "@/generated/prisma/client";
 import type { ClaimedOutboxEvent } from "./outbox-lease";
 import { isExpectedWhatsAppWebhookPhone, JATA_FOODS_WHATSAPP_NUMBER, JATA_FOODS_WHATSAPP_PHONE_ID, JATA_FOODS_WHATSAPP_WABA_ID } from "../integrations/whatsapp/cloud-api";
@@ -9,6 +10,10 @@ export class UnsupportedOutboxEventError extends Error {
     super(`Unsupported outbox event type: ${eventType}`);
     this.name = "UnsupportedOutboxEventError";
   }
+}
+
+function contentDigest(value: string | null): string | null {
+  return value === null ? null : createHash("sha256").update(value, "utf8").digest("hex");
 }
 
 /**
@@ -46,25 +51,28 @@ export async function dispatchOutboxEvent(
     const expected = { fromE164: inbound.fromE164, kind: inbound.kind, text: inbound.text, interactiveId: inbound.interactiveId,
       providerTimestamp: inbound.timestamp, requestsOptOut: inbound.requestsOptOut };
     try {
-      // Link challenges are atomically consumed by the verified webhook
-      // transaction. Do not reprocess their redacted token projection.
-      const stored = await db.whatsAppInboundMessage.findUnique({
-        where: { providerMessageId: inbound.providerMessageId }, select: { processedAt: true },
-      });
-      if (stored?.processedAt) continue;
+      // The receipt and inbound row use the same credential-redacted text.
+      // Always compare the complete identity/content before honoring processedAt.
       await processWhatsAppInboundMessage(db, { providerMessageId: inbound.providerMessageId, expected });
     } catch (error) {
       failed = true;
       blockedSenders.add(inbound.fromE164);
       try {
-        // A provider-ID/content collision must not mark the existing row as
-        // failed. Never persist or include message text in the error update.
+        // Even a transient read failure can precede discovery of a provider-ID
+        // collision. Match content atomically without sending plaintext to the
+        // error update or storing it in an audit/error field.
         if (!(error instanceof WhatsAppInboundIdentityConflictError)) {
-          await db.whatsAppInboundMessage.updateMany({
-            where: { providerMessageId: inbound.providerMessageId, fromE164: inbound.fromE164, kind: inbound.kind,
-              providerTimestamp: inbound.timestamp, requestsOptOut: inbound.requestsOptOut, processedAt: null },
-            data: { processError: "INBOUND_PROCESSING_FAILED" },
-          });
+          const textDigest = contentDigest(inbound.text);
+          const interactiveDigest = contentDigest(inbound.interactiveId);
+          await db.$executeRaw`
+            UPDATE "WhatsAppInboundMessage" SET "processError" = 'INBOUND_PROCESSING_FAILED'
+            WHERE "providerMessageId" = ${inbound.providerMessageId} AND "fromE164" = ${inbound.fromE164}
+              AND kind = ${inbound.kind} AND "providerTimestamp" = ${inbound.timestamp}
+              AND "requestsOptOut" = ${inbound.requestsOptOut} AND "processedAt" IS NULL
+              AND (CASE WHEN text IS NULL THEN NULL ELSE encode(sha256(convert_to(text, 'UTF8')), 'hex') END)
+                IS NOT DISTINCT FROM ${textDigest}
+              AND (CASE WHEN "interactiveId" IS NULL THEN NULL ELSE encode(sha256(convert_to("interactiveId", 'UTF8')), 'hex') END)
+                IS NOT DISTINCT FROM ${interactiveDigest}`;
         }
       } catch { /* a later outbox retry remains required */ }
     }

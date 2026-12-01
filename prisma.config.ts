@@ -1,18 +1,12 @@
 import "dotenv/config";
 import { defineConfig } from "prisma/config";
 
-// Client generation and Next.js builds do not need a live database connection.
-// Keep a deliberately non-routable local placeholder for build-time Prisma
-// config loading. Database operations still require DATABASE_URL to be set to
-// the intended database explicitly; without it, they fail against this local
-// placeholder rather than silently reaching a remote database.
-const databaseUrl =
-  process.env.DATABASE_URL ||
-  "postgresql://build:build@127.0.0.1:5432/jata_foods_build_placeholder?schema=public";
+// Client generation and builds do not need a database connection. Omit the
+// datasource entirely when no URL is configured: database commands then fail
+// explicitly rather than falling back to a potentially real local database.
+const databaseUrl = process.env.DATABASE_URL?.trim();
 
 export default defineConfig({
   schema: "prisma/schema.prisma",
-  datasource: {
-    url: databaseUrl,
-  },
+  ...(databaseUrl ? { datasource: { url: databaseUrl } } : {}),
 });

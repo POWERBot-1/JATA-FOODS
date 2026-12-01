@@ -1,29 +1,30 @@
-import { randomBytes, createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { resolveCommerceSession } from "@/lib/services/commerce-sessions";
-import { CUSTOMER_SESSION_COOKIE } from "@/lib/services/customer-http-auth";
-import { hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
 import { normalizeWhatsAppE164 } from "@/lib/integrations/whatsapp/cloud-api";
+import { BuyerAuthorizationRejectedError } from "@/lib/services/buyer-authorization-transaction";
+import { CUSTOMER_SESSION_COOKIE, hasCustomerJsonContentType, hasTrustedCustomerOrigin, readCustomerJson } from "@/lib/services/customer-http-auth";
+import { createCustomerWhatsAppLink, CustomerWhatsAppLinkError } from "@/lib/services/customer-whatsapp-linking";
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+const json = (body: unknown, status: number) => NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
 export async function POST(request: NextRequest) {
-  if (!hasTrustedRequestOrigin(request)) return NextResponse.json({ created: false }, { status: 403 });
-  const session = await resolveCommerceSession(db, request.cookies.get(CUSTOMER_SESSION_COOKIE)?.value);
-  if (!session) return NextResponse.json({ created: false }, { status: 401 });
+  if (!hasTrustedCustomerOrigin(request)) return json({ created: false }, 403);
+  if (!hasCustomerJsonContentType(request)) return json({ created: false }, 415);
+  let phoneE164: string;
   try {
-    const body = await request.json() as Record<string, unknown>;
-    if (typeof body.phoneE164 !== "string") return NextResponse.json({ created: false }, { status: 400 });
-    const phoneE164 = normalizeWhatsAppE164(body.phoneE164);
-    const existing = await db.commerceWhatsAppIdentity.findUnique({ where: { phoneE164 }, select: { principalId: true, revokedAt: true } });
-    if (existing && existing.principalId !== session.principalId && !existing.revokedAt) return NextResponse.json({ created: false, error: "Phone already linked" }, { status: 409 });
-    const token = randomBytes(24).toString("base64url");
-    const tokenHash = createHash("sha256").update(token).digest("hex");
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-    await db.$transaction(async tx => {
-      await tx.commerceWhatsAppLinkChallenge.updateMany({ where: { principalId: session.principalId, consumedAt: null }, data: { consumedAt: new Date() } });
-      await tx.commerceWhatsAppLinkChallenge.create({ data: { principalId: session.principalId, tokenHash, phoneE164, expiresAt } });
-    });
-    return NextResponse.json({ created: true, expiresAt: expiresAt.toISOString(), instruction: "Send this exact message from the WhatsApp number you are linking to the JATA FOODS WhatsApp number.", message: `LINK ${token}` }, { headers: { "Cache-Control": "no-store" } });
-  } catch { return NextResponse.json({ created: false }, { status: 400 }); }
+    const body = await readCustomerJson(request);
+    if (!body || typeof body.phoneE164 !== "string" || body.phoneE164.length > 32) return json({ created: false }, 400);
+    phoneE164 = normalizeWhatsAppE164(body.phoneE164);
+  } catch { return json({ created: false }, 400); }
+  try {
+    const result = await createCustomerWhatsAppLink(db, request.cookies.get(CUSTOMER_SESSION_COOKIE)?.value ?? "", phoneE164);
+    return json({ created: true, expiresAt: result.expiresAt.toISOString(),
+      instruction: "Send this exact message from the WhatsApp number you are linking to the JATA FOODS WhatsApp number.", message: result.message }, 200);
+  } catch (error) {
+    if (error instanceof BuyerAuthorizationRejectedError) return json({ created: false }, 401);
+    if (error instanceof CustomerWhatsAppLinkError) return json({ created: false }, error.code === "DISABLED" ? 503 : 429);
+    return json({ created: false }, 503);
+  }
 }

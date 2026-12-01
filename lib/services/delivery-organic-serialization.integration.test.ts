@@ -25,12 +25,12 @@ import { isTransactionConflict } from "./transaction-conflict";
 // real PrismaClient over the same supported PrismaPg adapter, differing only in
 // carrying an application_name so the barrier can observe this transaction's own
 // backend. No test-only retry implementation exists in this file.
+const BASE = "postgresql://ci:ci@127.0.0.1:5432/jata_foods_ci?schema=public";
 const db = createDbClient();
-const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
+const enabled = process.env.JATA_FOODS_INTEGRATION === "1" && process.env.DATABASE_URL === BASE;
 const tag = randomUUID();
 const now = new Date("2026-11-28T12:00:00.000Z");
 const later = (ms: number) => new Date(now.getTime() + ms);
-const BASE = "postgresql://ci:ci@127.0.0.1:5432/jata_foods_ci?schema=public";
 
 type Observed = { op: string; ok: boolean; code?: string; error?: unknown };
 
@@ -107,13 +107,14 @@ async function until(condition: () => boolean, timeoutMs = 5000) {
   return condition();
 }
 
-async function waitUntilBlocked(observer: Client, applicationName: string, timeoutMs = 15000) {
+async function waitUntilBlocked(observer: Client, applicationName: string, timeoutMs = 15000, blockerPid: number | null = null) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const row = await observer.query(
       `SELECT 1 FROM pg_stat_activity
-        WHERE application_name = $1 AND wait_event_type = 'Lock' AND state = 'active' LIMIT 1`,
-      [applicationName]);
+        WHERE application_name = $1 AND wait_event_type = 'Lock' AND state = 'active'
+          AND ($2::integer IS NULL OR $2::integer = ANY(pg_blocking_pids(pid))) LIMIT 1`,
+      [applicationName, blockerPid]);
     if (row.rowCount) return true;
     if (Date.now() % 2000 < 15) {
       const all = await observer.query(`SELECT left(application_name,26) a, state, wait_event_type w FROM pg_stat_activity WHERE datname='jata_foods_ci' AND pid<>pg_backend_pid()`);
@@ -126,11 +127,19 @@ async function waitUntilBlocked(observer: Client, applicationName: string, timeo
 
 describe.skipIf(!enabled)("organic PostgreSQL serialization conflict through the production retry loop", () => {
   let buyerId = "", tenantId = "", siteId = "", productId = "", categoryId = "", staffId = "", sessionId = "", driverId = "";
+  let verifiedDisposable = false;
   const orders: string[] = [];
   const extraDisconnects: (() => Promise<void>)[] = [];
   const actor = () => ({ tenantId, actorStaffUserId: staffId, staffSessionId: sessionId, mfaVerifiedAt: now, now });
 
   beforeAll(async () => {
+    const [identity] = await db.$queryRaw<Array<{ name: string; role: string; dir: string; port: number }>>`
+      SELECT current_database() AS name, current_user AS role, current_setting('data_directory') AS dir, inet_server_port() AS port`;
+    const expectedDir = process.env.GITHUB_ACTIONS === "true" ? "/var/lib/postgresql/data" : `${process.cwd()}/node_modules/.lab/main`;
+    if (!identity || identity.name !== "jata_foods_ci" || identity.role !== "ci" || identity.dir !== expectedDir || identity.port !== 5432) {
+      throw new Error("Not the disposable organic-serialization test database");
+    }
+    verifiedDisposable = true;
     enableDeliveryTestEnvironment();
     staffId = (await db.staffUser.create({ data: {
       email: `organic-${tag}@example.invalid`, displayName: "Organic operator", role: "OPERATIONS", status: "ACTIVE", mfaEnforced: true,
@@ -178,7 +187,7 @@ describe.skipIf(!enabled)("organic PostgreSQL serialization conflict through the
     // Each case must start from a clean delivery state: a driver may hold only one
     // active assignment, so a leftover ACCEPTED row from a previous case would make
     // the next offer fail for a reason unrelated to what is being tested.
-    if (!orders.length) return;
+    if (!verifiedDisposable || !orders.length) return;
     await db.deliveryTrackingEvent.deleteMany({ where: { delivery: { orderId: { in: orders } } } }).catch(() => {});
     // Only this fixture's audit rows, identified by the fixture's own actor.
     await db.auditEvent.deleteMany({ where: { actorId: staffId } }).catch(() => {});
@@ -190,6 +199,7 @@ describe.skipIf(!enabled)("organic PostgreSQL serialization conflict through the
   }, 120000);
 
   afterAll(async () => {
+    if (!verifiedDisposable) { await db.$disconnect(); return; }
     for (const disconnect of extraDisconnects) await disconnect().catch(() => {});
     if (orders.length) {
       await db.deliveryTrackingEvent.deleteMany({ where: { delivery: { orderId: { in: orders } } } }).catch(() => {});
@@ -239,55 +249,48 @@ describe.skipIf(!enabled)("organic PostgreSQL serialization conflict through the
 
   it("aborts with a genuine 40001 produced by PostgreSQL, not by the application", async () => {
     const createdOrderId = await order();
-    const competitor = await admin();
     const applicationName = `jata_organic_raw_${randomUUID().slice(0, 8)}`;
-    const productionClient = observedClient(applicationName);
-    extraDisconnects.push(productionClient.disconnects);
+    const observed = observedClient(applicationName);
+    extraDisconnects.push(observed.disconnects);
+    const competitor = await admin();
+    let production: Promise<{ ok: boolean; code?: string; originalCode?: string }> | undefined;
     try {
       // --- competing transaction: touches the same order row, then holds it ---
       await competitor.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
       await competitor.query(
         `UPDATE "CustomerOrder" SET status = 'DISPATCHED', "updatedAt" = now() WHERE id = $1`, [createdOrderId]);
+      const [{ pid: blockerPid }] = (await competitor.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows;
 
-      // --- "production" transaction, same shape the service uses ---
-      const production = productionClient.client.$transaction(async (tx) => {
+      // Install the rejection handler immediately: the real 40001 can arrive
+      // before the observer/commit awaits return under a busy CI scheduler.
+      production = observed.client.$transaction(async (tx) => {
         const seen = await tx.customerOrder.findUnique({ where: { id: createdOrderId }, select: { status: true } });
-        // The read above established the snapshot; the write below touches the
-        // tuple the competitor changed. This is the organic rw-antidependency.
+        // The read establishes the snapshot before writing the competing tuple.
         await tx.customerOrder.update({ where: { id: createdOrderId }, data: { status: "DISPATCHED" } });
         return seen?.status ?? null;
-      }, { isolationLevel: "Serializable" as never });
-      // Attach the rejection handler immediately. PostgreSQL may abort the
-      // transaction as soon as the competing transaction commits; delaying the
-      // handler until after the barrier can surface a false unhandled rejection.
-      const outcomePromise: Promise<{ ok: boolean; code?: string; originalCode?: string }> = production.then(
-        () => ({ ok: true }),
-        error => ({
-          ok: false,
-          code: (error as { code?: string }).code,
-          originalCode: (error as { meta?: { driverAdapterError?: { cause?: { originalCode?: string } } } })
-            .meta?.driverAdapterError?.cause?.originalCode,
-        }),
-      );
+      }, { isolationLevel: "Serializable" as never }).then(() => ({ ok: true }), error => ({
+        ok: false,
+        code: (error as { code?: string }).code,
+        originalCode: (error as { meta?: { driverAdapterError?: { cause?: { originalCode?: string } } } })
+          .meta?.driverAdapterError?.cause?.originalCode,
+      }));
 
-      // Deterministic ordering: the competitor only commits once PostgreSQL shows
-      // the production transaction waiting on a lock. No sleep is used to guess.
+      // Observe this named backend waiting specifically on our competitor, not
+      // an unrelated untagged connection that happens to be blocked in CI.
       const observer = await admin();
-      try {
-        // The production transaction blocks on the row lock the competitor holds.
-        const blocked = await waitUntilBlocked(observer, applicationName);
-        expect(blocked).toBe(true);
-      } finally { await observer.end(); }
+      try { expect(await waitUntilBlocked(observer, applicationName, 15000, blockerPid)).toBe(true); }
+      finally { await observer.end(); }
       await competitor.query("COMMIT");
 
-      const outcome = await outcomePromise;
-      // PostgreSQL aborting a serializable transaction is 40001. The trigger used
-      // in the Phase 25 suite is absent: this is the server's own concurrency
-      // control, reached by two ordinary transactions.
+      const outcome = await production;
+      // PostgreSQL, not an application trigger, produced SQLSTATE 40001.
       expect(outcome.ok).toBe(false);
       expect(outcome.code).toBe("P2034");
       expect(outcome.originalCode).toBe("40001");
-    } finally { await competitor.end(); }
+    } finally {
+      await competitor.end();
+      if (production) await production;
+    }
   }, 120000);
 
   it("retries the organic abort and completes exactly one delivery transition", async () => {
@@ -296,6 +299,7 @@ describe.skipIf(!enabled)("organic PostgreSQL serialization conflict through the
     const observed = observedClient(applicationName);
     extraDisconnects.push(observed.disconnects);
     const competitor = await admin();
+    let transition: ReturnType<typeof transitionDelivery> | undefined;
     try {
       // The competitor pre-empts the FIRST attempt only: it holds the order row
       // while attempt 1 runs, then commits. Attempt 2 runs with no competitor and
@@ -303,15 +307,17 @@ describe.skipIf(!enabled)("organic PostgreSQL serialization conflict through the
       await competitor.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
       await competitor.query(
         `UPDATE "CustomerOrder" SET status = 'READY_FOR_DISPATCH', "updatedAt" = now() WHERE id = $1`, [orderId]);
+      const [{ pid: blockerPid }] = (await competitor.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows;
 
-      const transition = transitionDelivery(observed.client, {
+      transition = transitionDelivery(observed.client, {
         tenantId, actorStaffUserId: staffId, staffSessionId: sessionId, mfaVerifiedAt: now, now,
         deliveryId, assignmentId, action: "PICK_UP",
       });
+      void transition.catch(() => {});
 
       const observer = await admin();
       let blocked = false;
-      try { blocked = await waitUntilBlocked(observer, applicationName); }
+      try { blocked = await waitUntilBlocked(observer, applicationName, 15000, blockerPid); }
       finally { await observer.end(); }
       // Attempt 1 demonstrably reached the database and waited on the conflict.
       expect(blocked).toBe(true);
@@ -341,7 +347,10 @@ describe.skipIf(!enabled)("organic PostgreSQL serialization conflict through the
       // committed - both were seen executing through the same client.
       expect(observed.aborts().length).toBeGreaterThanOrEqual(1);
       expect(observed.observed.some(entry => entry.ok)).toBe(true);
-    } finally { await competitor.end(); }
+    } finally {
+      await competitor.end();
+      if (transition) await Promise.allSettled([transition]);
+    }
   }, 180000);
 
   it("replays the same request idempotently after the organic retry", async () => {
@@ -367,24 +376,29 @@ describe.skipIf(!enabled)("organic PostgreSQL serialization conflict through the
     const observed = observedClient(applicationName);
     extraDisconnects.push(observed.disconnects);
     const competitor = await admin();
+    let first: ReturnType<typeof transitionDelivery> | undefined;
+    let duplicate: ReturnType<typeof transitionDelivery> | undefined;
     try {
       await competitor.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
       await competitor.query(
         `UPDATE "CustomerOrder" SET status = 'READY_FOR_DISPATCH', "updatedAt" = now() WHERE id = $1`, [orderId]);
 
+      const [{ pid: blockerPid }] = (await competitor.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows;
       const payload = {
         tenantId, actorStaffUserId: staffId, staffSessionId: sessionId, mfaVerifiedAt: now, now,
         deliveryId, assignmentId, action: "PICK_UP" as const,
       };
-      const first = transitionDelivery(observed.client, payload);
+      first = transitionDelivery(observed.client, payload);
+      void first.catch(() => {});
       const observer = await admin();
       let blocked = false;
-      try { blocked = await waitUntilBlocked(observer, applicationName); }
+      try { blocked = await waitUntilBlocked(observer, applicationName, 15000, blockerPid); }
       finally { await observer.end(); }
       expect(blocked).toBe(true);
 
       // A duplicate arrives while the first attempt is still blocked.
-      const duplicate = transitionDelivery(db, payload);
+      duplicate = transitionDelivery(db, payload);
+      void duplicate.catch(() => {});
       await competitor.query("COMMIT");
 
       const outcomes = await Promise.all([first, duplicate]);
@@ -394,7 +408,10 @@ describe.skipIf(!enabled)("organic PostgreSQL serialization conflict through the
       for (const outcome of outcomes) expect(outcome.status).toBe("PICKED_UP");
       expect(await db.deliveryTrackingEvent.count({ where: { deliveryId, status: "PICKED_UP" } })).toBe(1);
       expect((await db.customerOrder.findUniqueOrThrow({ where: { id: orderId } })).status).toBe("DISPATCHED");
-    } finally { await competitor.end(); }
+    } finally {
+      await competitor.end();
+      await Promise.allSettled([...(first ? [first] : []), ...(duplicate ? [duplicate] : [])]);
+    }
   }, 180000);
 
   it("retries successive organic aborts and leaves no partial state when all attempts conflict", async () => {

@@ -1,19 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { resolveCommerceSession } from "@/lib/services/commerce-sessions";
-import { CUSTOMER_SESSION_COOKIE } from "@/lib/services/customer-http-auth";
-import { hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
+import { BuyerAuthorizationRejectedError } from "@/lib/services/buyer-authorization-transaction";
+import { CUSTOMER_SESSION_COOKIE, hasTrustedCustomerOrigin } from "@/lib/services/customer-http-auth";
+import { unlinkCustomerWhatsApp } from "@/lib/services/customer-whatsapp-linking";
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+const json = (body: unknown, status: number) => NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
 export async function POST(request: NextRequest) {
-  if (!hasTrustedRequestOrigin(request)) return NextResponse.json({ revoked: false }, { status: 403 });
-  const session = await resolveCommerceSession(db, request.cookies.get(CUSTOMER_SESSION_COOKIE)?.value);
-  if (!session) return NextResponse.json({ revoked: false }, { status: 401 });
+  if (!hasTrustedCustomerOrigin(request)) return json({ revoked: false }, 403);
   try {
-    const result = await db.commerceWhatsAppIdentity.updateMany({
-      where: { principalId: session.principalId, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
-    return NextResponse.json({ revoked: true, count: result.count }, { headers: { "Cache-Control": "no-store" } });
-  } catch { return NextResponse.json({ revoked: false }, { status: 503 }); }
+    const count = await unlinkCustomerWhatsApp(db, request.cookies.get(CUSTOMER_SESSION_COOKIE)?.value ?? "");
+    return json({ revoked: true, count }, 200);
+  } catch (error) {
+    return json({ revoked: false }, error instanceof BuyerAuthorizationRejectedError ? 401 : 503);
+  }
 }
