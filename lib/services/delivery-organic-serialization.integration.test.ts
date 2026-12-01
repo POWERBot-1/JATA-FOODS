@@ -240,6 +240,9 @@ describe.skipIf(!enabled)("organic PostgreSQL serialization conflict through the
   it("aborts with a genuine 40001 produced by PostgreSQL, not by the application", async () => {
     const createdOrderId = await order();
     const competitor = await admin();
+    const applicationName = `jata_organic_raw_${randomUUID().slice(0, 8)}`;
+    const productionClient = observedClient(applicationName);
+    extraDisconnects.push(productionClient.disconnects);
     try {
       // --- competing transaction: touches the same order row, then holds it ---
       await competitor.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
@@ -247,30 +250,37 @@ describe.skipIf(!enabled)("organic PostgreSQL serialization conflict through the
         `UPDATE "CustomerOrder" SET status = 'DISPATCHED', "updatedAt" = now() WHERE id = $1`, [createdOrderId]);
 
       // --- "production" transaction, same shape the service uses ---
-      const production = db.$transaction(async (tx) => {
+      const production = productionClient.client.$transaction(async (tx) => {
         const seen = await tx.customerOrder.findUnique({ where: { id: createdOrderId }, select: { status: true } });
         // The read above established the snapshot; the write below touches the
         // tuple the competitor changed. This is the organic rw-antidependency.
         await tx.customerOrder.update({ where: { id: createdOrderId }, data: { status: "DISPATCHED" } });
         return seen?.status ?? null;
       }, { isolationLevel: "Serializable" as never });
+      // Attach the rejection handler immediately. PostgreSQL may abort the
+      // transaction as soon as the competing transaction commits; delaying the
+      // handler until after the barrier can surface a false unhandled rejection.
+      const outcomePromise: Promise<{ ok: boolean; code?: string; originalCode?: string }> = production.then(
+        () => ({ ok: true }),
+        error => ({
+          ok: false,
+          code: (error as { code?: string }).code,
+          originalCode: (error as { meta?: { driverAdapterError?: { cause?: { originalCode?: string } } } })
+            .meta?.driverAdapterError?.cause?.originalCode,
+        }),
+      );
 
       // Deterministic ordering: the competitor only commits once PostgreSQL shows
       // the production transaction waiting on a lock. No sleep is used to guess.
       const observer = await admin();
       try {
         // The production transaction blocks on the row lock the competitor holds.
-        const blocked = await waitUntilBlocked(observer, "");
+        const blocked = await waitUntilBlocked(observer, applicationName);
         expect(blocked).toBe(true);
       } finally { await observer.end(); }
       await competitor.query("COMMIT");
 
-      const outcome: { ok: boolean; code?: string; originalCode?: string } = await production.then(() => ({ ok: true }), error => ({
-        ok: false,
-        code: (error as { code?: string }).code,
-        originalCode: (error as { meta?: { driverAdapterError?: { cause?: { originalCode?: string } } } })
-          .meta?.driverAdapterError?.cause?.originalCode,
-      }));
+      const outcome = await outcomePromise;
       // PostgreSQL aborting a serializable transaction is 40001. The trigger used
       // in the Phase 25 suite is absent: this is the server's own concurrency
       // control, reached by two ordinary transactions.
