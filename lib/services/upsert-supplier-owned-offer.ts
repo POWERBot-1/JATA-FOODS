@@ -47,13 +47,16 @@ export async function upsertSupplierOwnedOffer(
     try {
       return await db.$transaction(async tx => {
         // Lock and re-read every authority source in the same transaction as the write.
+        const sessionRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "CommerceSession" WHERE id = ${input.session.id} FOR SHARE`;
         const principalRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "CommercePrincipal" WHERE id = ${input.session.principalId} FOR UPDATE`;
         const supplierRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Supplier" WHERE id = ${input.session.supplierId} FOR UPDATE`;
         const membershipRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "SupplierMembership" WHERE id = ${input.session.membership.membershipId} FOR UPDATE`;
-        if (principalRows.length !== 1 || supplierRows.length !== 1 || membershipRows.length !== 1) {
+        if (sessionRows.length !== 1 || principalRows.length !== 1 || supplierRows.length !== 1 || membershipRows.length !== 1) {
           throw new SupplierOwnedOfferRejectedError();
         }
-        const [principal, supplier, membership] = await Promise.all([
+        const [commerceSession, principal, supplier, membership] = await Promise.all([
+          tx.commerceSession.findUnique({ where: { id: input.session.id },
+            select: { id: true, principalId: true, expiresAt: true, revokedAt: true, rotatedAt: true, authenticatedAt: true } }),
           tx.commercePrincipal.findUnique({ where: { id: input.session.principalId },
             select: { id: true, kind: true, status: true, revokedAt: true, suspendedAt: true } }),
           tx.supplier.findUnique({ where: { id: input.session.supplierId },
@@ -63,7 +66,9 @@ export async function upsertSupplierOwnedOffer(
         ]);
         const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
         const now = clock?.now;
-        if (!(now instanceof Date) || !principal || principal.kind !== "SUPPLIER" || principal.status !== "ACTIVE" ||
+        if (!(now instanceof Date) || !commerceSession || commerceSession.principalId !== input.session.principalId ||
+            commerceSession.revokedAt || commerceSession.rotatedAt || commerceSession.expiresAt <= now ||
+            commerceSession.authenticatedAt > now || !principal || principal.kind !== "SUPPLIER" || principal.status !== "ACTIVE" ||
             principal.revokedAt || principal.suspendedAt || !supplier || supplier.status !== "APPROVED" ||
             !supplier.foodSafetyVerified || !supplier.foodSafetyValidUntil || supplier.foodSafetyValidUntil <= now ||
             !membership || membership.supplierId !== supplier.id || membership.principalId !== principal.id ||
