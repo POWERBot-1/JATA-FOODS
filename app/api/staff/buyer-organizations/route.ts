@@ -58,7 +58,8 @@ export async function POST(request: NextRequest) {
   const auth = await staff(request, "buyer:write");
   if ("response" in auth) return auth.response;
   if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) return json({ created: false }, 415);
-  const body = await readCustomerJson(request);
+  let body: Record<string, unknown> | null;
+  try { body = await readCustomerJson(request); } catch { return json({ created: false }, 400); }
   if (!body || typeof body.principalId !== "string" || typeof body.legalName !== "string" ||
       typeof body.businessType !== "string" || typeof body.idempotencyKey !== "string" ||
       (body.tradingName !== undefined && typeof body.tradingName !== "string") ||
@@ -81,7 +82,8 @@ export async function PATCH(request: NextRequest) {
   const auth = await staff(request, "buyer:write");
   if ("response" in auth) return auth.response;
   if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) return json({ approved: false }, 415);
-  const body = await readCustomerJson(request);
+  let body: Record<string, unknown> | null;
+  try { body = await readCustomerJson(request); } catch { return json({ approved: false }, 400); }
   const capabilities = body?.capabilities;
   if (!body || typeof body.buyerId !== "string" || typeof body.tenantId !== "string" ||
       typeof body.membershipId !== "string" || typeof body.approvalRef !== "string" ||
