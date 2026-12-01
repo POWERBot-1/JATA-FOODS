@@ -12,7 +12,7 @@ export interface StaffAuthorization {
   staffVersion: number;
 }
 export type StaffCommercePermission = "PROCUREMENT_DRAFT" | "CAPACITY_MANAGE" | "OFFER_WRITE" |
-  "RECEIPT_REVIEW" | "STOCK_OWNERSHIP" | "STOCK_QUALITY" | "STOCK_ADJUST" | "SUPPLIER_MEMBER_MANAGE";
+  "RECEIPT_REVIEW" | "STOCK_OWNERSHIP" | "STOCK_QUALITY" | "STOCK_ADJUST" | "SUPPLIER_MEMBER_MANAGE" | "BUYER_MEMBER_MANAGE";
 export interface LockedStaff {
   sessionId: string;
   sessionExpiresAt: Date;
@@ -37,7 +37,7 @@ export async function databaseClock(tx: Prisma.TransactionClient): Promise<Date>
 export async function lockStaffAuthorization(tx: Prisma.TransactionClient, authorization: StaffAuthorization,
   permission: StaffCommercePermission): Promise<LockedStaff> {
   if (!authorization || !/^[A-Za-z0-9_-]{43}$/.test(authorization.sessionToken ?? "") ||
-      !["PROCUREMENT_DRAFT", "CAPACITY_MANAGE", "OFFER_WRITE", "RECEIPT_REVIEW", "STOCK_OWNERSHIP", "STOCK_QUALITY", "STOCK_ADJUST", "SUPPLIER_MEMBER_MANAGE"].includes(permission)) {
+      !["PROCUREMENT_DRAFT", "CAPACITY_MANAGE", "OFFER_WRITE", "RECEIPT_REVIEW", "STOCK_OWNERSHIP", "STOCK_QUALITY", "STOCK_ADJUST", "SUPPLIER_MEMBER_MANAGE", "BUYER_MEMBER_MANAGE"].includes(permission)) {
     throw new StaffAuthorizationRejectedError();
   }
   const [session] = await tx.$queryRaw<Array<{ id: string; staffUserId: string; mfaVerifiedAt: Date; expiresAt: Date;
