@@ -45,21 +45,6 @@ export async function discoverCustomerOidcClient(): Promise<DiscoveredCustomerOi
   }
 }
 
-export function buildCustomerOidcAuthorizationRequest(
-  discovered: DiscoveredCustomerOidcClient,
-  input: { state: string; nonce: string; codeVerifier: string },
-): URL {
-  try {
-    const challenge = oidc.calculatePKCECodeChallenge(input.codeVerifier);
-    // The challenge calculation is asynchronous; callers should use the async
-    // helper below. This guard prevents accidental use of an unresolved value.
-    void challenge;
-    throw new CustomerOidcProviderUnavailableError();
-  } catch {
-    throw new CustomerOidcProviderUnavailableError();
-  }
-}
-
 export async function createCustomerOidcAuthorizationUrl(
   discovered: DiscoveredCustomerOidcClient,
   input: { state: string; nonce: string; codeVerifier: string },
