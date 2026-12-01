@@ -12,11 +12,16 @@ const session = {
 function setup() {
   const tx = {
     $queryRaw: vi.fn()
+      .mockResolvedValueOnce([{ id: "session_1" }])
       .mockResolvedValueOnce([{ id: "principal_1" }])
       .mockResolvedValueOnce([{ id: "supplier_1" }])
       .mockResolvedValueOnce([{ id: "membership_1" }])
       .mockResolvedValueOnce([{ now }])
       .mockResolvedValueOnce([{ now }]),
+    commerceSession: { findUnique: vi.fn().mockResolvedValue({
+      id: "session_1", principalId: "principal_1", expiresAt: new Date(now.getTime() + 60_000),
+      revokedAt: null, rotatedAt: null, authenticatedAt: new Date(now.getTime() - 60_000),
+    }) },
     commercePrincipal: { findUnique: vi.fn().mockResolvedValue({
       id: "principal_1", kind: "SUPPLIER", status: "ACTIVE", revokedAt: null, suspendedAt: null,
     }) },
