@@ -47,11 +47,9 @@ export async function upsertSupplierOwnedOffer(
     try {
       return await db.$transaction(async tx => {
         // Lock and re-read every authority source in the same transaction as the write.
-        const [principalRows, supplierRows, membershipRows] = await Promise.all([
-          tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "CommercePrincipal" WHERE id = ${input.session.principalId} FOR UPDATE`,
-          tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Supplier" WHERE id = ${input.session.supplierId} FOR UPDATE`,
-          tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "SupplierMembership" WHERE id = ${input.session.membership.membershipId} FOR UPDATE`,
-        ]);
+        const principalRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "CommercePrincipal" WHERE id = ${input.session.principalId} FOR UPDATE`;
+        const supplierRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Supplier" WHERE id = ${input.session.supplierId} FOR UPDATE`;
+        const membershipRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "SupplierMembership" WHERE id = ${input.session.membership.membershipId} FOR UPDATE`;
         if (principalRows.length !== 1 || supplierRows.length !== 1 || membershipRows.length !== 1) {
           throw new SupplierOwnedOfferRejectedError();
         }
