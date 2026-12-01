@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { assertStaffAuthorizationFresh, lockStaffAuthorization, type StaffAuthorization } from "./staff-authorization-transaction";
 import { inspectOfferCapacity } from "./supplier-capacity";
+import { isSupplierReceiptCustodyAllowed } from "./supplier-custody";
 
 export type CommerceIntegrityIssue = { code: string; entityId: string };
 
@@ -73,7 +74,7 @@ export async function inspectCommerceOrder(tx: Prisma.TransactionClient, orderId
       if (lot.productId !== line.productId || r.locationId !== lot.locationId) add("RESERVATION_LOT_MISMATCH", r.id);
       if (r.status === "ACTIVE" && (lot.stockOwnerType !== "JATA" || lot.ownerSupplierId !== null ||
           lot.location.custodianSupplierId !== null || !lot.location.isActive || lot.product.status !== "ACTIVE" ||
-          !lot.qualityReleasedAt || !lot.qualityReleasedByStaffUserId || !lot.qualityReleaseReference ||
+          !lot.qualityReleasedAt || lot.qualityReleasedAt > now || !lot.qualityReleasedByStaffUserId?.trim() || !lot.qualityReleaseReference?.trim() ||
           (lot.product.requiresColdChain && lot.temperatureC === null) || (lot.expiryAt && lot.expiryAt <= now) ||
           !["AVAILABLE", "RESERVED"].includes(lot.status))) add("ACTIVE_LOT_INELIGIBLE", r.id);
     }
@@ -93,7 +94,7 @@ export async function inspectCommerceOrder(tx: Prisma.TransactionClient, orderId
       let accepted = 0n;
       for (const receipt of line.receipts) {
         if (receipt.supplierId !== po.supplierId || receipt.productId !== line.productId || receipt.quantityMilli <= 0n ||
-            !receipt.location.isActive || (receipt.location.custodianSupplierId !== po.supplierId && receipt.location.locationType !== "PARTNER_HUB")) {
+            !receipt.location.isActive || !isSupplierReceiptCustodyAllowed(receipt.location, po.supplierId)) {
           add("RECEIPT_SCOPE_MISMATCH", receipt.id);
         }
         if (receipt.status === "ACCEPTED") accepted += receipt.quantityMilli;

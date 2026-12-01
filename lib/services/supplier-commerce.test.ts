@@ -96,6 +96,19 @@ describe("supplier self-service commerce boundary", () => {
     })).rejects.toThrow();
     expect(tx.supplierStockReceipt.create).not.toHaveBeenCalled();
   });
+  it("does not treat another supplier's partner hub as a custody entitlement", async () => {
+    const { db, tx } = setup();
+    tx.inventoryLocation.findUnique.mockResolvedValue({
+      id: "loc1", isActive: true, locationType: "PARTNER_HUB", custodianSupplierId: "other",
+    });
+    const receipt = { supplierId: "s1", authorization, productId: "p1", locationId: "loc1", lotCode: "LOT-1", quantityMilli: 1000 };
+    await expect(submitSupplierStockReceipt(db as never, receipt)).rejects.toThrow();
+    expect(tx.supplierStockReceipt.create).not.toHaveBeenCalled();
+    tx.inventoryLocation.findUnique.mockResolvedValue({
+      id: "loc1", isActive: true, locationType: "PARTNER_HUB", custodianSupplierId: null,
+    });
+    await expect(submitSupplierStockReceipt(db as never, receipt)).resolves.toMatchObject({ status: "PENDING_REVIEW" });
+  });
   it("denies receipt submission without INVENTORY_WRITE", async () => {
     const { db, tx } = setup(["OFFER_WRITE"]);
     await expect(submitSupplierStockReceipt(db as never, {

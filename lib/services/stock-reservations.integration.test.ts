@@ -21,8 +21,8 @@ const principalId = `reservation_principal_${stamp}`, membershipId = `reservatio
 const categoryId = `reservation_category_${stamp}`, productId = `reservation_product_${stamp}`;
 const locationId = `reservation_location_${stamp}`, siteId = `reservation_site_${stamp}`;
 const orderId = `reservation_order_${stamp}`, staffId = `reservation_staff_${stamp}`;
-const lineIds = [0,1,2,3,4,5,6,7,8].map(n => `reservation_line_${n}_${stamp}`);
-const lotIds = [0,1,2,3,4,5,6,7,8].map(n => `reservation_lot_${n}_${stamp}`);
+const lineIds = Array.from({ length: 15 }, (_, n) => `reservation_line_${n}_${stamp}`);
+const lotIds = Array.from({ length: 15 }, (_, n) => `reservation_lot_${n}_${stamp}`);
 const token = randomBytes(32).toString("base64url");
 const staffToken = randomBytes(32).toString("base64url"), staffSessionId = `reservation_staff_session_${stamp}`;
 const staffAuthorization = { sessionToken: staffToken, sessionId: staffSessionId, staffUserId: staffId, staffVersion: 0 };
@@ -53,10 +53,16 @@ describe.skipIf(!enabled)("PostgreSQL buyer stock authorization and reservation 
     await db.product.create({ data: { id: productId, categoryId, sku: productId, name: "Fixture", baseUnit: "kg", storageType: "AMBIENT", status: "ACTIVE" } });
     await db.inventoryLocation.create({ data: { id: locationId, name: "Fixture", locationType: "TEST", county: "TEST", isActive: true } });
     await db.customerOrder.create({ data: { id: orderId, orderNumber: orderId, buyerId, deliverySiteId: siteId, status: "CONFIRMED",
-      subtotal: "45", total: "45", lines: { create: lineIds.map(id => ({ id, productId, quantity: "5", unitPrice: "1", lineTotal: "5", fulfilmentMode: "JATA_STOCK" as const })) } } });
-    for (const id of lotIds) await db.stockLot.create({ data: { id, productId, locationId, lotCode: id, stockOwnerType: "JATA",
-      quantityReceived: "5", quantityAvailable: "5", status: "AVAILABLE", expiryAt: new Date(Date.now()+86400_000),
-      qualityReleasedAt: new Date(Date.now()-1000), qualityReleasedByStaffUserId: staffId, qualityReleaseReference: "fixture-quality" } });
+      subtotal: String(lineIds.length * 5), total: String(lineIds.length * 5),
+      lines: { create: lineIds.map(id => ({ id, productId, quantity: "5", unitPrice: "1", lineTotal: "5", fulfilmentMode: "JATA_STOCK" as const })) } } });
+    for (const id of lotIds) {
+      const quarantined = id === lotIds[8];
+      await db.stockLot.create({ data: { id, productId, locationId, lotCode: id, stockOwnerType: quarantined ? "UNCLASSIFIED" : "JATA",
+        quantityReceived: "5", quantityAvailable: quarantined ? "0" : "5", status: quarantined ? "QUARANTINE" : "AVAILABLE",
+        expiryAt: new Date(Date.now()+86400_000), qualityReleasedAt: quarantined ? null : new Date(Date.now()-1000),
+        qualityReleasedByStaffUserId: quarantined ? null : staffId, qualityReleaseReference: quarantined ? null : "fixture-quality" } });
+      if (quarantined) await db.stockMovement.create({ data: { lotId: id, locationId, type: "RECEIPT", quantity: "5", reference: `fixture-receipt-${stamp}` } });
+    }
   });
   afterAll(async () => {
     const reservations = await db.stockReservation.findMany({ where: { lotId: { in: lotIds } }, select: { id: true } });
@@ -162,6 +168,51 @@ describe.skipIf(!enabled)("PostgreSQL buyer stock authorization and reservation 
     const lot = await db.stockLot.findUniqueOrThrow({ where: { id: lotIds[7] } });
     expect(lot.status).toBe("EXPIRED"); expect(lot.quantityAvailable.toString()).toBe("4");
   });
+  it("never restores sellable quantity when quality or cold-chain evidence has become ineligible", async () => {
+    const mutations = [
+      { qualityReleaseReference: "  " },
+      { qualityReleasedAt: new Date(Date.now() + 86400_000) },
+      { qualityReleasedByStaffUserId: null },
+      { temperatureC: null },
+    ];
+    for (let i = 0; i < mutations.length; i++) {
+      const index = i + 9;
+      const reserved = await reserveSupplierOrJataStock(db, base(index, index, `ineligible-release-${i}`));
+      await db.stockLot.update({ where: { id: lotIds[index] }, data: mutations[i] });
+      if (i === 3) await db.product.update({ where: { id: productId }, data: { requiresColdChain: true } });
+      try {
+        await releaseStockReservation(db, { authorization, tenantId, reservationId: reserved.reservationId });
+        const lot = await db.stockLot.findUniqueOrThrow({ where: { id: lotIds[index] } });
+        expect(lot.quantityAvailable.toString()).toBe("4");
+        expect(lot.quantityReserved.toString()).toBe("0");
+        const audit = await db.auditEvent.findFirstOrThrow({ where: { entityType: "StockReservation", entityId: reserved.reservationId,
+          action: "BUYER_STOCK_RESERVATION_RELEASED" } });
+        expect(audit.metadata).toMatchObject({ restoredToSellable: false });
+      } finally {
+        if (i === 3) await db.product.update({ where: { id: productId }, data: { requiresColdChain: false } });
+      }
+    }
+  });
+  it("blocks release instead of silently correcting corrupt lot or line balances", async () => {
+    const lotReservation = await reserveSupplierOrJataStock(db, base(13, 13, "bad-lot-balance"));
+    await db.stockLot.update({ where: { id: lotIds[13] }, data: { quantityAvailable: "5" } });
+    await expect(releaseStockReservation(db, { authorization, tenantId, reservationId: lotReservation.reservationId }))
+      .rejects.toThrow("ledger does not reconcile");
+    expect((await db.stockReservation.findUniqueOrThrow({ where: { id: lotReservation.reservationId } })).status).toBe("ACTIVE");
+    expect((await db.stockLot.findUniqueOrThrow({ where: { id: lotIds[13] } })).quantityAvailable.toString()).toBe("5");
+    await db.stockLot.update({ where: { id: lotIds[13] }, data: { quantityAvailable: "4" } });
+    await db.stockReservation.update({ where: { id: lotReservation.reservationId }, data: { expiresAt: new Date(Date.now()-1000) } });
+    await expect(reserveSupplierOrJataStock(db, base(0, 13, "expired-on-another-lot"))).rejects.toThrow("Order line reservation ledger");
+    expect((await releaseStockReservation(db, { authorization, tenantId, reservationId: lotReservation.reservationId })).status).toBe("EXPIRED");
+
+    const lineReservation = await reserveSupplierOrJataStock(db, base(14, 14, "bad-line-balance"));
+    await db.orderLine.update({ where: { id: lineIds[14] }, data: { quantity: "0.5" } });
+    await expect(releaseStockReservation(db, { authorization, tenantId, reservationId: lineReservation.reservationId }))
+      .rejects.toThrow("Order line reservation ledger");
+    expect((await db.stockReservation.findUniqueOrThrow({ where: { id: lineReservation.reservationId } })).status).toBe("ACTIVE");
+    expect((await db.stockLot.findUniqueOrThrow({ where: { id: lotIds[14] } })).quantityReserved.toString()).toBe("1");
+    await db.orderLine.update({ where: { id: lineIds[14] }, data: { quantity: "5" } });
+  });
   it("rejects another buyer's order line even with a valid bearer and capability", async () => {
     const otherBuyer = `other_buyer_${stamp}`, otherSite = `other_site_${stamp}`, otherOrder = `other_order_${stamp}`, otherLine = `other_line_${stamp}`;
     await db.buyer.create({ data: { id: otherBuyer, legalName: "Other fixture", businessType: "TEST", status: "ACTIVE" } });
@@ -232,8 +283,6 @@ describe.skipIf(!enabled)("PostgreSQL buyer stock authorization and reservation 
   }, 20000);
 
   it("requires explicit staff bearer grants for ownership, quality and stock adjustment writers", async () => {
-    await db.stockLot.update({ where: { id: lotIds[8] }, data: { status: "QUARANTINE", stockOwnerType: "UNCLASSIFIED", quantityAvailable: 0,
-      qualityReleasedAt: null, qualityReleasedByStaffUserId: null, qualityReleaseReference: null } });
     await expect(classifyStockLotOwnership(db, { lotId: lotIds[8], ownerType: "JATA",
       authorization: { ...staffAuthorization, sessionToken: "X".repeat(43) } })).rejects.toThrow();
     await classifyStockLotOwnership(db, { lotId: lotIds[8], ownerType: "JATA", authorization: staffAuthorization });
@@ -244,6 +293,13 @@ describe.skipIf(!enabled)("PostgreSQL buyer stock authorization and reservation 
     const lot = await db.stockLot.findUniqueOrThrow({ where: { id: lotIds[8] } });
     expect([lot.stockOwnerType, lot.status, lot.quantityAvailable.toString()]).toEqual(["JATA", "AVAILABLE", "4"]);
     expect(await db.auditEvent.count({ where: { entityType: "StockLot", entityId: lot.id } })).toBe(3);
+    // An out-of-band re-quarantine must not turn the original five units back
+    // into sellable stock, even if the old quality fields were cleared.
+    await db.stockLot.update({ where: { id: lot.id }, data: { status: "QUARANTINE", quantityAvailable: 0,
+      qualityReleasedAt: null, qualityReleasedByStaffUserId: null, qualityReleaseReference: null } });
+    await expect(releaseQuarantinedStock(db, { lotId: lot.id, authorization: staffAuthorization,
+      qualityReference: "second-review", inspectionNotes: "Do not recreate stock" })).rejects.toThrow("receipt history");
+    expect((await db.stockLot.findUniqueOrThrow({ where: { id: lot.id } })).quantityAvailable.toString()).toBe("0");
     await db.staffUser.update({ where: { id: staffId }, data: { commerceVersion: { increment: 1 } } });
     await expect(recordStockDecrease(db, { lotId: lotIds[8], authorization: staffAuthorization, quantityMilli: 1000,
       reason: "fixture damage", evidenceReference: "fixture-evidence" })).rejects.toThrow();

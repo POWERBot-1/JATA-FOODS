@@ -64,6 +64,16 @@ describe("stock ownership classification", () => {
     }));
   });
 
+  it("blocks classification into a different supplier's custody without an entitlement", async () => {
+    const { db, tx } = setup("PROCUREMENT");
+    const lot = await tx.stockLot.findUnique();
+    tx.stockLot.findUnique.mockResolvedValue({ ...lot, location: { id: "loc_1", custodianSupplierId: "other_supplier" } });
+    await expect(classifyStockLotOwnership(db as never, {
+      lotId: "lot_1", ownerType: "SUPPLIER", ownerSupplierId: "supplier_1", authorization,
+    })).rejects.toThrow("Cross-supplier custody");
+    expect(tx.stockLot.update).not.toHaveBeenCalled();
+  });
+
   it("rejects invalid bearer and leaves inventory untouched", async () => {
     const { db, tx } = setup();
     await expect(classifyStockLotOwnership(db as never, {

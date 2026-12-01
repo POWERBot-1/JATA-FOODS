@@ -68,14 +68,7 @@ export async function classifyStockLotOwnership(
       }
       supplierValidUntil = owner.foodSafetyValidUntil;
       if (lot.location.custodianSupplierId && lot.location.custodianSupplierId !== owner.id) {
-        // Cross-supplier custody is valid only when explicitly represented by a partner hub.
-        const location = await tx.inventoryLocation.findUnique({
-          where: { id: lot.location.id },
-          select: { locationType: true },
-        });
-        if (!location || location.locationType !== "PARTNER_HUB") {
-          throw new StockOwnershipRejectedError("Supplier stock at another supplier's location requires an approved partner hub");
-        }
+        throw new StockOwnershipRejectedError("Cross-supplier custody requires a reviewed entitlement");
       }
     }
 

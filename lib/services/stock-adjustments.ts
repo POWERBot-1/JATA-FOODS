@@ -1,5 +1,6 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { assertStaffAuthorizationFresh, lockStaffAuthorization, type StaffAuthorization } from "./staff-authorization-transaction";
+import { assertLotLedger, StockReservationRejectedError } from "./stock-reservations";
 
 export class StockAdjustmentRejectedError extends Error {
   constructor(message = "Stock adjustment is not authorized or eligible") {
@@ -25,15 +26,20 @@ export async function recordStockDecrease(
     await tx.$queryRaw`SELECT id FROM "StockLot" WHERE id = ${input.lotId} FOR UPDATE`;
     const amount = new Prisma.Decimal((input.quantityMilli / 1000).toFixed(3));
     const lot = await tx.stockLot.findUnique({ where: { id: input.lotId },
-      select: { id: true, locationId: true, status: true, quantityAvailable: true, quantityReserved: true,
-        stockOwnerType: true } });
+      select: { id: true, productId: true, locationId: true, status: true, quantityReceived: true,
+        quantityAvailable: true, quantityReserved: true, stockOwnerType: true } });
     if (!lot || lot.status !== "AVAILABLE" || !["JATA", "SUPPLIER"].includes(lot.stockOwnerType) ||
         lot.quantityAvailable.lessThan(amount)) {
       throw new StockAdjustmentRejectedError("Only classified available stock with sufficient unreserved quantity can be decreased");
     }
-    const ledger = await tx.stockReservation.aggregate({ where: { lotId: lot.id, status: "ACTIVE" }, _sum: { quantity: true } });
-    if (!(ledger._sum.quantity ?? new Prisma.Decimal(0)).equals(lot.quantityReserved)) {
+    try {
+      await assertLotLedger(tx, lot);
+    } catch (error) {
+      if (!(error instanceof StockReservationRejectedError)) throw error;
       throw new StockAdjustmentRejectedError("Stock reservation ledger does not reconcile");
+    }
+    if (lot.stockOwnerType === "SUPPLIER" && !lot.quantityReserved.equals(0)) {
+      throw new StockAdjustmentRejectedError("Supplier-owned stock cannot carry buyer reservations");
     }
     const changed = await tx.stockLot.updateMany({
       where: { id: lot.id, status: "AVAILABLE", quantityAvailable: { gte: amount } },

@@ -9,6 +9,7 @@ import { hashCommerceSessionToken } from "./commerce-session-crypto";
 import { acknowledgeOwnPurchaseOrder } from "./supplier-order-acknowledgement";
 import { submitSupplierStockReceipt, updateOwnSupplierOffer } from "./supplier-commerce";
 import { reviewSupplierStockReceipt } from "./review-supplier-stock-receipt";
+import { releaseQuarantinedStock } from "./stock-quality-release";
 import { revokeSupplierMembership } from "./supplier-memberships";
 import { upsertSupplierOffer } from "./upsert-supplier-offer";
 import { reconcileCommerceOrder } from "./commerce-integrity";
@@ -58,7 +59,7 @@ describe.skipIf(!enabled)("PostgreSQL supplier procurement draft integrity", () 
   beforeAll(async () => {
     await db.staffUser.create({ data: {
       id: staffId, email: `procurement-${stamp}@example.invalid`, displayName: "Synthetic staff",
-      role: "OWNER", status: "ACTIVE", mfaEnforced: true, commerceCapabilities: ["PROCUREMENT_DRAFT", "CAPACITY_MANAGE", "OFFER_WRITE", "RECEIPT_REVIEW", "SUPPLIER_MEMBER_MANAGE"],
+      role: "OWNER", status: "ACTIVE", mfaEnforced: true, commerceCapabilities: ["PROCUREMENT_DRAFT", "CAPACITY_MANAGE", "OFFER_WRITE", "RECEIPT_REVIEW", "STOCK_QUALITY", "SUPPLIER_MEMBER_MANAGE"],
       mfaCredential: { create: { encryptedSecret: "synthetic-only", encryptionKeyVersion: "test",
         verifiedAt: new Date(now.getTime() - 3_600_000), enabledAt: new Date(now.getTime() - 3_600_000) } },
     } });
@@ -98,6 +99,7 @@ describe.skipIf(!enabled)("PostgreSQL supplier procurement draft integrity", () 
     await db.auditEvent.deleteMany({ where: { entityType: "SupplierStockReceipt", entityId: { in: receipts.map(receipt => receipt.id) } } });
     await db.supplierStockReceipt.deleteMany({ where: { supplierId: supplierIds[0] } });
     const lots = await db.stockLot.findMany({ where: { locationId: receiptLocationId }, select: { id: true } });
+    await db.auditEvent.deleteMany({ where: { entityType: "StockLot", entityId: { in: lots.map(lot => lot.id) } } });
     await db.stockMovement.deleteMany({ where: { lotId: { in: lots.map(lot => lot.id) } } });
     await db.stockLot.deleteMany({ where: { id: { in: lots.map(lot => lot.id) } } });
     await db.inventoryLocation.deleteMany({ where: { id: receiptLocationId } });
@@ -291,16 +293,44 @@ describe.skipIf(!enabled)("PostgreSQL supplier procurement draft integrity", () 
     await expect(closeDraftCapacity(db, { authorization, purchaseOrderId: poId, action: "EXPIRE" })).rejects.toThrow();
     expect(await reconcileSupplierCapacity(db, authorization, hold.supplierProductId)).toMatchObject({ status: "OK", committed: "2.000" });
     const poLine = await db.purchaseOrderLine.findFirstOrThrow({ where: { purchaseOrderId: poId } });
-    const declaration = await submitSupplierStockReceipt(db, { supplierId: supplierIds[0], authorization: supplierAuthorization,
+    const receiptInput = { supplierId: supplierIds[0], authorization: supplierAuthorization,
       productId: productIds[2], locationId: receiptLocationId, lotCode: `capacity-receipt-${stamp}`,
-      quantityMilli: 2000, purchaseOrderLineId: poLine.id, expiryAt: new Date(Date.now()+86400_000) });
+      quantityMilli: 2000, purchaseOrderLineId: poLine.id, expiryAt: new Date(Date.now()+86400_000) };
+    // A partner-hub label does not authorize placing stock in another supplier's custody.
+    await db.inventoryLocation.update({ where: { id: receiptLocationId }, data: { locationType: "PARTNER_HUB", custodianSupplierId: supplierIds[1] } });
+    try {
+      await expect(submitSupplierStockReceipt(db, receiptInput)).rejects.toThrow("location is not eligible");
+    } finally {
+      await db.inventoryLocation.update({ where: { id: receiptLocationId }, data: { locationType: "SUPPLIER_WAREHOUSE", custodianSupplierId: supplierIds[0] } });
+    }
+    const declaration = await submitSupplierStockReceipt(db, receiptInput);
     await expect(reviewSupplierStockReceipt(db, { receiptId: declaration.receiptId, decision: "ACCEPT", reviewReference: "fixture",
       authorization: { ...authorization, sessionToken: "X".repeat(43) } })).rejects.toThrow();
+    await db.inventoryLocation.update({ where: { id: receiptLocationId }, data: { locationType: "PARTNER_HUB", custodianSupplierId: supplierIds[1] } });
+    try {
+      await expect(reviewSupplierStockReceipt(db, { receiptId: declaration.receiptId, decision: "ACCEPT", reviewReference: "fixture", authorization }))
+        .rejects.toThrow("custody");
+      const drift = await reconcileCommerceOrder(db, { authorization, orderId: source.id });
+      expect(drift.issues).toContainEqual({ code: "RECEIPT_SCOPE_MISMATCH", entityId: declaration.receiptId });
+      expect((await db.supplierStockReceipt.findUniqueOrThrow({ where: { id: declaration.receiptId } })).status).toBe("PENDING_REVIEW");
+    } finally {
+      await db.inventoryLocation.update({ where: { id: receiptLocationId }, data: { locationType: "SUPPLIER_WAREHOUSE", custodianSupplierId: supplierIds[0] } });
+    }
     const received = await reviewSupplierStockReceipt(db, { receiptId: declaration.receiptId, decision: "ACCEPT",
       reviewReference: "fixture-inspection", authorization });
     expect(received.status).toBe("ACCEPTED");
     const receivedLot = await db.stockLot.findUniqueOrThrow({ where: { id: received.stockLotId! } });
     expect(receivedLot.status).toBe("QUARANTINE"); expect(receivedLot.quantityAvailable.toString()).toBe("0");
+    const qualityInput = { lotId: receivedLot.id, authorization, qualityReference: "fixture-quality", inspectionNotes: "Synthetic inspected receipt" };
+    await db.supplierStockReceipt.update({ where: { id: declaration.receiptId }, data: { temperatureMilliC: 1000 } });
+    try {
+      await expect(releaseQuarantinedStock(db, qualityInput)).rejects.toThrow("receipt does not match");
+      expect((await db.stockLot.findUniqueOrThrow({ where: { id: receivedLot.id } })).quantityAvailable.toString()).toBe("0");
+    } finally {
+      await db.supplierStockReceipt.update({ where: { id: declaration.receiptId }, data: { temperatureMilliC: null } });
+    }
+    await expect(releaseQuarantinedStock(db, qualityInput)).resolves.toEqual({ lotId: receivedLot.id, releasedQuantityMilli: 2000, status: "AVAILABLE" });
+    expect((await db.stockLot.findUniqueOrThrow({ where: { id: receivedLot.id } })).stockOwnerType).toBe("SUPPLIER");
     expect((await db.purchaseOrder.findUniqueOrThrow({ where: { id: poId } })).status).toBe("RECEIVED");
     await expect(closeDraftCapacity(db, { authorization, purchaseOrderId: poId, action: "CANCEL" })).rejects.toThrow();
     expect(await reconcileSupplierCapacity(db, authorization, hold.supplierProductId)).toMatchObject({ status: "OK", committed: "2.000" });

@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { assertSupplierAuthorizationFresh, lockSupplierAuthorization, type SupplierAuthorization } from "./supplier-authorization-transaction";
 import { assertOfferCapacityLedger, lockOffers } from "./supplier-capacity";
+import { isSupplierReceiptCustodyAllowed } from "./supplier-custody";
 
 export class SupplierCommerceRejectedError extends Error {
   constructor(message = "Supplier commerce operation is not authorized or eligible") {
@@ -58,6 +59,7 @@ export async function updateOwnSupplierOffer(
     if (!supplier?.foodSafetyVerified || !supplier.foodSafetyValidUntil || supplier.foodSafetyValidUntil <= now) {
       throw new SupplierCommerceRejectedError("Current food-safety verification is required to publish offers");
     }
+    await tx.$queryRaw`SELECT id FROM "Product" WHERE id = ${input.productId} FOR SHARE`;
     const product = await tx.product.findUnique({
       where: { id: input.productId }, select: { id: true, status: true, requiresColdChain: true },
     });
@@ -144,13 +146,15 @@ export async function submitSupplierStockReceipt(
     const actor = await lockSupplierAuthorization(tx, input.authorization, input.supplierId, "INVENTORY_WRITE");
     const now = actor.checkedAt;
     if (input.expiryAt && input.expiryAt <= now) throw new SupplierCommerceRejectedError("Receipt expiry must be in the future");
+    await tx.$queryRaw`SELECT id FROM "Product" WHERE id = ${input.productId} FOR SHARE`;
+    await tx.$queryRaw`SELECT id FROM "InventoryLocation" WHERE id = ${input.locationId} FOR SHARE`;
     const [product, location] = await Promise.all([
       tx.product.findUnique({ where: { id: input.productId }, select: { id: true, status: true } }),
       tx.inventoryLocation.findUnique({ where: { id: input.locationId },
         select: { id: true, isActive: true, locationType: true, custodianSupplierId: true } }),
     ]);
     if (!product || product.status !== "ACTIVE" || !location || !location.isActive ||
-        (location.custodianSupplierId !== input.supplierId && location.locationType !== "PARTNER_HUB")) {
+        !isSupplierReceiptCustodyAllowed(location, input.supplierId)) {
       throw new SupplierCommerceRejectedError("Product or receiving location is not eligible for this supplier");
     }
     let purchaseOrderLineId: string | null = null;

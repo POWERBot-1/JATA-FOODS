@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { assertStaffAuthorizationFresh, lockStaffAuthorization, type StaffAuthorization } from "./staff-authorization-transaction";
 import { assertOfferCapacityLedger, lockOffers } from "./supplier-capacity";
+import { isSupplierReceiptCustodyAllowed } from "./supplier-custody";
 
 export class SupplierReceiptReviewRejectedError extends Error {
   constructor(message = "Supplier receipt review is not authorized or eligible") {
@@ -67,8 +68,7 @@ export async function reviewSupplierStockReceipt(
     if (receipt.supplier.status !== "APPROVED" || !receipt.supplier.foodSafetyVerified ||
         !receipt.supplier.foodSafetyValidUntil || receipt.supplier.foodSafetyValidUntil <= now ||
         receipt.product.status !== "ACTIVE" || !receipt.location.isActive ||
-        (receipt.location.custodianSupplierId !== receipt.supplierId &&
-          receipt.location.locationType !== "PARTNER_HUB") ||
+        !isSupplierReceiptCustodyAllowed(receipt.location, receipt.supplierId) ||
         (receipt.product.requiresColdChain && receipt.temperatureMilliC === null) || (receipt.expiryAt && receipt.expiryAt <= now)) {
       throw new SupplierReceiptReviewRejectedError("Supplier, product, custody or cold-chain evidence is not eligible");
     }

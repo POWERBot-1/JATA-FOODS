@@ -55,20 +55,41 @@ function assertEligibleLot(lot: LockedLot, productId: string, expiresAt: Date, n
   }
 }
 
-async function assertLotLedger(tx: Prisma.TransactionClient, lot: LockedLot, allocationTime?: Date) {
+type LedgerLot = Pick<LockedLot, "id" | "productId" | "locationId" | "quantityReceived" | "quantityAvailable" | "quantityReserved">;
+
+/** Caller must hold the lot row lock. Expired holds are allowed only during release. */
+export async function assertLotLedger(tx: Prisma.TransactionClient, lot: LedgerLot, allocationTime?: Date) {
   const rows = await tx.stockReservation.findMany({ where: { lotId: lot.id, status: "ACTIVE" }, select: {
     id: true, quantity: true, locationId: true, tenantId: true, buyerId: true, principalId: true, expiresAt: true,
     tenant: { select: { buyerId: true } },
     orderLine: { select: { productId: true, fulfilmentMode: true, order: { select: { buyerId: true } } } },
   } });
   const total = rows.reduce((sum, row) => sum.add(row.quantity), new Prisma.Decimal(0));
-  if (!total.equals(lot.quantityReserved) || rows.some(row => !row.quantity.greaterThan(0) ||
+  if (!lot.quantityReceived.greaterThan(0) || lot.quantityAvailable.lessThan(0) || lot.quantityReserved.lessThan(0) ||
+      lot.quantityAvailable.add(lot.quantityReserved).greaterThan(lot.quantityReceived) ||
+      !total.equals(lot.quantityReserved) || rows.some(row => !row.quantity.greaterThan(0) ||
       row.locationId !== lot.locationId || !row.tenantId || !row.buyerId || !row.principalId ||
       !row.tenant || row.tenant.buyerId !== row.buyerId || !row.orderLine ||
       row.orderLine.order.buyerId !== row.buyerId || row.orderLine.productId !== lot.productId ||
       row.orderLine.fulfilmentMode !== "JATA_STOCK" || (allocationTime && row.expiresAt <= allocationTime))) {
     throw new StockReservationRejectedError("Stock reservation ledger does not reconcile or contains an expired active reservation");
   }
+}
+
+/** Caller holds the order-line row lock, which serializes allocations across lots. */
+async function assertLineLedger(tx: Prisma.TransactionClient, line: Awaited<ReturnType<typeof lockOrderLine>>,
+  tenantId: string, buyerId: string, allocationTime?: Date) {
+  const rows = await tx.stockReservation.findMany({ where: { orderLineId: line.id, status: { in: ["ACTIVE", "CONSUMED"] } },
+    select: { quantity: true, status: true, expiresAt: true, locationId: true, tenantId: true, buyerId: true, principalId: true,
+      lot: { select: { productId: true, locationId: true } } } });
+  const total = rows.reduce((sum, row) => sum.add(row.quantity), new Prisma.Decimal(0));
+  if (total.greaterThan(line.quantity) || rows.some(row => !row.quantity.greaterThan(0) ||
+      row.tenantId !== tenantId || row.buyerId !== buyerId || !row.principalId ||
+      row.locationId !== row.lot.locationId || row.lot.productId !== line.productId ||
+      (allocationTime && row.status === "ACTIVE" && row.expiresAt <= allocationTime))) {
+    throw new StockReservationRejectedError("Order line reservation ledger does not reconcile");
+  }
+  return total;
 }
 
 /**
@@ -111,13 +132,12 @@ export async function reserveSupplierOrJataStock(
     if (input.expiresAt <= now) throw new StockReservationRejectedError("Reservation expired");
     assertEligibleLot(lot, line.productId, input.expiresAt, now, Boolean(prior));
     await assertLotLedger(tx, lot, now);
-    const lineTotal = await tx.stockReservation.aggregate({ where: { orderLineId: line.id,
-      status: { in: ["ACTIVE", "CONSUMED"] } }, _sum: { quantity: true } });
-    const alreadyAllocated = lineTotal._sum.quantity ?? new Prisma.Decimal(0);
-    if (alreadyAllocated.greaterThan(line.quantity)) throw new StockReservationRejectedError("Order line reservation ledger does not reconcile");
+    const alreadyAllocated = await assertLineLedger(tx, line, actor.tenant.id, actor.tenant.buyerId, now);
     if (prior) {
       const finalNow = await assertBuyerAuthorizationFresh(tx, actor);
       if (input.expiresAt <= finalNow || (lot.expiryAt && lot.expiryAt <= finalNow)) throw new StockReservationRejectedError("Reservation expired");
+      await assertLotLedger(tx, lot, finalNow);
+      await assertLineLedger(tx, line, actor.tenant.id, actor.tenant.buyerId, finalNow);
       return { reservationId: prior.id, status: "ACTIVE" as const, quantityMilli: input.quantityMilli };
     }
     if (alreadyAllocated.add(amount).greaterThan(line.quantity)) {
@@ -138,6 +158,9 @@ export async function reserveSupplierOrJataStock(
         orderLineId: line.id, lotId: lot.id, quantityMilli: input.quantityMilli } } });
     const finalNow = await assertBuyerAuthorizationFresh(tx, actor);
     if (input.expiresAt <= finalNow || (lot.expiryAt && lot.expiryAt <= finalNow)) throw new StockReservationRejectedError("Reservation expired");
+    await assertLineLedger(tx, line, actor.tenant.id, actor.tenant.buyerId, finalNow);
+    const expiredOnLot = await tx.stockReservation.count({ where: { lotId: lot.id, status: "ACTIVE", expiresAt: { lte: finalNow } } });
+    if (expiredOnLot) throw new StockReservationRejectedError("Stock reservation ledger contains an expired active reservation");
     return { reservationId: reservation.id, status: "ACTIVE" as const, quantityMilli: input.quantityMilli };
   });
 }
@@ -155,7 +178,7 @@ export async function releaseStockReservation(
     if (!initial?.orderLineId || initial.tenantId !== actor.tenant.id || initial.buyerId !== actor.tenant.buyerId) {
       throw new StockReservationRejectedError("Reservation is not authorized");
     }
-    await lockOrderLine(tx, initial.orderLineId, actor.tenant.buyerId);
+    const line = await lockOrderLine(tx, initial.orderLineId, actor.tenant.buyerId);
     await tx.$queryRaw`SELECT id FROM "StockReservation" WHERE id = ${input.reservationId} FOR UPDATE`;
     const reservation = await tx.stockReservation.findUniqueOrThrow({ where: { id: input.reservationId },
       select: { id: true, lotId: true, locationId: true, quantity: true, status: true, expiresAt: true,
@@ -170,13 +193,17 @@ export async function releaseStockReservation(
     }
     const lot = await lockLot(tx, reservation.lotId);
     await assertLotLedger(tx, lot);
+    await assertLineLedger(tx, line, actor.tenant.id, actor.tenant.buyerId);
     if (lot.locationId !== reservation.locationId || lot.quantityReserved.lessThan(reservation.quantity)) throw new StockReservationRejectedError("Reserved balance invariant failed");
     const now = await assertBuyerAuthorizationFresh(tx, actor);
     const expired = reservation.expiresAt <= now;
     const expiredLot = Boolean(lot.expiryAt && lot.expiryAt <= now) || lot.status === "EXPIRED";
     const restore = !expiredLot && (lot.status === "AVAILABLE" || lot.status === "RESERVED") &&
       lot.stockOwnerType === "JATA" && lot.ownerSupplierId === null && lot.location.isActive &&
-      lot.location.custodianSupplierId === null && lot.product.status === "ACTIVE" && Boolean(lot.qualityReleasedAt && lot.qualityReleaseReference);
+      lot.location.custodianSupplierId === null && lot.product.status === "ACTIVE" &&
+      Boolean(lot.qualityReleasedAt && lot.qualityReleasedAt <= now &&
+        lot.qualityReleasedByStaffUserId?.trim() && lot.qualityReleaseReference?.trim()) &&
+      (!lot.product.requiresColdChain || lot.temperatureC !== null);
     await tx.stockLot.update({ where: { id: lot.id }, data: { quantityReserved: { decrement: reservation.quantity },
       ...(restore ? { quantityAvailable: { increment: reservation.quantity }, status: "AVAILABLE" as const } : expiredLot ? { status: "EXPIRED" as const } : {}) } });
     await tx.stockReservation.update({ where: { id: reservation.id }, data: { status: expired ? "EXPIRED" : "RELEASED", releasedAt: now } });
@@ -185,7 +212,10 @@ export async function releaseStockReservation(
     await tx.auditEvent.create({ data: { action: "BUYER_STOCK_RESERVATION_RELEASED", entityType: "StockReservation", entityId: reservation.id,
       metadata: { tenantId: actor.tenant.id, buyerId: actor.tenant.buyerId, principalId: actor.principal.id,
         membershipId: actor.membership.id, lotId: lot.id, quantityMilli, restoredToSellable: restore } } });
-    await assertBuyerAuthorizationFresh(tx, actor);
+    const finalNow = await assertBuyerAuthorizationFresh(tx, actor);
+    if ((!expired && reservation.expiresAt <= finalNow) || (restore && lot.expiryAt && lot.expiryAt <= finalNow)) {
+      throw new StockReservationRejectedError("Reservation or sellable lot expired during release");
+    }
     return { reservationId: reservation.id, status: expired ? "EXPIRED" as const : "RELEASED" as const, quantityMilli };
   });
 }
