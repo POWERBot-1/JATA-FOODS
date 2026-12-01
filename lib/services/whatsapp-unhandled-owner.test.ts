@@ -27,7 +27,8 @@ describe("unhandled WhatsApp webhook review", () => {
     const { db, principal, queryRaw, auditFind, receiptFind } = setup("SUPPORT");
     await expect(listUnhandledWhatsAppReceipts(db, principal)).rejects.toThrow("WhatsApp review unavailable");
     await expect(getUnhandledWhatsAppReceipt(db, principal, "a".repeat(64))).rejects.toThrow("WhatsApp review unavailable");
-    expect(queryRaw).not.toHaveBeenCalled(); expect(auditFind).not.toHaveBeenCalled(); expect(receiptFind).not.toHaveBeenCalled();
+    expect(queryRaw.mock.calls.every((call) => !call[0].sql.includes('FROM "AuditEvent" AS pending'))).toBe(true);
+    expect(auditFind).not.toHaveBeenCalled(); expect(receiptFind).not.toHaveBeenCalled();
   });
 
   it("requires an explicit owner attestation and appends a non-PII review once", async () => {
@@ -70,13 +71,45 @@ describe("unhandled WhatsApp webhook review", () => {
     expect(auditCreate.mock.calls[0][0].data.metadata).toMatchObject({ redactedFragmentsReviewed: true });
   });
 
+  it("refuses index and payload results if the owner session expires during the reads", async () => {
+    for (const view of ["index", "detail"] as const) {
+      const { db, principal, auditCreate } = setup();
+      let checks = 0;
+      const clock = () => ++checks === 1 ? principal.mfaVerifiedAt : new Date(principal.mfaVerifiedAt.getTime() + 60_000);
+      const operation = view === "index" ? listUnhandledWhatsAppReceipts(db, principal, clock)
+        : getUnhandledWhatsAppReceipt(db, principal, "c".repeat(64), clock);
+      await expect(operation).rejects.toThrow("WhatsApp review unavailable");
+      expect(auditCreate).not.toHaveBeenCalled();
+    }
+  });
+
+  it("rechecks expiry after the global and address locks before changing review or consent", async () => {
+    const global = setup(); let checks = 0;
+    const afterGlobal = () => ++checks === 1 ? global.principal.mfaVerifiedAt : new Date(global.principal.mfaVerifiedAt.getTime() + 60_000);
+    await expect(acknowledgeUnhandledWhatsAppReceipt(global.db, global.principal, "a".repeat(64), true, [], false, afterGlobal))
+      .rejects.toThrow("WhatsApp review unavailable");
+    expect(global.auditFind).not.toHaveBeenCalled();
+    expect(global.auditCreate).not.toHaveBeenCalled();
+
+    const address = setup(); checks = 0;
+    address.auditFind.mockImplementation(async ({ where }: { where: { action: string } }) =>
+      where.action === "WHATSAPP_UNHANDLED_WEBHOOK" ? { id: "pending" } : null);
+    const afterAddress = () => ++checks < 3 ? address.principal.mfaVerifiedAt : new Date(address.principal.mfaVerifiedAt.getTime() + 60_000);
+    await expect(acknowledgeUnhandledWhatsAppReceipt(address.db, address.principal, "a".repeat(64), true, ["+12025550123"], false, afterAddress))
+      .rejects.toThrow("WhatsApp review unavailable");
+    expect(address.consentUpdate).not.toHaveBeenCalled();
+    expect(address.auditCreate).not.toHaveBeenCalled();
+  });
+
   it("limits the index and only returns flagged receipts to an owner", async () => {
-    const { db, principal, queryRaw, auditFind, receiptFind } = setup();
+    const { db, principal, queryRaw, auditFind, auditCreate, receiptFind } = setup();
     await listUnhandledWhatsAppReceipts(db, principal);
-    expect(queryRaw).toHaveBeenCalledTimes(1);
-    expect(queryRaw.mock.calls[0][0].sql).toContain("LIMIT 25");
-    expect(queryRaw.mock.calls[0][0].sql).toContain("NOT EXISTS");
+    expect(queryRaw).toHaveBeenCalledTimes(4);
+    expect(queryRaw.mock.calls[3][0].sql).toContain("LIMIT 25");
+    expect(queryRaw.mock.calls[3][0].sql).toContain("NOT EXISTS");
     expect(await getUnhandledWhatsAppReceipt(db, principal, "a".repeat(64))).toMatchObject({ payload: { object: "whatsapp_business_account" } });
+    expect(auditCreate.mock.calls.map((call) => call[0].data.action)).toEqual(["WHATSAPP_UNHANDLED_INDEX_VIEWED", "WHATSAPP_UNHANDLED_RECEIPT_VIEWED"]);
+    expect(JSON.stringify(auditCreate.mock.calls)).not.toContain("whatsapp_business_account");
     auditFind.mockResolvedValueOnce(null);
     await expect(getUnhandledWhatsAppReceipt(db, principal, "b".repeat(64))).rejects.toThrow("WhatsApp review unavailable");
     expect(receiptFind).toHaveBeenCalledTimes(1);

@@ -1,5 +1,5 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
-import { isVerifiedWhatsAppOwner, type WhatsAppOwnerSession } from "./whatsapp-owner-authorization";
+import { isVerifiedWhatsAppOwner, lockWhatsAppOwnerRows, type WhatsAppOwnerSession } from "./whatsapp-owner-authorization";
 import { lockWhatsAppUnhandledForWrite } from "./whatsapp-unhandled-boundary";
 import { normalizeWhatsAppWebhook } from "../integrations/whatsapp/normalize-webhook";
 import { lockWhatsAppAddress, revokeWhatsAppAddressConsent } from "./whatsapp-consent";
@@ -8,13 +8,18 @@ export class WhatsAppUnhandledAccessError extends Error {
   constructor() { super("WhatsApp review unavailable"); this.name = "WhatsAppUnhandledAccessError"; }
 }
 
+async function authorize(tx: Prisma.TransactionClient, principal: WhatsAppOwnerSession, clock: () => Date) {
+  if (!await isVerifiedWhatsAppOwner(tx, principal, clock())) throw new WhatsAppUnhandledAccessError();
+}
+
 /** Bounded owner-only index of durable receipts containing unsupported events. */
-export async function listUnhandledWhatsAppReceipts(db: PrismaClient, principal: WhatsAppOwnerSession) {
+export async function listUnhandledWhatsAppReceipts(db: PrismaClient, principal: WhatsAppOwnerSession, clock: () => Date = () => new Date()) {
   return db.$transaction(async (tx) => {
-    if (!await isVerifiedWhatsAppOwner(tx, principal, new Date())) throw new WhatsAppUnhandledAccessError();
+    await lockWhatsAppOwnerRows(tx, principal);
+    await authorize(tx, principal, clock);
     // Oldest unresolved receipts first. Reviewed entries must not crowd older
     // blockers out of a bounded list, even after more than 25 events.
-    return tx.$queryRaw<Array<{ entityId: string; metadata: Prisma.JsonValue | null; createdAt: Date }>>(Prisma.sql`
+    const rows = await tx.$queryRaw<Array<{ entityId: string; metadata: Prisma.JsonValue | null; createdAt: Date }>>(Prisma.sql`
       SELECT pending."entityId", pending."metadata", pending."createdAt"
       FROM "AuditEvent" AS pending
       WHERE pending."action" = 'WHATSAPP_UNHANDLED_WEBHOOK'
@@ -28,14 +33,20 @@ export async function listUnhandledWhatsAppReceipts(db: PrismaClient, principal:
       ORDER BY pending."createdAt" ASC, pending."id" ASC
       LIMIT 25
     `);
-  });
+    await authorize(tx, principal, clock);
+    await tx.auditEvent.create({ data: { actorId: principal.actorStaffUserId, action: "WHATSAPP_UNHANDLED_INDEX_VIEWED",
+      entityType: "WhatsAppChannel", entityId: "jata-foods-approved-channel", metadata: { returnedCount: rows.length } } });
+    await authorize(tx, principal, clock);
+    return rows;
+  }, { maxWait: 5000, timeout: 15_000 });
 }
 
 /** The verified, possibly redacted projection may contain personal data; return it only to the owner. */
-export async function getUnhandledWhatsAppReceipt(db: PrismaClient, principal: WhatsAppOwnerSession, hash: string) {
+export async function getUnhandledWhatsAppReceipt(db: PrismaClient, principal: WhatsAppOwnerSession, hash: string, clock: () => Date = () => new Date()) {
   if (!/^[a-f0-9]{64}$/.test(hash)) throw new WhatsAppUnhandledAccessError();
   return db.$transaction(async (tx) => {
-    if (!await isVerifiedWhatsAppOwner(tx, principal, new Date())) throw new WhatsAppUnhandledAccessError();
+    await lockWhatsAppOwnerRows(tx, principal);
+    await authorize(tx, principal, clock);
     const audit = await tx.auditEvent.findFirst({ where: {
       action: "WHATSAPP_UNHANDLED_WEBHOOK", entityType: "WhatsAppWebhookReceipt", entityId: hash,
     }, select: { id: true } });
@@ -44,8 +55,12 @@ export async function getUnhandledWhatsAppReceipt(db: PrismaClient, principal: W
       where: { payloadHash: hash }, select: { payload: true, receivedAt: true },
     });
     if (!receipt) throw new WhatsAppUnhandledAccessError();
+    await authorize(tx, principal, clock);
+    await tx.auditEvent.create({ data: { actorId: principal.actorStaffUserId, action: "WHATSAPP_UNHANDLED_RECEIPT_VIEWED",
+      entityType: "WhatsAppWebhookReceipt", entityId: hash, metadata: { view: "OWNER_REVIEW" } } });
+    await authorize(tx, principal, clock);
     return receipt;
-  });
+  }, { maxWait: 5000, timeout: 15_000 });
 }
 
 /**
@@ -61,6 +76,7 @@ export async function acknowledgeUnhandledWhatsAppReceipt(
   confirmedConsentAndIdentityReviewed: boolean,
   revokeAddresses: string[] = [],
   confirmedRedactedFragmentsReviewed = false,
+  clock: () => Date = () => new Date(),
 ) {
   if (!/^[a-f0-9]{64}$/.test(hash) || confirmedConsentAndIdentityReviewed !== true ||
       typeof confirmedRedactedFragmentsReviewed !== "boolean" ||
@@ -69,13 +85,20 @@ export async function acknowledgeUnhandledWhatsAppReceipt(
     throw new WhatsAppUnhandledAccessError();
   }
   return db.$transaction(async (tx) => {
+    // Match the send path's lock order: authorization rows, global boundary,
+    // then sorted address locks. Revocation committed first must be observed.
+    await lockWhatsAppOwnerRows(tx, principal);
+    await authorize(tx, principal, clock);
     await lockWhatsAppUnhandledForWrite(tx);
-    if (!await isVerifiedWhatsAppOwner(tx, principal, new Date())) throw new WhatsAppUnhandledAccessError();
+    await authorize(tx, principal, clock);
     const where = { entityType: "WhatsAppWebhookReceipt", entityId: hash };
     const pending = await tx.auditEvent.findFirst({ where: { ...where, action: "WHATSAPP_UNHANDLED_WEBHOOK" }, select: { id: true, metadata: true } });
     if (!pending) throw new WhatsAppUnhandledAccessError();
     const reviewed = await tx.auditEvent.findFirst({ where: { ...where, action: "WHATSAPP_UNHANDLED_REVIEWED" }, select: { id: true } });
-    if (reviewed) return { hash, reviewed: true, replayed: true };
+    if (reviewed) {
+      await authorize(tx, principal, clock);
+      return { hash, reviewed: true, replayed: true };
+    }
     const metadata = pending.metadata && typeof pending.metadata === "object" && !Array.isArray(pending.metadata) ? pending.metadata : {};
     const count = (key: string): number => {
       const value = metadata[key];
@@ -98,15 +121,18 @@ export async function acknowledgeUnhandledWhatsAppReceipt(
     const uniqueAddresses = [...new Set(revokeAddresses)].sort();
     for (const address of uniqueAddresses) {
       await lockWhatsAppAddress(tx, address);
+      await authorize(tx, principal, clock);
       const changed = await revokeWhatsAppAddressConsent(tx, address, "WHATSAPP_OWNER_REVIEW_OPT_OUT", new Date());
-      // Without a known record, the existing schema cannot retain a manual
-      // phone-less opt-out. Keep the global block until the issue is resolved.
+      // Without a known record, do not attest that an ambiguous STOP has been
+      // resolved. The error rolls back the marker and keeps the global block.
       if (changed === 0) throw new WhatsAppUnhandledAccessError();
     }
+    await authorize(tx, principal, clock);
     await tx.auditEvent.create({ data: {
       actorId: principal.actorStaffUserId, action: "WHATSAPP_UNHANDLED_REVIEWED", ...where,
       metadata: { consentAndIdentityReviewed: true, redactedFragmentsReviewed: hasRedactedFragments, revokedAddressCount: uniqueAddresses.length },
     } });
+    await authorize(tx, principal, clock);
     return { hash, reviewed: true, replayed: false };
-  });
+  }, { maxWait: 5000, timeout: 15_000 });
 }

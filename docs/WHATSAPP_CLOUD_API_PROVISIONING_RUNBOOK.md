@@ -189,7 +189,8 @@ endpoint is publicly reachable or subscribed at Meta.
   or close a reviewed handoff. The list returns only the 25 most recently updated handoffs and detail
   only the 20 most recent messages, with no pagination; older items can be missed and need a separate
   operational solution before activation. A close never sends or enables automation. Existing inbound
-  buyer automation remains disabled because verified buyer authority is not available. The owner-only
+  buyer automation remains disabled because verified buyer authority is not available. Owner access
+  to handoff lists and details is audited without message bodies or phone numbers. The owner-only
   `/api/staff/whatsapp/unhandled-webhooks` endpoint indexes flagged receipts and returns the stored
   projection for review; it may contain personal data and must not be logged or shared. A phone-less,
   malformed, unsupported, unscoped or sanitized inbound blocks all new outbound sends because it could
@@ -203,8 +204,9 @@ endpoint is publicly reachable or subscribed at Meta.
   attesting. If that investigation is impossible, keep the block and escalate; no provider source of
   the missing data is guaranteed. For each resolved opt-out, provide the independently verified E.164
   address in `revokeAddresses` (up to 20 entries, one per explicit unhandled STOP; repeated addresses
-  are permitted). Consent revocation and review are committed together. An address with no existing
-  contact or consent record, or an unresolved/over-limit batch, remains blocked for escalation; do not
+  are permitted). Consent revocation and review are committed together; receipt index/detail views
+  are audited without payloads. An address with no existing contact or consent record, or an
+  unresolved/over-limit batch, remains blocked for escalation; do not
   fabricate a contact or attest an unresolved opt-out. The owner assertion is not automatic
   BSUID-to-phone verification, and review never grants consent. The request is sensitive and must not
   be logged. No UI for these endpoints is supplied. Existing staff-only dead-letter replay covers
@@ -237,8 +239,11 @@ endpoint is publicly reachable or subscribed at Meta.
   order and rechecks authorization before its single network call. While the transaction remains
   healthy, concurrent revocation and pause wait for those locks. Transaction expiry or connection loss
   releases the locks even if a provider request is still unresolved; pause or revocation cannot retract
-  that request. The default Graph deadline is 10 seconds and webhook ingestion permits a 20-second
-  transaction; slow callbacks may still fail or be retried. Test evidence is for the disposable local
+  that request. Handoff and unhandled-review operations also lock owner authorization rows and recheck
+  expiry around lock waits and writes; an in-progress operation that holds those rows orders before a
+  later revocation. These checks do not replace production authorization, tenant isolation or database
+  privilege enforcement. The default Graph deadline is 10 seconds and webhook ingestion permits a
+  20-second transaction; slow callbacks may still fail or be retried. Test evidence is for the disposable local
   PostgreSQL fixture, not hosting/proxy timeouts, production poolers, independent consent-writing paths,
   fleet throughput or Meta latency requirements. Those require independent design and operational review
   before activation.

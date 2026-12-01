@@ -45,14 +45,15 @@ export async function setWhatsAppOutboundControl(
   db: PrismaClient,
   owner: WhatsAppOwnerSession,
   input: { state: WhatsAppControlState; reason: WhatsAppControlReason },
+  clock: () => Date = () => new Date(),
 ): Promise<{ state: WhatsAppControlState; changed: boolean }> {
   if ((input.state !== "ACTIVE" && input.state !== "PAUSED") ||
       !["INCIDENT", "MAINTENANCE", "CONTROLLED_ACTIVATION", "OTHER"].includes(input.reason)) throw new WhatsAppControlError();
   return db.$transaction(async (tx) => {
     await lockWhatsAppOwnerRows(tx, owner);
-    if (!await isVerifiedWhatsAppOwner(tx, owner, new Date())) throw new WhatsAppControlError();
+    if (!await isVerifiedWhatsAppOwner(tx, owner, clock())) throw new WhatsAppControlError();
     await lockWhatsAppOutboundForChange(tx);
-    const authorizedAt = new Date();
+    const authorizedAt = clock();
     if (!await isVerifiedWhatsAppOwner(tx, owner, authorizedAt)) throw new WhatsAppControlError();
     const previous = await readWhatsAppOutboundControl(tx);
     await tx.idempotencyRecord.upsert({
@@ -64,15 +65,20 @@ export async function setWhatsAppOutboundControl(
       actorId: owner.actorStaffUserId, action: "WHATSAPP_OUTBOUND_CONTROL_CHANGED", entityType: "WhatsAppChannel",
       entityId: WHATSAPP_CONTROL_KEY, metadata: { previous, state: input.state, reason: input.reason }, createdAt: authorizedAt,
     } });
+    // A write or audit can itself wait on a database lock. Expiry rolls both
+    // changes back rather than leaving an unauthorized control transition.
+    if (!await isVerifiedWhatsAppOwner(tx, owner, clock())) throw new WhatsAppControlError();
     return { state: input.state, changed: previous !== input.state };
   }, { maxWait: 5000, timeout: 25_000 });
 }
 
 /** Only the verified owner can read this control through the API. */
-export async function getWhatsAppOutboundControl(db: PrismaClient, owner: WhatsAppOwnerSession) {
+export async function getWhatsAppOutboundControl(db: PrismaClient, owner: WhatsAppOwnerSession, clock: () => Date = () => new Date()) {
   return db.$transaction(async (tx) => {
     await lockWhatsAppOwnerRows(tx, owner);
-    if (!await isVerifiedWhatsAppOwner(tx, owner, new Date())) throw new WhatsAppControlError();
-    return { state: await readWhatsAppOutboundControl(tx) };
+    if (!await isVerifiedWhatsAppOwner(tx, owner, clock())) throw new WhatsAppControlError();
+    const state = await readWhatsAppOutboundControl(tx);
+    if (!await isVerifiedWhatsAppOwner(tx, owner, clock())) throw new WhatsAppControlError();
+    return { state };
   });
 }

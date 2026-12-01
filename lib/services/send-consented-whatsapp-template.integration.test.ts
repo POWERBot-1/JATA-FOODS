@@ -80,6 +80,27 @@ async function additionalSession(label: string, expiresAt = new Date(Date.now() 
   return { actorStaffUserId: ownerId, staffSessionId: session.id, mfaVerifiedAt: verifiedAt };
 }
 
+async function syntheticHandoff(to: string) {
+  const conversation = await db.whatsAppConversation.create({ data: { senderE164: to, state: "HUMAN_HANDOFF", handoffReason: "SYNTHETIC_REVIEW" } });
+  conversationIds.push(conversation.id);
+  return conversation;
+}
+
+async function syntheticReviewReceipt() {
+  const hash = createHash("sha256").update(`${run}-synthetic-review-${sequence++}`).digest("hex");
+  receiptHashes.push(hash);
+  await db.whatsAppWebhookReceipt.create({ data: { payloadHash: hash, payload: { object: "whatsapp_business_account", entry: [{
+    id: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID, changes: [{ field: "messages", value: {
+      metadata: { phone_number_id: ENV.WHATSAPP_PHONE_NUMBER_ID, display_phone_number: "12025550100" }, statuses: [{}],
+    } }],
+  }] } } });
+  // This is a flagged status, not an inbound blocker. The tests remove it even
+  // on failure so unrelated sends do not depend on a synthetic pending review.
+  await db.auditEvent.create({ data: { action: "WHATSAPP_UNHANDLED_WEBHOOK", entityType: "WhatsAppWebhookReceipt", entityId: hash,
+    metadata: { inboundCount: 0, statusCount: 1 } } });
+  return hash;
+}
+
 function namedDatabase(applicationName: string) {
   const url = new URL(process.env.DATABASE_URL!);
   url.searchParams.set("application_name", applicationName);
@@ -119,7 +140,7 @@ async function waitForSpecificAdvisoryWait(key: string, waitingApplicationName: 
         AND actor.state = 'active' AND actor.wait_event_type = 'Lock'
         AND ${holderPid}::integer = ANY(pg_blocking_pids(waiting.pid))
     `);
-    if (rows.length === 1 && rows[0].pid !== holderPid) return;
+    if (rows.length === 1 && rows[0].pid !== holderPid) return rows[0].pid;
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
   throw new Error("The synthetic operation was not blocked by the intended advisory lock holder");
@@ -169,6 +190,8 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
     if (ownsControlFixture) await db.idempotencyRecord.deleteMany({ where: { scope: WHATSAPP_CONTROL_SCOPE, key: WHATSAPP_CONTROL_KEY } });
     await db.auditEvent.deleteMany({ where: { action: WHATSAPP_SEND_AUDIT_ACTION, entityId: { in: buyerIds } } });
     await db.auditEvent.deleteMany({ where: { action: "WHATSAPP_HANDOFF_CLOSED", entityId: { in: conversationIds } } });
+    await db.auditEvent.deleteMany({ where: { actorId: ownerId, action: { in: ["WHATSAPP_HANDOFF_INDEX_VIEWED", "WHATSAPP_HANDOFF_DETAIL_VIEWED",
+      "WHATSAPP_UNHANDLED_INDEX_VIEWED", "WHATSAPP_UNHANDLED_RECEIPT_VIEWED"] } } });
     await db.auditEvent.deleteMany({ where: { action: { in: ["WHATSAPP_UNHANDLED_WEBHOOK", "WHATSAPP_UNHANDLED_REVIEWED", "WHATSAPP_INBOUND_OPT_OUT"] }, entityId: { in: receiptHashes } } });
     await db.idempotencyRecord.deleteMany({ where: { scope: WHATSAPP_OPT_OUT_SCOPE, key: { in: addresses.map(whatsAppOptOutKey) } } });
     await db.whatsAppConversation.deleteMany({ where: { senderE164: { in: addresses } } });
@@ -280,6 +303,19 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
       await Promise.all([holderDb.$disconnect(), controlDb.$disconnect()]);
     }
   }, 20_000);
+
+  it("rolls back a control change and audit if authorization expires during its writes", async () => {
+    const principal = await additionalSession("control-late-expiry");
+    const auditCount = await db.auditEvent.count({ where: { action: "WHATSAPP_OUTBOUND_CONTROL_CHANGED", actorId: ownerId } });
+    const initial = new Date(); let checks = 0;
+    const clock = () => ++checks < 3 ? initial : new Date(initial.getTime() + 60_000);
+    await expect(setWhatsAppOutboundControl(db, principal, { state: "PAUSED", reason: "INCIDENT" }, clock)).rejects.toBeInstanceOf(WhatsAppControlError);
+    expect(await getWhatsAppOutboundControl(db, principal)).toEqual({ state: "ACTIVE" });
+    expect(await db.auditEvent.count({ where: { action: "WHATSAPP_OUTBOUND_CONTROL_CHANGED", actorId: ownerId } })).toBe(auditCount);
+    checks = 0;
+    const readClock = () => ++checks === 1 ? initial : new Date(initial.getTime() + 60_000);
+    await expect(getWhatsAppOutboundControl(db, principal, readClock)).rejects.toBeInstanceOf(WhatsAppControlError);
+  });
 
   it.each(["session", "owner role", "MFA credential"] as const)("orders an in-flight send before %s revocation and rejects later sends", async (revoked) => {
     const to = address(); const buyer = await buyerWith(to, "GRANTED"); const principal = await additionalSession(`send-${revoked}`);
@@ -708,6 +744,169 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
     expect(await processWhatsAppInboundMessage(db, { providerMessageId: nextId })).toMatchObject({ outcome: "handoff" });
     expect((await db.whatsAppConversation.findUniqueOrThrow({ where: { id: conversation.id } })).state).toBe("HUMAN_HANDOFF");
   });
+
+  it.each([
+    ["handoff", "session"], ["handoff", "owner role"], ["handoff", "MFA credential"],
+    ["review", "session"], ["review", "owner role"], ["review", "MFA credential"],
+  ] as const)("refuses %s when %s revocation acquired its row first", async (operation, revoked) => {
+    const to = address(); const principal = await additionalSession(`owner-${operation}-${revoked}`);
+    const conversation = operation === "handoff" ? await syntheticHandoff(to) : null;
+    const hash = operation === "review" ? await syntheticReviewReceipt() : "";
+    const revokeName = `${run}-first-${sequence++}`; const opName = `${run}-second-${sequence++}`;
+    const revokeDb = namedDatabase(revokeName); const opDb = namedDatabase(opName);
+    let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; });
+    let acquired!: (pid: number) => void; const ready = new Promise<number>((resolve) => { acquired = resolve; });
+    const revoking = revokeDb.$transaction(async (tx) => {
+      if (revoked === "session") await tx.staffSession.update({ where: { id: principal.staffSessionId }, data: { revokedAt: new Date() } });
+      else if (revoked === "owner role") await tx.staffUser.update({ where: { id: ownerId }, data: { role: "OPERATIONS" } });
+      else await tx.staffMfaCredential.update({ where: { staffUserId: ownerId }, data: { enabledAt: null } });
+      const [row] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+      acquired(row.pid); await held;
+    }, { timeout: 10_000 });
+    let acting: Promise<unknown> | undefined; let finished = false;
+    try {
+      const holderPid = await Promise.race([ready, revoking.then(() => { throw new Error("Revocation did not hold its row"); })]);
+      const action = operation === "handoff" ? closeWhatsAppHandoff(opDb, principal, conversation!.id)
+        : acknowledgeUnhandledWhatsAppReceipt(opDb, principal, hash, true);
+      acting = action.then((value) => value, (error: unknown) => error).finally(() => { finished = true; });
+      await waitForSpecificTransactionBlock(opName, holderPid, () => finished);
+      release(); await revoking;
+      expect(await acting).toMatchObject({ message: operation === "handoff" ? "WhatsApp handoff unavailable" : "WhatsApp review unavailable" });
+      if (conversation) {
+        expect((await db.whatsAppConversation.findUniqueOrThrow({ where: { id: conversation.id } })).state).toBe("HUMAN_HANDOFF");
+        expect(await db.auditEvent.count({ where: { action: "WHATSAPP_HANDOFF_CLOSED", entityId: conversation.id } })).toBe(0);
+      } else {
+        expect(await db.auditEvent.count({ where: { action: "WHATSAPP_UNHANDLED_REVIEWED", entityId: hash } })).toBe(0);
+      }
+    } finally {
+      release(); await Promise.allSettled([revoking, ...(acting ? [acting] : [])]);
+      if (revoked === "owner role") await db.staffUser.update({ where: { id: ownerId }, data: { role: "OWNER" } });
+      if (revoked === "MFA credential") await db.staffMfaCredential.update({ where: { staffUserId: ownerId }, data: { enabledAt: mfaAt } });
+      if (hash) await db.auditEvent.deleteMany({ where: { action: "WHATSAPP_UNHANDLED_WEBHOOK", entityId: hash } });
+      await Promise.all([revokeDb.$disconnect(), opDb.$disconnect()]);
+    }
+  }, 15_000);
+
+  it("orders a handoff closure before a later session revocation that waits on its owner row", async () => {
+    const to = address(); const conversation = await syntheticHandoff(to); const principal = await additionalSession("handoff-first");
+    const holderName = `${run}-held-${sequence++}`; const opName = `${run}-close-${sequence++}`; const revokeName = `${run}-revoke-${sequence++}`;
+    const holderDb = namedDatabase(holderName); const opDb = namedDatabase(opName); const revokeDb = namedDatabase(revokeName);
+    let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; });
+    let acquired!: () => void; const ready = new Promise<void>((resolve) => { acquired = resolve; });
+    const holding = holderDb.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${to}, 0)) IS NULL`);
+      acquired(); await held;
+    }, { timeout: 10_000 });
+    let closing: Promise<unknown> | undefined; let revoking: Promise<unknown> | undefined; let finished = false;
+    try {
+      expect(await Promise.race([ready.then(() => true), holding.then(() => false, () => false)])).toBe(true);
+      const holderPid = await lockHolder(to, holderName, "ExclusiveLock");
+      closing = closeWhatsAppHandoff(opDb, principal, conversation.id).then((value) => value, (error: unknown) => error);
+      const closePid = await waitForSpecificAdvisoryWait(to, opName, holderPid);
+      revoking = revokeDb.staffSession.update({ where: { id: principal.staffSessionId }, data: { revokedAt: new Date() } })
+        .then(() => null, (error: unknown) => error).finally(() => { finished = true; });
+      await waitForSpecificTransactionBlock(revokeName, closePid, () => finished);
+      release(); await holding;
+      expect(await closing).toMatchObject({ state: "CLOSED" });
+      expect(await revoking).toBeNull();
+      expect(await db.auditEvent.count({ where: { action: "WHATSAPP_HANDOFF_CLOSED", entityId: conversation.id } })).toBe(1);
+      await expect(listWhatsAppHandoffs(db, principal)).rejects.toThrow("WhatsApp handoff unavailable");
+    } finally {
+      release(); await Promise.allSettled([holding, ...(closing ? [closing] : []), ...(revoking ? [revoking] : [])]);
+      await Promise.all([holderDb.$disconnect(), opDb.$disconnect(), revokeDb.$disconnect()]);
+    }
+  }, 15_000);
+
+  it.each([["handoff", "session"], ["handoff", "MFA"], ["review", "session"], ["review", "MFA"]] as const)(
+    "refuses %s when %s expires while waiting for the exact sender lock", async (operation, expiring) => {
+      const to = address(); const buyer = operation === "review" ? await buyerWith(to, "GRANTED") : null;
+      const conversation = operation === "handoff" ? await syntheticHandoff(to) : null;
+      const hash = operation === "review" ? await syntheticReviewReceipt() : "";
+      const expiresAt = expiring === "session" ? new Date(Date.now() + 60_000) : new Date(mfaAt.getTime() + 10 * 60_000);
+      const principal = await additionalSession(`expire-${operation}-${expiring}`, expiresAt);
+      let current = new Date(); const clock = () => current;
+      const holderName = `${run}-held-${sequence++}`; const opName = `${run}-op-${sequence++}`;
+      const holderDb = namedDatabase(holderName); const opDb = namedDatabase(opName);
+      let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; });
+      let acquired!: () => void; const ready = new Promise<void>((resolve) => { acquired = resolve; });
+      const holding = holderDb.$transaction(async (tx) => {
+        await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${to}, 0)) IS NULL`);
+        acquired(); await held;
+      }, { timeout: 10_000 });
+      let acting: Promise<unknown> | undefined;
+      try {
+        expect(await Promise.race([ready.then(() => true), holding.then(() => false, () => false)])).toBe(true);
+        const holderPid = await lockHolder(to, holderName, "ExclusiveLock");
+        const action = operation === "handoff" ? closeWhatsAppHandoff(opDb, principal, conversation!.id, clock)
+          : acknowledgeUnhandledWhatsAppReceipt(opDb, principal, hash, true, [to], false, clock);
+        acting = action.then((value) => value, (error: unknown) => error);
+        await waitForSpecificAdvisoryWait(to, opName, holderPid);
+        // Advance only the injected service clock; PostgreSQL lock contention is real.
+        current = expiring === "session" ? expiresAt : new Date(mfaAt.getTime() + 5 * 60_000 + 1);
+        release(); await holding;
+        expect(await acting).toMatchObject({ message: operation === "handoff" ? "WhatsApp handoff unavailable" : "WhatsApp review unavailable" });
+        if (conversation) {
+          expect((await db.whatsAppConversation.findUniqueOrThrow({ where: { id: conversation.id } })).state).toBe("HUMAN_HANDOFF");
+          expect(await db.auditEvent.count({ where: { action: "WHATSAPP_HANDOFF_CLOSED", entityId: conversation.id } })).toBe(0);
+        } else {
+          expect(await db.auditEvent.count({ where: { action: "WHATSAPP_UNHANDLED_REVIEWED", entityId: hash } })).toBe(0);
+          expect(await db.messagingConsent.findUniqueOrThrow({ where: { buyerId_channel_address: { buyerId: buyer!.id, channel: "WHATSAPP", address: to } } }))
+            .toMatchObject({ status: "GRANTED" });
+          expect(await db.idempotencyRecord.count({ where: { scope: WHATSAPP_OPT_OUT_SCOPE, key: whatsAppOptOutKey(to) } })).toBe(0);
+        }
+      } finally {
+        release(); await Promise.allSettled([holding, ...(acting ? [acting] : [])]);
+        if (hash) await db.auditEvent.deleteMany({ where: { action: "WHATSAPP_UNHANDLED_WEBHOOK", entityId: hash } });
+        await Promise.all([holderDb.$disconnect(), opDb.$disconnect()]);
+      }
+    }, 15_000);
+
+  it.each(["handoff", "review"] as const)("rolls back %s writes and audit if authorization expires just before return", async (operation) => {
+    const to = address(); const principal = await additionalSession(`late-expiry-${operation}`);
+    const buyer = operation === "review" ? await buyerWith(to, "GRANTED") : null;
+    const conversation = operation === "handoff" ? await syntheticHandoff(to) : null;
+    const hash = operation === "review" ? await syntheticReviewReceipt() : "";
+    const initial = new Date(); let checks = 0;
+    const clock = () => ++checks < (operation === "handoff" ? 3 : 5) ? initial : new Date(initial.getTime() + 60_000);
+    try {
+      const action = operation === "handoff" ? closeWhatsAppHandoff(db, principal, conversation!.id, clock)
+        : acknowledgeUnhandledWhatsAppReceipt(db, principal, hash, true, [to], false, clock);
+      await expect(action).rejects.toThrow(operation === "handoff" ? "WhatsApp handoff unavailable" : "WhatsApp review unavailable");
+      if (conversation) {
+        expect((await db.whatsAppConversation.findUniqueOrThrow({ where: { id: conversation.id } })).state).toBe("HUMAN_HANDOFF");
+        expect(await db.auditEvent.count({ where: { action: "WHATSAPP_HANDOFF_CLOSED", entityId: conversation.id } })).toBe(0);
+      } else {
+        expect(await db.auditEvent.count({ where: { action: "WHATSAPP_UNHANDLED_REVIEWED", entityId: hash } })).toBe(0);
+        expect(await db.messagingConsent.findUniqueOrThrow({ where: { buyerId_channel_address: { buyerId: buyer!.id, channel: "WHATSAPP", address: to } } }))
+          .toMatchObject({ status: "GRANTED" });
+        expect(await db.idempotencyRecord.count({ where: { scope: WHATSAPP_OPT_OUT_SCOPE, key: whatsAppOptOutKey(to) } })).toBe(0);
+      }
+    } finally {
+      if (hash) await db.auditEvent.deleteMany({ where: { action: "WHATSAPP_UNHANDLED_WEBHOOK", entityId: hash } });
+    }
+  });
+
+  it.each(["handoff index", "handoff detail", "review index", "review detail"] as const)(
+    "does not return %s or commit its view audit if authorization expires during audit", async (view) => {
+      const principal = await additionalSession(`view-${view}`); const to = address();
+      const conversation = view.startsWith("handoff") ? await syntheticHandoff(to) : null;
+      const hash = view.startsWith("review") ? await syntheticReviewReceipt() : "";
+      const actionName = view === "handoff index" ? "WHATSAPP_HANDOFF_INDEX_VIEWED" : view === "handoff detail" ? "WHATSAPP_HANDOFF_DETAIL_VIEWED"
+        : view === "review index" ? "WHATSAPP_UNHANDLED_INDEX_VIEWED" : "WHATSAPP_UNHANDLED_RECEIPT_VIEWED";
+      const auditCount = await db.auditEvent.count({ where: { actorId: ownerId, action: actionName } });
+      const initial = new Date(); let checks = 0;
+      const clock = () => ++checks < 3 ? initial : new Date(initial.getTime() + 60_000);
+      try {
+        const action = view === "handoff index" ? listWhatsAppHandoffs(db, principal, clock)
+          : view === "handoff detail" ? getWhatsAppHandoff(db, principal, conversation!.id, clock)
+            : view === "review index" ? listUnhandledWhatsAppReceipts(db, principal, clock)
+              : getUnhandledWhatsAppReceipt(db, principal, hash, clock);
+        await expect(action).rejects.toThrow(view.startsWith("handoff") ? "WhatsApp handoff unavailable" : "WhatsApp review unavailable");
+        expect(await db.auditEvent.count({ where: { actorId: ownerId, action: actionName } })).toBe(auditCount);
+      } finally {
+        if (hash) await db.auditEvent.deleteMany({ where: { action: "WHATSAPP_UNHANDLED_WEBHOOK", entityId: hash } });
+      }
+    });
 
   it("serializes an inbound STOP with the specific in-flight sender and blocks later intents", async () => {
     const to = address(); const buyer = await buyerWith(to, "GRANTED");
