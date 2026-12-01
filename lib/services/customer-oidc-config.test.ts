@@ -19,12 +19,12 @@ const randomValue = "a".repeat(43);
 
 describe("customer OIDC configuration boundary", () => {
   it("is disabled unless explicitly enabled", () => {
-    expect(loadCustomerOidcConfig({ ...validEnv, CUSTOMER_OIDC_ENABLED: "false" } as NodeJS.ProcessEnv)).toBeNull();
-    expect(loadCustomerOidcConfig({} as NodeJS.ProcessEnv)).toBeNull();
+    expect(loadCustomerOidcConfig({ ...validEnv, CUSTOMER_OIDC_ENABLED: "false" } as Record<string, string | undefined>)).toBeNull();
+    expect(loadCustomerOidcConfig({} as Record<string, string | undefined>)).toBeNull();
   });
 
   it("requires complete canonical HTTPS endpoints and an exact application callback", () => {
-    expect(loadCustomerOidcConfig(validEnv as NodeJS.ProcessEnv)).toMatchObject({
+    expect(loadCustomerOidcConfig(validEnv as Record<string, string | undefined>)).toMatchObject({
       issuer: validEnv.CUSTOMER_OIDC_ISSUER,
       clientId: validEnv.CUSTOMER_OIDC_CLIENT_ID,
       redirectUri: validEnv.CUSTOMER_OIDC_REDIRECT_URI,
@@ -43,13 +43,13 @@ describe("customer OIDC configuration boundary", () => {
       { PUBLIC_BASE_URL: "http://jata.example" },
       { CUSTOMER_OIDC_ISSUER: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_example/" },
     ]) {
-      expect(() => loadCustomerOidcConfig({ ...validEnv, ...change } as NodeJS.ProcessEnv))
+      expect(() => loadCustomerOidcConfig({ ...validEnv, ...change } as Record<string, string | undefined>))
         .toThrow(CustomerOidcConfigurationError);
     }
   });
 
   it("rejects discovery metadata that changes issuer or any security endpoint", () => {
-    const config = loadCustomerOidcConfig(validEnv as NodeJS.ProcessEnv)!;
+    const config = loadCustomerOidcConfig(validEnv as Record<string, string | undefined>)!;
     assertCustomerOidcDiscovery(config, {
       issuer: config.issuer,
       authorization_endpoint: config.authorizationEndpoint,
@@ -73,7 +73,7 @@ describe("customer OIDC configuration boundary", () => {
   });
 
   it("builds authorization-code requests with PKCE S256, state, nonce and fixed callback", () => {
-    const config = loadCustomerOidcConfig(validEnv as NodeJS.ProcessEnv)!;
+    const config = loadCustomerOidcConfig(validEnv as Record<string, string | undefined>)!;
     const url = new URL(buildCustomerOidcAuthorizationUrl(config, {
       state: randomValue, nonce: "b".repeat(43), codeChallenge: "c".repeat(43),
     }));
