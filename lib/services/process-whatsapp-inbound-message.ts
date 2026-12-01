@@ -35,19 +35,35 @@ export type WhatsAppConversationProcessResult =
   | { outcome: "duplicate" }
   | { outcome: "opted-out" };
 
+type ExpectedInbound = { fromE164: string; kind: string; text: string | null; interactiveId: string | null;
+  providerTimestamp: Date; requestsOptOut: boolean };
+type ProcessInput = { providerMessageId: string; now?: Date; expected?: ExpectedInbound };
+
+export class WhatsAppInboundIdentityConflictError extends Error {
+  constructor() { super("WHATSAPP_INBOUND_IDENTITY_CONFLICT"); this.name = "WhatsAppInboundIdentityConflictError"; }
+}
+
 /**
  * Deterministic, inbound-only triage. It never sends messages or executes
  * buyer-scoped commands without a verified buyer authority.
  */
 async function processWhatsAppInboundMessageUnlocked(
   db: Prisma.TransactionClient,
-  input: { providerMessageId: string; now?: Date },
+  input: ProcessInput,
 ): Promise<WhatsAppConversationProcessResult> {
   const now = input.now ?? new Date();
   const message = await db.whatsAppInboundMessage.findUnique({
     where: { providerMessageId: input.providerMessageId },
   });
   if (!message) throw new Error("WhatsApp inbound message was not durably ingested");
+  const expected = input.expected;
+  if (expected && (message.fromE164 !== expected.fromE164 || message.kind !== expected.kind || message.text !== expected.text ||
+      message.interactiveId !== expected.interactiveId || message.providerTimestamp.getTime() !== expected.providerTimestamp.getTime() ||
+      message.requestsOptOut !== expected.requestsOptOut)) {
+    // A provider-ID collision must not make this receipt process a different
+    // sender's message, or a previously stored message with different content.
+    throw new WhatsAppInboundIdentityConflictError();
+  }
   if (message.processedAt) return { outcome: "duplicate" };
   if (message.requestsOptOut) {
     await markProcessed(db, message.id, now);
@@ -141,13 +157,14 @@ async function processWhatsAppInboundMessageUnlocked(
  */
 export async function processWhatsAppInboundMessage(
   db: PrismaClient,
-  input: { providerMessageId: string; now?: Date },
+  input: ProcessInput,
 ): Promise<WhatsAppConversationProcessResult> {
   const message = await db.whatsAppInboundMessage.findUnique({
     where: { providerMessageId: input.providerMessageId },
     select: { fromE164: true },
   });
   if (!message) throw new Error("WhatsApp inbound message was not durably ingested");
+  if (input.expected && message.fromE164 !== input.expected.fromE164) throw new WhatsAppInboundIdentityConflictError();
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {

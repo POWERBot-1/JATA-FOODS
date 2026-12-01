@@ -208,7 +208,10 @@ endpoint is publicly reachable or subscribed at Meta.
   fabricate a contact or attest an unresolved opt-out. The owner assertion is not automatic
   BSUID-to-phone verification, and review never grants consent. The request is sensitive and must not
   be logged. No UI for these endpoints is supplied. Existing staff-only dead-letter replay covers
-  inbound worker failures.
+  inbound worker failures. Within a single callback, the worker defers later events from a failed
+  sender but continues other senders; the whole outbox item is retried or dead-lettered if any fail.
+  A conflicting provider ID is not processed as an unrelated stored message. This does not guarantee
+  chronological order across different callbacks or workers.
 - The owner-only `POST /api/staff/whatsapp/templates/send` accepts an explicit approved template,
   destination, buyer and `Idempotency-Key`; it requires a trusted origin, an active owner session with
   recent MFA, the three switches, exact consent, and one unambiguous active buyer contact. It does not

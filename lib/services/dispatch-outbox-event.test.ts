@@ -1,10 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { dispatchOutboxEvent, UnsupportedOutboxEventError } from "./dispatch-outbox-event";
 import type { ClaimedOutboxEvent } from "./outbox-lease";
-import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
+import { processWhatsAppInboundMessage, WhatsAppInboundIdentityConflictError } from "./process-whatsapp-inbound-message";
 
-vi.mock("./process-whatsapp-inbound-message", () => ({ processWhatsAppInboundMessage: vi.fn() }));
+vi.mock("./process-whatsapp-inbound-message", async (original) => ({
+  ...await original<typeof import("./process-whatsapp-inbound-message")>(), processWhatsAppInboundMessage: vi.fn(),
+}));
 
 const event: ClaimedOutboxEvent = {
   id: "event-1",
@@ -17,6 +19,8 @@ const event: ClaimedOutboxEvent = {
 };
 const metadata = { phone_number_id: "1410689095470986", display_phone_number: "254724317010" };
 const payload = { object: "whatsapp_business_account", entry: [{ id: "1577507910876637", changes: [{ field: "messages", value: { metadata } }] }] };
+
+beforeEach(() => { vi.mocked(processWhatsAppInboundMessage).mockReset(); });
 
 describe("outbox event dispatch", () => {
   it("acknowledges a durable verified webhook receipt", async () => {
@@ -67,13 +71,42 @@ describe("outbox event dispatch", () => {
       new Error("private buyer message and secret token"),
     );
 
-    await expect(dispatchOutboxEvent(db, event)).rejects.toThrow("private buyer message and secret token");
+    await expect(dispatchOutboxEvent(db, event)).rejects.toThrow("WHATSAPP_INBOUND_PROCESSING_FAILED");
     expect(updateMany).toHaveBeenCalledWith({
-      where: { providerMessageId: "wamid.safe-error-test", processedAt: null },
+      where: { providerMessageId: "wamid.safe-error-test", fromE164: "+254712345678", kind: "text",
+        providerTimestamp: new Date(1795880000 * 1000), requestsOptOut: false, processedAt: null },
       data: { processError: "INBOUND_PROCESSING_FAILED" },
     });
     expect(JSON.stringify(updateMany.mock.calls)).not.toContain("private buyer message");
     expect(JSON.stringify(updateMany.mock.calls)).not.toContain("secret token");
+  });
+
+  it("continues other senders while preserving same-sender order after a processing failure", async () => {
+    const message = (id: string, from: string) => ({ id, from, timestamp: "1795880000", type: "text", text: { body: "hello" } });
+    const mixed = { object: "whatsapp_business_account", entry: [{ id: "1577507910876637", changes: [{ field: "messages", value: {
+      metadata, messages: [message("wamid.a1", "12025550101"), message("wamid.b1", "12025550102"),
+        message("wamid.a2", "12025550101"), message("wamid.b2", "12025550102")],
+    } }] }] };
+    const updateMany = vi.fn().mockRejectedValue(new Error("synthetic database write failure"));
+    const db = { whatsAppWebhookReceipt: { findUnique: vi.fn().mockResolvedValue({ id: "r", payload: mixed }) },
+      whatsAppInboundMessage: { updateMany } } as unknown as PrismaClient;
+    vi.mocked(processWhatsAppInboundMessage).mockRejectedValueOnce(new Error("synthetic private exception"));
+    await expect(dispatchOutboxEvent(db, event)).rejects.toThrow("WHATSAPP_INBOUND_PROCESSING_FAILED");
+    expect(vi.mocked(processWhatsAppInboundMessage).mock.calls.map((call) => call[1].providerMessageId))
+      .toEqual(["wamid.a1", "wamid.b1", "wamid.b2"]);
+    expect(updateMany).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(updateMany.mock.calls)).not.toContain("synthetic private exception");
+  });
+
+  it("does not mark an existing row failed when a provider ID has conflicting identity or content", async () => {
+    const message = { id: "wamid.conflict", from: "12025550101", timestamp: "1795880000", type: "text", text: { body: "hello" } };
+    const mixed = { object: "whatsapp_business_account", entry: [{ id: "1577507910876637", changes: [{ field: "messages", value: { metadata, messages: [message] } }] }] };
+    const updateMany = vi.fn();
+    const db = { whatsAppWebhookReceipt: { findUnique: vi.fn().mockResolvedValue({ id: "r", payload: mixed }) },
+      whatsAppInboundMessage: { updateMany } } as unknown as PrismaClient;
+    vi.mocked(processWhatsAppInboundMessage).mockRejectedValueOnce(new WhatsAppInboundIdentityConflictError());
+    await expect(dispatchOutboxEvent(db, event)).rejects.toThrow("WHATSAPP_INBOUND_PROCESSING_FAILED");
+    expect(updateMany).not.toHaveBeenCalled();
   });
 
   it("rejects a legacy receipt from a foreign WABA before dispatch", async () => {

@@ -47,6 +47,20 @@ describe("WhatsApp buyer conversation identity and safety gates", () => {
     }));
   });
 
+  it("rejects a receipt whose provider ID resolves to a different sender or message", async () => {
+    const expected = { fromE164: "+254700000001", kind: "text", text: "CATALOG", interactiveId: null,
+      providerTimestamp: new Date("2026-11-28T10:00:00.000Z"), requestsOptOut: false };
+    const first = setup();
+    await expect(processWhatsAppInboundMessage(first.db, { providerMessageId: "wamid.test-1", expected: { ...expected, fromE164: "+12025550123" } }))
+      .rejects.toThrow("WHATSAPP_INBOUND_IDENTITY_CONFLICT");
+    expect(first.db.$transaction).not.toHaveBeenCalled();
+    const second = setup();
+    await expect(processWhatsAppInboundMessage(second.db, { providerMessageId: "wamid.test-1", expected: { ...expected, text: "different" } }))
+      .rejects.toThrow("WHATSAPP_INBOUND_IDENTITY_CONFLICT");
+    expect(second.db.whatsAppConversation.upsert).not.toHaveBeenCalled();
+    expect(second.db.whatsAppInboundMessage.updateMany).not.toHaveBeenCalled();
+  });
+
   it("does not guess an unmatched sender identity and routes to human handoff", async () => {
     const { db } = setup();
     const result = await processWhatsAppInboundMessage(db, { providerMessageId: "wamid.test-1" });
