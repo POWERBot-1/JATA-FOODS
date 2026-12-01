@@ -6,10 +6,14 @@ export type BuyerOrgCapability =
   | "CATALOGUE_READ" | "CART_READ" | "CART_CHANGE" | "QUOTE_REQUEST"
   | "ORDER_SUBMIT" | "ORDER_READ" | "SITE_MANAGE" | "BUYER_MEMBER_MANAGE" | "PURCHASE_APPROVE";
 
-const CAPABILITIES: BuyerOrgCapability[] = [
-  "CATALOGUE_READ", "CART_READ", "CART_CHANGE", "QUOTE_REQUEST", "ORDER_SUBMIT",
-  "ORDER_READ", "SITE_MANAGE", "BUYER_MEMBER_MANAGE", "PURCHASE_APPROVE",
-];
+const CAPABILITIES: BuyerOrgCapability[] = ["CATALOGUE_READ"];
+function hasTrustedExternalIdentity(identities: readonly { issuer: string; subject: string; verifiedAt: Date }[], now: Date): boolean {
+  const trustedIssuers = new Set((process.env.CUSTOMER_IDENTITY_TRUSTED_ISSUERS ?? "")
+    .split(",").map(value => value.trim()).filter(Boolean));
+  return trustedIssuers.size > 0 && identities.some(identity =>
+    trustedIssuers.has(identity.issuer) && Boolean(identity.subject.trim()) &&
+    Number.isFinite(identity.verifiedAt.getTime()) && identity.verifiedAt <= now);
+}
 
 export class BuyerOrganizationRejectedError extends Error {
   constructor(message = "Buyer organization action is not authorized or eligible") {
@@ -96,12 +100,12 @@ export async function createPendingBuyerOrganization(
     const principal = await tx.commercePrincipal.findUnique({
       where: { id: principalId },
       select: { id: true, kind: true, status: true, revokedAt: true, suspendedAt: true,
-        identities: { select: { id: true, verifiedAt: true }, take: 2 } },
+        identities: { select: { issuer: true, subject: true, verifiedAt: true }, take: 20 } },
     });
     const now = actor.checkedAt;
     if (!principal || principal.kind !== "CUSTOMER" || principal.status !== "ACTIVE" ||
         principal.revokedAt || principal.suspendedAt ||
-        principal.identities.length === 0 || principal.identities.some(identity => identity.verifiedAt > now)) {
+        !hasTrustedExternalIdentity(principal.identities, now)) {
       throw new BuyerOrganizationRejectedError("An existing active customer identity is required");
     }
 
@@ -195,8 +199,7 @@ export async function approvePendingBuyerOrganization(
       identities: { select: { id: true, verifiedAt: true }, take: 2 },
     } });
     if (!principal || principal.kind !== "CUSTOMER" || principal.status !== "ACTIVE" ||
-        principal.revokedAt || principal.suspendedAt || principal.identities.length === 0 ||
-        principal.identities.some(identity => identity.verifiedAt > actor.checkedAt)) {
+        principal.revokedAt || principal.suspendedAt || !hasTrustedExternalIdentity(principal.identities, actor.checkedAt)) {
       throw new BuyerOrganizationRejectedError("First buyer administrator identity is no longer eligible");
     }
 
