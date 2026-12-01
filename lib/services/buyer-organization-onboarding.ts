@@ -27,7 +27,7 @@ export interface BuyerOrganizationProvisionResult {
 
 function normalizedText(value: unknown, max: number): string {
   if (typeof value !== "string") return "";
-  return value.trim().replace(/\\s+/g, " ").slice(0, max);
+  return value.trim().split(" ").filter(Boolean).join(" ").slice(0, max);
 }
 
 function requestDigest(input: {
