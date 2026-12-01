@@ -31,9 +31,9 @@ CREATE TABLE "CommerceWhatsAppLinkChallenge" (
 );
 CREATE UNIQUE INDEX "CommerceWhatsAppLinkChallenge_tokenHash_key"
   ON "CommerceWhatsAppLinkChallenge"("tokenHash");
-CREATE INDEX "CommerceWhatsAppLinkChallenge_principalId_expiresAt_consumedAt_idx"
+CREATE INDEX "CommerceWhatsAppLinkChallenge_principalId_expiresAt_consume_idx"
   ON "CommerceWhatsAppLinkChallenge"("principalId", "expiresAt", "consumedAt");
-CREATE INDEX "CommerceWhatsAppLinkChallenge_phoneE164_expiresAt_consumedAt_idx"
+CREATE INDEX "CommerceWhatsAppLinkChallenge_phoneE164_expiresAt_consumedA_idx"
   ON "CommerceWhatsAppLinkChallenge"("phoneE164", "expiresAt", "consumedAt");
 ALTER TABLE "CommerceWhatsAppLinkChallenge"
   ADD CONSTRAINT "CommerceWhatsAppLinkChallenge_principalId_fkey"
