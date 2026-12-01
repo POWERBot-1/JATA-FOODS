@@ -15,8 +15,8 @@ export interface DiscoveredCustomerOidcClient {
 
 /**
  * Discover only from the configured issuer identifier. openid-client validates
- * the discovery issuer; we additionally pin all security endpoints to the
- * deployment's explicit allow-list and require code + PKCE S256 support.
+ * the discovery issuer; all endpoints and required flow capabilities are then
+ * pinned to the deployment's explicit configuration.
  */
 export async function discoverCustomerOidcClient(): Promise<DiscoveredCustomerOidcClient> {
   const settings = loadCustomerOidcConfig();
@@ -66,6 +66,12 @@ export async function createCustomerOidcAuthorizationUrl(
   }
 }
 
+/**
+ * openid-client validates the authorization response, state, PKCE, ID-token
+ * signature/algorithm, issuer, audience, expiry and nonce. maxAge also requires
+ * a recent auth_time claim. This wrapper adds exact issuer and claim-shape
+ * checks and returns only the immutable issuer/subject pair.
+ */
 export async function verifyCustomerOidcAuthorizationResponse(
   discovered: DiscoveredCustomerOidcClient,
   currentUrl: URL,
@@ -86,7 +92,8 @@ export async function verifyCustomerOidcAuthorizationResponse(
         typeof claims.auth_time !== "number" || !Number.isFinite(claims.auth_time) ||
         typeof claims.iat !== "number" || !Number.isFinite(claims.iat) ||
         claims.iat > Math.floor(now.getTime() / 1000) + 60 ||
-        claims.auth_time > Math.floor(now.getTime() / 1000) + 60) {
+        claims.auth_time > Math.floor(now.getTime() / 1000) + 60 ||
+        now.getTime() - claims.auth_time * 1000 > 10 * 60 * 1000) {
       throw new CustomerOidcProviderUnavailableError();
     }
     return {
