@@ -69,7 +69,7 @@ async function readBodyLimited(request: NextRequest): Promise<Buffer | null> {
 
 export async function POST(request: NextRequest) {
   const correlationId = randomUUID();
-  if (!/^application\/json(?:\\s*;|$)/i.test(request.headers.get("content-type") ?? "")) {
+  if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")) {
     logWebhookRejection(correlationId, "UNSUPPORTED_CONTENT_TYPE", 415);
     return response("Unsupported media type", 415, "text/plain; charset=utf-8", correlationId);
   }
