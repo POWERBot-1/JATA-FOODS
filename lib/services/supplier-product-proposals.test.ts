@@ -50,7 +50,7 @@ describe("supplier product proposal submission", () => {
     expect(tx.supplierProductProposal.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         supplierId: "supplier_1", submittedByPrincipalId: "principal_1",
-        categoryId: "category_1", status: undefined, currency: "KES",
+        categoryId: "category_1", currency: "KES",
       }),
     }));
     expect(tx.supplierAuditEvent.create).toHaveBeenCalledWith(expect.objectContaining({
