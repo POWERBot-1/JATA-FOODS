@@ -52,6 +52,7 @@ describe("normalizeWhatsAppWebhook", () => {
     });
     expect(result.statuses.map((item) => item.state)).toEqual(["delivered", "read"]);
     expect(result.unhandled).toEqual({ inbound: 1, statuses: 1, other: 0, explicitOptOut: 0 });
+    expect(result.unhandledOptOutAddresses).toEqual([]);
   });
 
   it("bounds message text and rejects malformed root payloads", () => {
@@ -77,6 +78,17 @@ describe("normalizeWhatsAppWebhook", () => {
     } }] }] });
     expect(result.inbound).toEqual([]);
     expect(result.unhandled).toEqual({ inbound: 1, statuses: 0, other: 0, explicitOptOut: 1 });
+    expect(result.unhandledOptOutAddresses).toEqual([]);
+  });
+
+  it("retains a valid sender address from malformed STOP for consent revocation", () => {
+    const malformedStop = { object: "whatsapp_business_account", entry: [{ changes: [{ field: "messages", value: {
+      messages: [{ id: "wamid.malformed-stop", from: "12025550123", timestamp: "bad-timestamp", type: "text", text: { body: "STOP" } }],
+    } }] }] };
+    const result = normalizeWhatsAppWebhook(malformedStop);
+    expect(result.inbound).toEqual([]);
+    expect(result.unhandled.explicitOptOut).toBe(1);
+    expect(result.unhandledOptOutAddresses).toEqual(["+12025550123"]);
   });
 
   it("flags asynchronous change-level errors without parsing provider error text into messages", () => {
@@ -86,6 +98,7 @@ describe("normalizeWhatsAppWebhook", () => {
     expect(result.inbound).toEqual([]);
     expect(result.statuses).toEqual([]);
     expect(result.unhandled).toEqual({ inbound: 0, statuses: 0, other: 1, explicitOptOut: 0 });
+    expect(result.unhandledOptOutAddresses).toEqual([]);
   });
 
   it("does not infer opt-out from ordinary text containing the word stop", () => {
