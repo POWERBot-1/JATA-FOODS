@@ -101,9 +101,10 @@ export async function ingestVerifiedWhatsAppWebhook(
       // STOP-style requests revoke the sender address across every matching
       // consent record, even if the phone is shared by multiple buyer accounts.
       // This avoids sending to an opted-out number when identity is ambiguous.
-      const optOutSenders = [...new Set(
-        events.inbound.filter((event) => event.requestsOptOut).map((event) => event.fromE164),
-      )];
+      const optOutSenders = [...new Set([
+        ...events.inbound.filter((event) => event.requestsOptOut).map((event) => event.fromE164),
+        ...events.unhandledOptOutAddresses,
+      ])];
       // Use the same transaction-scoped sender lock as inbound processing.
       // Sorting provides a stable lock acquisition order for multi-sender payloads.
       optOutSenders.sort();
