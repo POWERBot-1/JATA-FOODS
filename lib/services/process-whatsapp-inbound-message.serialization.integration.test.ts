@@ -162,12 +162,12 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
     const stopPayload = Buffer.from(JSON.stringify({
       object: "whatsapp_business_account",
       entry: [{
-        id: "waba-stop-race-test",
+        id: "1577507910876637",
         changes: [{
           field: "messages",
           value: {
             messaging_product: "whatsapp",
-            metadata: { phone_number_id: "123456789012345", display_phone_number: "254724317010" },
+            metadata: { phone_number_id: "1410689095470986", display_phone_number: "254724317010" },
             contacts: [{ wa_id: raceSender.replace("+", ""), profile: { name: "STOP race buyer" } }],
             messages: [{
               id: stopId,
@@ -202,7 +202,8 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
           signatureHeader: signature,
           appSecret,
           businessPhoneE164: "+254724317010",
-          phoneNumberId: "123456789012345",
+          phoneNumberId: "1410689095470986",
+          wabaId: "1577507910876637",
         }),
       ]);
 

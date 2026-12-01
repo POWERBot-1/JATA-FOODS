@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { resolveWhatsAppAppSecret, resolveWhatsAppPhoneNumberId, resolveWhatsAppVerifyToken, verifyWhatsAppWebhookToken } from "@/lib/integrations/whatsapp/cloud-api";
+import { resolveWhatsAppAppSecret, resolveWhatsAppPhoneNumberId, resolveWhatsAppWabaId, resolveWhatsAppVerifyToken, verifyWhatsAppWebhookToken } from "@/lib/integrations/whatsapp/cloud-api";
 import { ingestVerifiedWhatsAppWebhook, WhatsAppWebhookIngestError } from "@/lib/services/whatsapp-webhook-ingest";
 
 export const runtime = "nodejs";
@@ -77,13 +77,14 @@ export async function POST(request: NextRequest) {
       appSecret: resolveWhatsAppAppSecret(),
       businessPhoneE164: process.env.WHATSAPP_BUSINESS_PHONE_E164 ?? "",
       phoneNumberId: resolveWhatsAppPhoneNumberId(),
+      wabaId: resolveWhatsAppWabaId(),
     });
     return response(result === "duplicate" ? "EVENT_ALREADY_RECEIVED" : "EVENT_ACCEPTED", 200, "text/plain; charset=utf-8");
   } catch (error) {
     if (error instanceof WhatsAppWebhookIngestError) {
       if (error.code === "INVALID_SIGNATURE") return response("Invalid signature", 401, "text/plain; charset=utf-8");
       if (error.code === "INVALID_PAYLOAD") return response("Invalid WhatsApp webhook payload", 400, "text/plain; charset=utf-8");
-      if (error.code === "PHONE_MISMATCH") return response("WhatsApp phone number configuration mismatch", 403, "text/plain; charset=utf-8");
+      if (error.code === "PHONE_MISMATCH") return response("WhatsApp account or phone configuration mismatch", 403, "text/plain; charset=utf-8");
     }
     return response("Temporary processing failure", 503, "text/plain; charset=utf-8");
   }

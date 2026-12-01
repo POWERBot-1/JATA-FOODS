@@ -17,7 +17,7 @@ const db = createDbClient();
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
 const secret = "acceptance-gate-webhook-secret-at-least-32-bytes";
-const phoneNumberId = "123456789012345";
+const phoneNumberId = "1410689095470986";
 const OTHER_NUMBER_ID = "555555555555555";
 const TAMPERED = Buffer.from('{"object":"whatsapp_business_account","entry":[]}');
 
@@ -33,7 +33,7 @@ function payloadBody(options: PayloadOptions = {}): Buffer {
   return Buffer.from(JSON.stringify({
     object: "whatsapp_business_account",
     entry: [{
-      id: "waba-acceptance-gate",
+      id: "1577507910876637",
       changes: [{
         field: "messages",
         value: {
@@ -75,6 +75,7 @@ function input(body: Buffer, overrides: Partial<Parameters<typeof ingestVerified
     appSecret: secret,
     businessPhoneE164: "+254724317010",
     phoneNumberId,
+    wabaId: "1577507910876637",
     ...overrides,
   };
 }
@@ -105,6 +106,7 @@ describe.skipIf(!enabled)("WhatsApp acceptance gates on disposable PostgreSQL", 
       appSecret: secret,
       businessPhoneE164: "+254724317010",
       phoneNumberId,
+      wabaId: "1577507910876637",
     })).rejects.toThrow("INVALID_SIGNATURE");
 
     // No receipt may be written for a rejected body.
@@ -121,6 +123,7 @@ describe.skipIf(!enabled)("WhatsApp acceptance gates on disposable PostgreSQL", 
       appSecret: "a-completely-different-app-secret-32b",
       businessPhoneE164: "+254724317010",
       phoneNumberId,
+      wabaId: "1577507910876637",
     })).rejects.toThrow("INVALID_SIGNATURE");
   });
 
@@ -131,6 +134,19 @@ describe.skipIf(!enabled)("WhatsApp acceptance gates on disposable PostgreSQL", 
     expect(await db.whatsAppWebhookReceipt.count({
       where: { payload: { path: ["entry", "0", "changes", "0", "value", "test_nonce"], equals: `${run}-other-number` } },
     })).toBe(0);
+  });
+
+  it("rejects a signed callback containing any foreign or missing WABA before persistence", async () => {
+    const payload = JSON.parse(payloadBody({ nonce: `${run}-mixed-waba` }).toString("utf8"));
+    for (const foreign of ["999999999999999", undefined]) {
+      const mixed = structuredClone(payload);
+      mixed.entry.push({ ...mixed.entry[0], id: foreign });
+      const body = Buffer.from(JSON.stringify(mixed));
+      await expect(ingestVerifiedWhatsAppWebhook(db, input(body))).rejects.toThrow("PHONE_MISMATCH");
+      expect(await db.whatsAppWebhookReceipt.count({ where: { payloadHash: createHash("sha256").update(body).digest("hex") } })).toBe(0);
+    }
+    const body = payloadBody({ nonce: `${run}-wrong-config-waba` });
+    await expect(ingestVerifiedWhatsAppWebhook(db, input(body, { wabaId: "999999999999999" }))).rejects.toThrow("PHONE_MISMATCH");
   });
 
   it.each(["history", "smb_message_echoes", "smb_app_state_sync", "account_update"])(

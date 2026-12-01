@@ -80,6 +80,7 @@ const ENV_ALIASES: Record<string, string[]> = {
   WHATSAPP_VERIFY_TOKEN: ["WHATSAPP_VERIFY_TOKEN", "META_VERIFY_TOKEN"],
   WHATSAPP_ACCESS_TOKEN: ["WHATSAPP_ACCESS_TOKEN", "META_ACCESS_TOKEN", "WHATSAPP_SYSTEM_USER_TOKEN"],
   WHATSAPP_PHONE_NUMBER_ID: ["WHATSAPP_PHONE_NUMBER_ID", "META_PHONE_NUMBER_ID"],
+  WHATSAPP_BUSINESS_ACCOUNT_ID: ["WHATSAPP_BUSINESS_ACCOUNT_ID", "META_WABA_ID", "WHATSAPP_WABA_ID"],
   WHATSAPP_CLOUD_API_VERSION: ["WHATSAPP_CLOUD_API_VERSION", "WHATSAPP_API_VERSION", "META_API_VERSION"],
 };
 
@@ -213,8 +214,10 @@ export function evaluatePreflight(input: PreflightInput): PreflightReport {
 
   // --- Credentials and identifiers ---------------------------------------
   const credentialChecks: Array<[string, keyof PreflightValues, (v: string | undefined) => boolean, string]> = [
-    ["phone_number_id", "WHATSAPP_PHONE_NUMBER_ID", isPhoneNumberId,
-      "Copy the Phone Number ID (not the display number) from WhatsApp Manager."],
+    ["phone_number_id", "WHATSAPP_PHONE_NUMBER_ID", (v) => v?.trim() === "1410689095470986",
+      "Set the owner-reported Phone Number ID and independently verify its association at Meta."],
+    ["business_account_id", "WHATSAPP_BUSINESS_ACCOUNT_ID", (v) => v?.trim() === "1577507910876637",
+      "Set the owner-reported WABA ID and independently verify its association at Meta."],
     ["cloud_api_version", "WHATSAPP_CLOUD_API_VERSION", isCloudApiVersion,
       "Pin a Graph API version currently supported by Meta; shape alone does not verify support."],
     ["access_token", "WHATSAPP_ACCESS_TOKEN", (v) => hasReal({ v } as never, "v", 40) && v!.trim().length <= 8192 && !/[\r\n]/.test(v!),
@@ -232,7 +235,7 @@ export function evaluatePreflight(input: PreflightInput): PreflightReport {
     } else if (isPlaceholder(value)) {
       findings.push(finding(key, "BLOCKED", "placeholder value", remedy));
     } else if (!validate(value)) {
-      findings.push(finding(key, "BLOCKED", "present but wrong shape", remedy));
+      findings.push(finding(key, "BLOCKED", "present but wrong shape or not the approved identifier", remedy));
     } else {
       // Report shape, never content.
       findings.push(finding(key, "PASS", "present, shape valid", ""));
@@ -288,7 +291,7 @@ export function evaluatePreflight(input: PreflightInput): PreflightReport {
   );
   notes.push(
     "Preflight is advisory, not a runtime kill switch: the outbound service can still be armed "
-    + "through its configuration. Keep it disarmed until the implementation gaps are resolved and activation is separately approved.",
+    + "through its configuration. Keep it disarmed until the implementation gaps and operational safety gates are resolved.",
   );
 
   const ready = findings.every((f) => f.status === "PASS");

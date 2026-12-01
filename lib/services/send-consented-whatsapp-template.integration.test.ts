@@ -6,6 +6,7 @@ import { ingestVerifiedWhatsAppWebhook } from "./whatsapp-webhook-ingest";
 import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
 import { closeWhatsAppHandoff, getWhatsAppHandoff, listWhatsAppHandoffs } from "./whatsapp-handoff-owner";
 import { acknowledgeUnhandledWhatsAppReceipt, getUnhandledWhatsAppReceipt, listUnhandledWhatsAppReceipts } from "./whatsapp-unhandled-owner";
+import { setWhatsAppOutboundControl, WHATSAPP_CONTROL_SCOPE, WHATSAPP_CONTROL_KEY } from "./whatsapp-outbound-control";
 import { sendConsentedWhatsAppTemplate, WHATSAPP_SEND_AUDIT_ACTION, WHATSAPP_SEND_IDEMPOTENCY_SCOPE, type SendInput } from "./send-consented-whatsapp-template";
 
 // Replace only the configured business-number constant; all routing, ingestion,
@@ -22,7 +23,7 @@ const enabled = process.env.JATA_FOODS_INTEGRATION === "1" &&
   process.env.DATABASE_URL === "postgresql://ci:ci@127.0.0.1:5432/jata_foods_ci?schema=public";
 const ENV = {
   WHATSAPP_PROVIDER: "meta_cloud_api", ENABLE_LIVE_WHATSAPP: "true", WHATSAPP_OUTBOUND_ENABLED: "true",
-  WHATSAPP_ACCESS_TOKEN: "EAAG" + "x".repeat(100), WHATSAPP_PHONE_NUMBER_ID: "109876543210987",
+  WHATSAPP_ACCESS_TOKEN: "EAAG" + "x".repeat(100), WHATSAPP_PHONE_NUMBER_ID: "1410689095470986", WHATSAPP_BUSINESS_ACCOUNT_ID: "1577507910876637",
   WHATSAPP_CLOUD_API_VERSION: "v21.0", WHATSAPP_BUSINESS_PHONE_E164: "+12025550100", WHATSAPP_NUMBER_CURRENT_LOCATION: "cloud_api",
 };
 const run = `out${Date.now()}`;
@@ -37,6 +38,14 @@ let ownerId = "";
 let sessionId = "";
 let mfaAt: Date;
 let sequence = 0;
+let verifiedDisposable = false;
+let ownsControlFixture = false;
+async function verifyDisposable() {
+  const [identity] = await db.$queryRaw<Array<{ name: string; role: string; dir: string; port: number }>>`
+    SELECT current_database() AS name, current_user AS role, current_setting('data_directory') AS dir, inet_server_port() AS port`;
+  const expected = process.env.GITHUB_ACTIONS === "true" ? "/var/lib/postgresql/data" : `${process.cwd()}/node_modules/.lab/main`;
+  if (!identity || identity.name !== "jata_foods_ci" || identity.role !== "ci" || identity.dir !== expected || identity.port !== 5432) throw new Error("Not the disposable WhatsApp test database");
+}
 
 function key(): string { const value = `${run}-synthetic-intent-${sequence++}`; keys.push(value); return value; }
 function address(): string {
@@ -106,6 +115,10 @@ async function waitForSpecificAdvisoryWait(key: string, waitingApplicationName: 
 
 describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () => {
   beforeAll(async () => {
+    await verifyDisposable(); verifiedDisposable = true;
+    if (await db.idempotencyRecord.findUnique({ where: { scope_key: { scope: WHATSAPP_CONTROL_SCOPE, key: WHATSAPP_CONTROL_KEY } } })) {
+      throw new Error("The test control fixture is already in use");
+    }
     mfaAt = new Date();
     const actor = await db.staffUser.create({ data: {
       email: `${run}@example.invalid`, displayName: "Synthetic Owner", role: "OWNER", status: "ACTIVE", mfaEnforced: true,
@@ -117,9 +130,16 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
       expiresAt: new Date(mfaAt.getTime() + 60 * 60 * 1000), lastSeenAt: mfaAt,
     } });
     sessionId = session.id;
+    await setWhatsAppOutboundControl(db, { actorStaffUserId: ownerId, staffSessionId: sessionId, mfaVerifiedAt: mfaAt },
+      { state: "ACTIVE", reason: "CONTROLLED_ACTIVATION" });
+    ownsControlFixture = true;
   });
 
   afterAll(async () => {
+    if (!verifiedDisposable) { await db.$disconnect(); return; }
+    await verifyDisposable();
+    await db.auditEvent.deleteMany({ where: { action: "WHATSAPP_OUTBOUND_CONTROL_CHANGED", actorId: ownerId, entityId: WHATSAPP_CONTROL_KEY } });
+    if (ownsControlFixture) await db.idempotencyRecord.deleteMany({ where: { scope: WHATSAPP_CONTROL_SCOPE, key: WHATSAPP_CONTROL_KEY } });
     await db.auditEvent.deleteMany({ where: { action: WHATSAPP_SEND_AUDIT_ACTION, entityId: { in: buyerIds } } });
     await db.auditEvent.deleteMany({ where: { action: "WHATSAPP_HANDOFF_CLOSED", entityId: { in: conversationIds } } });
     await db.auditEvent.deleteMany({ where: { action: { in: ["WHATSAPP_UNHANDLED_WEBHOOK", "WHATSAPP_UNHANDLED_REVIEWED"] }, entityId: { in: receiptHashes } } });
@@ -136,6 +156,50 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
     if (sessionId) await db.staffSession.deleteMany({ where: { id: sessionId } });
     if (ownerId) await db.staffUser.deleteMany({ where: { id: ownerId } });
     await db.$disconnect();
+  });
+
+  it("audits owner pause, rejects a non-owner, and prevents new sends and blocks sends", async () => {
+    const principal = { actorStaffUserId: ownerId, staffSessionId: sessionId, mfaVerifiedAt: mfaAt };
+    try {
+      expect(await setWhatsAppOutboundControl(db, principal, { state: "PAUSED", reason: "INCIDENT" })).toMatchObject({ state: "PAUSED", changed: true });
+      const to = address(); const buyer = await buyerWith(to, "GRANTED"); const fetchImpl = okFetch();
+      expect(await sendConsentedWhatsAppTemplate(db, input(buyer.id, to), { env: ENV, fetchImpl })).toMatchObject({ state: "DISABLED", reason: "OUTBOUND_PAUSED" });
+      expect(fetchImpl).not.toHaveBeenCalled();
+      await db.staffUser.update({ where: { id: ownerId }, data: { role: "OPERATIONS" } });
+      await expect(setWhatsAppOutboundControl(db, principal, { state: "ACTIVE", reason: "OTHER" })).rejects.toThrow("WhatsApp outbound control unavailable");
+      await db.staffUser.update({ where: { id: ownerId }, data: { role: "OWNER" } });
+      expect(await db.auditEvent.count({ where: { actorId: ownerId, action: "WHATSAPP_OUTBOUND_CONTROL_CHANGED", metadata: { path: ["state"], equals: "PAUSED" } } })).toBeGreaterThan(0);
+    } finally {
+      await db.staffUser.update({ where: { id: ownerId }, data: { role: "OWNER" } });
+      await setWhatsAppOutboundControl(db, principal, { state: "ACTIVE", reason: "CONTROLLED_ACTIVATION" });
+    }
+  });
+
+  it("orders a pause after an in-flight send and blocks later sends", async () => {
+    const to = address(); const buyer = await buyerWith(to, "GRANTED");
+    const principal = { actorStaffUserId: ownerId, staffSessionId: sessionId, mfaVerifiedAt: mfaAt };
+    const senderName = `${run}-pause-sender`; const pauseName = `${run}-pause-owner`;
+    const senderDb = namedDatabase(senderName); const pauseDb = namedDatabase(pauseName);
+    let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; });
+    let started!: () => void; const sendingStarted = new Promise<void>((resolve) => { started = resolve; });
+    const fetchImpl = vi.fn(async () => { started(); await held; return new Response(JSON.stringify({ messages: [{ id: "wamid.pause-race" }] }), { status: 200 }); });
+    let sending: Promise<unknown> | undefined; let pausing: Promise<unknown> | undefined;
+    try {
+      sending = sendConsentedWhatsAppTemplate(senderDb, input(buyer.id, to), { env: ENV, fetchImpl });
+      await sendingStarted;
+      const senderPid = await lockHolder("WHATSAPP_OUTBOUND_CONTROL_V1", senderName, "ShareLock");
+      pausing = setWhatsAppOutboundControl(pauseDb, principal, { state: "PAUSED", reason: "INCIDENT" });
+      try { await waitForSpecificAdvisoryWait("WHATSAPP_OUTBOUND_CONTROL_V1", pauseName, senderPid); } finally { release(); }
+      expect(await sending).toMatchObject({ state: "SENT" });
+      expect(await pausing).toMatchObject({ state: "PAUSED" });
+      const laterFetch = okFetch();
+      expect(await sendConsentedWhatsAppTemplate(db, input(buyer.id, to), { env: ENV, fetchImpl: laterFetch })).toMatchObject({ state: "DISABLED", reason: "OUTBOUND_PAUSED" });
+      expect(laterFetch).not.toHaveBeenCalled();
+    } finally {
+      release(); await Promise.allSettled([sending, pausing].filter((p): p is Promise<unknown> => !!p));
+      await setWhatsAppOutboundControl(db, principal, { state: "ACTIVE", reason: "CONTROLLED_ACTIVATION" });
+      await senderDb.$disconnect(); await pauseDb.$disconnect();
+    }
   });
 
   it("persists an append-only attempt and result with no recipient or token", async () => {
@@ -158,7 +222,7 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
     const intent = input(buyer.id, to);
     const result = await sendConsentedWhatsAppTemplate(db, intent, { env: ENV, fetchImpl: okFetch(providerId) });
     expect(result).toMatchObject({ state: "SENT", providerMessageId: providerId });
-    const rawBody = Buffer.from(JSON.stringify({ object: "whatsapp_business_account", entry: [{ changes: [{ field: "messages", value: {
+    const rawBody = Buffer.from(JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID, changes: [{ field: "messages", value: {
       metadata: { phone_number_id: ENV.WHATSAPP_PHONE_NUMBER_ID, display_phone_number: "12025550100" },
       statuses: ["delivered", "read"].map((status, i) => ({ id: providerId, recipient_id: to.slice(1), timestamp: String(1795881700 + i), status })),
     } }] }] }));
@@ -166,7 +230,7 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
     const signatureHeader = "sha256=" + createHmac("sha256", secret).update(rawBody).digest("hex");
     receiptHashes.push(createHash("sha256").update(rawBody).digest("hex"));
     expect(await ingestVerifiedWhatsAppWebhook(db, { rawBody, signatureHeader, appSecret: secret,
-      businessPhoneE164: "+12025550100", phoneNumberId: ENV.WHATSAPP_PHONE_NUMBER_ID })).toBe("accepted");
+      businessPhoneE164: "+12025550100", phoneNumberId: ENV.WHATSAPP_PHONE_NUMBER_ID, wabaId: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID })).toBe("accepted");
     const statuses = await db.whatsAppDeliveryStatusEvent.findMany({ where: { providerMessageId: providerId }, orderBy: { providerTimestamp: "asc" } });
     expect(statuses.map((status) => status.state)).toEqual(["delivered", "read"]);
     expect(statuses.every((status) => status.recipientE164 === to)).toBe(true);
@@ -220,7 +284,7 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
 
   it("preserves an unknown sender's STOP even if a contact is created later", async () => {
     const to = address(); const id = `wamid.synthetic-unknown-stop-${run}`; inboundIds.push(id);
-    const rawBody = Buffer.from(JSON.stringify({ object: "whatsapp_business_account", entry: [{ changes: [{ field: "messages", value: {
+    const rawBody = Buffer.from(JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID, changes: [{ field: "messages", value: {
       metadata: { phone_number_id: ENV.WHATSAPP_PHONE_NUMBER_ID, display_phone_number: "12025550100" },
       messages: [{ id, from: to.slice(1), timestamp: "1795881700", type: "text", text: { body: "STOP" } }],
     } }] }] }));
@@ -228,7 +292,7 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
     const secret = "synthetic-webhook-secret-at-least-32-bytes";
     expect(await ingestVerifiedWhatsAppWebhook(db, { rawBody,
       signatureHeader: "sha256=" + createHmac("sha256", secret).update(rawBody).digest("hex"),
-      appSecret: secret, businessPhoneE164: "+12025550100", phoneNumberId: ENV.WHATSAPP_PHONE_NUMBER_ID,
+      appSecret: secret, businessPhoneE164: "+12025550100", phoneNumberId: ENV.WHATSAPP_PHONE_NUMBER_ID, wabaId: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID,
     })).toBe("accepted");
     const buyer = await buyerWith(to, "GRANTED"); const fetchImpl = okFetch();
     expect(await sendConsentedWhatsAppTemplate(db, input(buyer.id, to), { env: ENV, fetchImpl }))
@@ -239,14 +303,14 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
   it("retains missing-phone business-scoped identities for owner review without guessing an address", async () => {
     const to = address(); const buyer = await buyerWith(to, "GRANTED");
     const id = `wamid.synthetic-bsuid-${run}`; inboundIds.push(id);
-    const rawBody = Buffer.from(JSON.stringify({ object: "whatsapp_business_account", entry: [{ changes: [{ field: "messages", value: {
+    const rawBody = Buffer.from(JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID, changes: [{ field: "messages", value: {
       metadata: { phone_number_id: ENV.WHATSAPP_PHONE_NUMBER_ID, display_phone_number: "12025550100" },
       messages: [{ id, from_user_id: "synthetic-scoped-user", timestamp: "1795881700", type: "text", text: { body: "synthetic private message" } }],
     } }] }] }));
     const hash = createHash("sha256").update(rawBody).digest("hex"); receiptHashes.push(hash);
     const secret = "synthetic-webhook-secret-at-least-32-bytes";
     const payload = { rawBody, signatureHeader: "sha256=" + createHmac("sha256", secret).update(rawBody).digest("hex"),
-      appSecret: secret, businessPhoneE164: "+12025550100", phoneNumberId: ENV.WHATSAPP_PHONE_NUMBER_ID };
+      appSecret: secret, businessPhoneE164: "+12025550100", phoneNumberId: ENV.WHATSAPP_PHONE_NUMBER_ID, wabaId: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID };
     expect(await ingestVerifiedWhatsAppWebhook(db, payload)).toBe("accepted");
     expect(await ingestVerifiedWhatsAppWebhook(db, payload)).toBe("duplicate");
     expect(await db.whatsAppInboundMessage.count({ where: { providerMessageId: id } })).toBe(0);
@@ -270,7 +334,7 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
   it("requires a reviewed identity and atomically revokes consent before clearing an unhandled STOP", async () => {
     const to = address(); const buyer = await buyerWith(to, "GRANTED");
     const id = `wamid.synthetic-unhandled-stop-${run}`; inboundIds.push(id);
-    const rawBody = Buffer.from(JSON.stringify({ object: "whatsapp_business_account", entry: [{ changes: [{ field: "messages", value: {
+    const rawBody = Buffer.from(JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID, changes: [{ field: "messages", value: {
       metadata: { phone_number_id: ENV.WHATSAPP_PHONE_NUMBER_ID, display_phone_number: "12025550100" },
       messages: [{ id, from_user_id: "US.synthetic", timestamp: "1795881700", type: "text", text: { body: "STOP" } }],
     } }] }] }));
@@ -280,7 +344,7 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
     try {
       expect(await ingestVerifiedWhatsAppWebhook(db, { rawBody,
         signatureHeader: "sha256=" + createHmac("sha256", secret).update(rawBody).digest("hex"),
-        appSecret: secret, businessPhoneE164: "+12025550100", phoneNumberId: ENV.WHATSAPP_PHONE_NUMBER_ID,
+        appSecret: secret, businessPhoneE164: "+12025550100", phoneNumberId: ENV.WHATSAPP_PHONE_NUMBER_ID, wabaId: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID,
       })).toBe("accepted");
       const fetchImpl = okFetch();
       expect(await sendConsentedWhatsAppTemplate(db, input(buyer.id, to), { env: ENV, fetchImpl }))
@@ -316,7 +380,7 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
     const sending = sendConsentedWhatsAppTemplate(senderDb, input(buyer.id, to), { env: ENV, fetchImpl });
     let webhook: Promise<"accepted" | "duplicate"> | undefined;
     const id = `wamid.synthetic-unknown-race-${run}`; inboundIds.push(id);
-    const rawBody = Buffer.from(JSON.stringify({ object: "whatsapp_business_account", entry: [{ changes: [{ field: "messages", value: {
+    const rawBody = Buffer.from(JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID, changes: [{ field: "messages", value: {
       metadata: { phone_number_id: ENV.WHATSAPP_PHONE_NUMBER_ID, display_phone_number: "12025550100" },
       messages: [{ id, from_user_id: "US.synthetic-race", timestamp: "1795881700", type: "text", text: { body: "synthetic" } }],
     } }] }] }));
@@ -328,7 +392,7 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
       const senderPid = await lockHolder("WHATSAPP_UNHANDLED_INBOUND_V1", senderName, "ShareLock");
       webhook = ingestVerifiedWhatsAppWebhook(webhookDb, { rawBody,
         signatureHeader: "sha256=" + createHmac("sha256", secret).update(rawBody).digest("hex"),
-        appSecret: secret, businessPhoneE164: "+12025550100", phoneNumberId: ENV.WHATSAPP_PHONE_NUMBER_ID,
+        appSecret: secret, businessPhoneE164: "+12025550100", phoneNumberId: ENV.WHATSAPP_PHONE_NUMBER_ID, wabaId: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID,
       });
       try { await waitForSpecificAdvisoryWait("WHATSAPP_UNHANDLED_INBOUND_V1", webhookName, senderPid); } finally { release(); }
       expect(await sending).toMatchObject({ state: "SENT" });
@@ -384,7 +448,7 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
       expect(began).toBe(true);
       const senderPid = await lockHolder(to, senderName, "ExclusiveLock");
       const id = `wamid.synthetic-stop-${run}`; inboundIds.push(id);
-      const rawBody = Buffer.from(JSON.stringify({ object: "whatsapp_business_account", entry: [{ changes: [{ field: "messages", value: {
+      const rawBody = Buffer.from(JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID, changes: [{ field: "messages", value: {
         metadata: { phone_number_id: ENV.WHATSAPP_PHONE_NUMBER_ID, display_phone_number: "12025550100" },
         messages: [{ id, from: to.slice(1), timestamp: String(Math.floor(Date.now() / 1000)), type: "text", text: { body: "STOP" } }],
       } }] }] }));
@@ -392,7 +456,7 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
       const signatureHeader = "sha256=" + createHmac("sha256", secret).update(rawBody).digest("hex");
       receiptHashes.push(createHash("sha256").update(rawBody).digest("hex"));
       stopping = ingestVerifiedWhatsAppWebhook(stopDb, { rawBody, signatureHeader, appSecret: secret,
-        businessPhoneE164: "+12025550100", phoneNumberId: ENV.WHATSAPP_PHONE_NUMBER_ID });
+        businessPhoneE164: "+12025550100", phoneNumberId: ENV.WHATSAPP_PHONE_NUMBER_ID, wabaId: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID });
       try { await waitForSpecificAdvisoryWait(to, stopName, senderPid); } finally { release(); }
       expect(await sending).toMatchObject({ state: "SENT" });
       expect(await stopping).toBe("accepted");

@@ -1,3 +1,5 @@
+> **Mandate update:** Controlled activation of the existing number is authorized subject to unresolved technical and safety gates; earlier blanket separate-activation-approval language below is superseded. See [current acceptance](WHATSAPP_CONTROLLED_ACTIVATION_ACCEPTANCE.md).
+
 # Phase 18 — official Meta WhatsApp Business Platform integration
 
 ## Provider choice
@@ -28,7 +30,7 @@ The intended provider is the official Meta WhatsApp Business Platform Cloud API;
 - `WHATSAPP_ACCESS_TOKEN` — a server-side system-user token with least-privilege WhatsApp messaging permissions
 - `WHATSAPP_APP_SECRET` — Meta app secret used for webhook signatures
 - `WHATSAPP_VERIFY_TOKEN` — a unique random secret configured identically in the Meta webhook dashboard
-- Keep `WHATSAPP_PROVIDER=mock`, `ENABLE_LIVE_WHATSAPP=false` and `WHATSAPP_OUTBOUND_ENABLED=false` until the implementation gaps are resolved and the owner separately approves activation.
+- Keep `WHATSAPP_PROVIDER=mock`, `ENABLE_LIVE_WHATSAPP=false` and `WHATSAPP_OUTBOUND_ENABLED=false` until the implementation gaps and operational safety gates are resolved.
 
 Never commit any real credential to Git, paste it into chat, or expose it to browser code.
 

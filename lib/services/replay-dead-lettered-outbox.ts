@@ -1,4 +1,5 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { isExpectedWhatsAppWebhookPhone, JATA_FOODS_WHATSAPP_PHONE_ID, JATA_FOODS_WHATSAPP_WABA_ID } from "../integrations/whatsapp/cloud-api";
 import { isRecentMfaVerification } from "./staff-sessions";
 
 export class DeadLetterReplayRejectedError extends Error {
@@ -23,6 +24,10 @@ export async function replayDeadLetteredOutboxEvent(
   }
 
   return db.$transaction(async (tx) => {
+    // Order a concurrent session, account or MFA revocation with this mutation.
+    await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "StaffSession" WHERE "id" = ${input.staffSessionId} FOR SHARE`);
+    await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "StaffUser" WHERE "id" = ${input.actorStaffUserId} FOR SHARE`);
+    await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "StaffMfaCredential" WHERE "staffUserId" = ${input.actorStaffUserId} FOR SHARE`);
     const session = await tx.staffSession.findUnique({
       where: { id: input.staffSessionId },
       select: { staffUserId: true, mfaVerifiedAt: true, expiresAt: true, revokedAt: true },
@@ -68,6 +73,11 @@ export async function replayDeadLetteredOutboxEvent(
         event.aggregateType !== "WHATSAPP_WEBHOOK" ||
         event.eventType !== "whatsapp.webhook.received" ||
         !/^[a-f0-9]{64}$/.test(event.aggregateId)) {
+      throw new DeadLetterReplayRejectedError();
+    }
+
+    const receipt = await tx.whatsAppWebhookReceipt.findUnique({ where: { payloadHash: event.aggregateId }, select: { payload: true } });
+    if (!receipt || !isExpectedWhatsAppWebhookPhone(receipt.payload, JATA_FOODS_WHATSAPP_PHONE_ID, JATA_FOODS_WHATSAPP_WABA_ID)) {
       throw new DeadLetterReplayRejectedError();
     }
 

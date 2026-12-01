@@ -62,5 +62,14 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  try {
+    // This is evidence of one completed invocation, not a continuous liveness monitor.
+    // No payload, address, error text or token is written.
+    await db.auditEvent.create({ data: { action: "WHATSAPP_WORKER_COMPLETED", entityType: "WhatsAppChannel",
+      entityId: "jata-foods-approved-channel", metadata: { claimed: result.claimed, completed: result.completed,
+        rescheduled: result.rescheduled, deadLettered: result.deadLettered, leaseLost: result.leaseLost } } });
+  } catch {
+    return NextResponse.json({ error: "Worker completion could not be recorded" }, { status: 503, headers: { "Cache-Control": "no-store" } });
+  }
   return NextResponse.json(result, { status: 200, headers: { "Cache-Control": "no-store" } });
 }

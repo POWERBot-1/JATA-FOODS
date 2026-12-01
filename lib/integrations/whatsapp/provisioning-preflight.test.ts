@@ -19,7 +19,8 @@ import {
 const READY_VALUES: Record<string, string> = {
   WHATSAPP_BUSINESS_PHONE_E164: "+254724317010",
   WHATSAPP_NUMBER_CURRENT_LOCATION: "cloud_api",
-  WHATSAPP_PHONE_NUMBER_ID: "109876543210987",
+  WHATSAPP_PHONE_NUMBER_ID: "1410689095470986",
+  WHATSAPP_BUSINESS_ACCOUNT_ID: "1577507910876637",
   WHATSAPP_CLOUD_API_VERSION: "v21.0",
   WHATSAPP_ACCESS_TOKEN: "EAAG" + "x".repeat(120),
   WHATSAPP_APP_SECRET: "a".repeat(32),
@@ -74,6 +75,8 @@ describe("WhatsApp provisioning preflight", () => {
       expect(statusOf(report, "phone_number_id")).toBe("BLOCKED");
       expect(report.ready).toBe(false);
     }
+    expect(statusOf(withValues({ WHATSAPP_BUSINESS_ACCOUNT_ID: "999999999999999" }), "business_account_id")).toBe("BLOCKED");
+    expect(statusOf(withValues({ WHATSAPP_PHONE_NUMBER_ID: "999999999999999" }), "phone_number_id")).toBe("BLOCKED");
     expect(statusOf(withValues({ WHATSAPP_CLOUD_API_VERSION: "latest" }), "cloud_api_version")).toBe("BLOCKED");
     expect(statusOf(withValues({ WHATSAPP_VERIFY_TOKEN: "short" }), "verify_token")).toBe("BLOCKED");
     expect(statusOf(withValues({ WHATSAPP_APP_SECRET: "abc" }), "app_secret")).toBe("BLOCKED");
@@ -158,7 +161,7 @@ describe("preflight accepts the same aliases as the runtime", () => {
     const metaOnly: Record<string, string> = {
       WHATSAPP_BUSINESS_PHONE_E164: "+254724317010",
       WHATSAPP_NUMBER_CURRENT_LOCATION: "cloud_api",
-      META_PHONE_NUMBER_ID: "109876543210987",
+      META_PHONE_NUMBER_ID: "1410689095470986", META_WABA_ID: "1577507910876637",
       META_API_VERSION: "v21.0",
       META_ACCESS_TOKEN: "EAAG" + "x".repeat(120),
       META_APP_SECRET: "a".repeat(32),
@@ -193,7 +196,7 @@ describe("preflight accepts the same aliases as the runtime", () => {
       env: {
         PATH: process.env.PATH, NODE_ENV: "test",
         WHATSAPP_BUSINESS_PHONE_E164: "+254724317010", WHATSAPP_NUMBER_CURRENT_LOCATION: "cloud_api",
-        META_PHONE_NUMBER_ID: "109876543210987", META_API_VERSION: "v21.0", META_ACCESS_TOKEN: token,
+        META_PHONE_NUMBER_ID: "1410689095470986", META_WABA_ID: "1577507910876637", META_API_VERSION: "v21.0", META_ACCESS_TOKEN: token,
         META_APP_SECRET: "a".repeat(32), META_VERIFY_TOKEN: "b".repeat(40),
         WHATSAPP_PROVIDER: "mock", ENABLE_LIVE_WHATSAPP: "false",
       },

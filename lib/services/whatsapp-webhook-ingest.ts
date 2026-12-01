@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import {
   JATA_FOODS_WHATSAPP_NUMBER,
+  JATA_FOODS_WHATSAPP_PHONE_ID,
+  JATA_FOODS_WHATSAPP_WABA_ID,
   isExpectedWhatsAppWebhookPhone,
   normalizeWhatsAppE164,
   verifyWhatsAppWebhookSignature,
@@ -25,6 +27,7 @@ export async function ingestVerifiedWhatsAppWebhook(
     appSecret: string;
     businessPhoneE164: string;
     phoneNumberId: string;
+    wabaId: string;
   },
 ): Promise<"accepted" | "duplicate"> {
   if (!verifyWhatsAppWebhookSignature(input.rawBody, input.signatureHeader, input.appSecret)) {
@@ -43,7 +46,8 @@ export async function ingestVerifiedWhatsAppWebhook(
   try {
     const businessPhone = normalizeWhatsAppE164(input.businessPhoneE164);
     if (businessPhone !== JATA_FOODS_WHATSAPP_NUMBER ||
-        !isExpectedWhatsAppWebhookPhone(payload, input.phoneNumberId, businessPhone)) {
+        input.phoneNumberId !== JATA_FOODS_WHATSAPP_PHONE_ID || input.wabaId !== JATA_FOODS_WHATSAPP_WABA_ID ||
+        !isExpectedWhatsAppWebhookPhone(payload, input.phoneNumberId, input.wabaId, businessPhone)) {
       throw new WhatsAppWebhookIngestError("PHONE_MISMATCH");
     }
   } catch (error) {

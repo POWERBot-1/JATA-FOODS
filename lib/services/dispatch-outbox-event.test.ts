@@ -15,7 +15,8 @@ const event: ClaimedOutboxEvent = {
   attempts: 1,
   leaseToken: "lease-1",
 };
-const payload = { object: "whatsapp_business_account", entry: [] };
+const metadata = { phone_number_id: "1410689095470986", display_phone_number: "254724317010" };
+const payload = { object: "whatsapp_business_account", entry: [{ id: "1577507910876637", changes: [{ field: "messages", value: { metadata } }] }] };
 
 describe("outbox event dispatch", () => {
   it("acknowledges a durable verified webhook receipt", async () => {
@@ -39,9 +40,11 @@ describe("outbox event dispatch", () => {
     const inboundPayload = {
       object: "whatsapp_business_account",
       entry: [{
+        id: "1577507910876637",
         changes: [{
           field: "messages",
           value: {
+            metadata,
             contacts: [],
             messages: [{
               id: "wamid.safe-error-test",
@@ -71,6 +74,12 @@ describe("outbox event dispatch", () => {
     });
     expect(JSON.stringify(updateMany.mock.calls)).not.toContain("private buyer message");
     expect(JSON.stringify(updateMany.mock.calls)).not.toContain("secret token");
+  });
+
+  it("rejects a legacy receipt from a foreign WABA before dispatch", async () => {
+    const foreign = { ...payload, entry: [{ ...payload.entry[0], id: "999999999999999" }] };
+    const db = { whatsAppWebhookReceipt: { findUnique: vi.fn().mockResolvedValue({ id: "r", payload: foreign }) } } as unknown as PrismaClient;
+    await expect(dispatchOutboxEvent(db, event)).rejects.toThrow("outside the approved account");
   });
 
   it("rejects unsupported event types rather than silently dropping them", async () => {

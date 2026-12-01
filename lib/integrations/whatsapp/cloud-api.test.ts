@@ -61,49 +61,37 @@ describe("Meta WhatsApp Cloud API security helpers", () => {
   });
 });
 
-describe("WhatsApp webhook phone routing", () => {
-  const phoneNumberId = "123456789012345";
+describe("WhatsApp webhook account and phone routing", () => {
+  const phoneNumberId = "1410689095470986";
+  const wabaId = "1577507910876637";
+  const valid = { field: "messages", value: { metadata: { phone_number_id: phoneNumberId, display_phone_number: "254724317010" } } };
+  const root = (entry: unknown[]) => ({ object: "whatsapp_business_account", entry });
+  const entry = (id: unknown, changes: unknown[]) => ({ id, changes });
+  const matches = (payload: unknown, phone = phoneNumberId, waba = wabaId) => isExpectedWhatsAppWebhookPhone(payload, phone, waba);
 
-  it("accepts message events only for the configured Meta Phone Number ID", () => {
-    const payload = {
-      object: "whatsapp_business_account",
-      entry: [{
-        changes: [{
-          field: "messages",
-          value: { metadata: { phone_number_id: phoneNumberId, display_phone_number: "254724317010" } },
-        }],
-      }],
-    };
-    expect(isExpectedWhatsAppWebhookPhone(payload, phoneNumberId)).toBe(true);
-    expect(isExpectedWhatsAppWebhookPhone(payload, "987654321098765")).toBe(false);
-    const wrongDisplay = {
-      object: "whatsapp_business_account",
-      entry: [{ changes: [{ field: "messages", value: {
-        metadata: { phone_number_id: phoneNumberId, display_phone_number: "254700000000" },
-      } }] }],
-    };
-    expect(isExpectedWhatsAppWebhookPhone(wrongDisplay, phoneNumberId)).toBe(false);
+  it("matches every entry to the WABA and every change to the phone and display number", () => {
+    expect(matches(root([entry(wabaId, [valid]), entry(wabaId, [valid])]))).toBe(true);
+    expect(matches(root([entry(wabaId, [valid])]), "999999999999999")).toBe(false);
+    expect(matches(root([entry(wabaId, [valid])]), phoneNumberId, "999999999999999")).toBe(false);
+    expect(matches(root([entry("999999999999999", [valid])]))).toBe(false);
+    expect(matches(root([entry(wabaId, [valid]), entry("999999999999999", [valid])]))).toBe(false);
+    expect(matches(root([entry(wabaId, [valid]), entry(undefined, [valid])]))).toBe(false);
+    const foreign = { field: "messages", value: { metadata: { phone_number_id: phoneNumberId, display_phone_number: "254700000000" } } };
+    expect(matches(root([entry(wabaId, [valid, foreign])]))).toBe(false);
   });
 
-  it("rejects malformed or unrelated webhook payloads", () => {
-    expect(isExpectedWhatsAppWebhookPhone({}, phoneNumberId)).toBe(false);
-    expect(isExpectedWhatsAppWebhookPhone({ entry: [] }, phoneNumberId)).toBe(false);
-  });
-
-  it("rejects an unscoped or foreign messages change even when another change is valid", () => {
-    const valid = { field: "messages", value: { metadata: { phone_number_id: phoneNumberId, display_phone_number: "254724317010" } } };
-    const missing = { field: "messages", value: { messages: [{ id: "synthetic" }] } };
-    const foreign = { field: "messages", value: { metadata: { phone_number_id: "987654321098765", display_phone_number: "254724317010" } } };
-    expect(isExpectedWhatsAppWebhookPhone({ entry: [{ changes: [valid, missing] }] }, phoneNumberId)).toBe(false);
-    expect(isExpectedWhatsAppWebhookPhone({ entry: [{ changes: [valid, foreign] }] }, phoneNumberId)).toBe(false);
-    // A mixed callback must not be acknowledged while unsupported coexistence
-    // fields or malformed entries are ignored, regardless of change order.
+  it("rejects empty, malformed and mixed unsupported callbacks", () => {
+    expect(matches({})).toBe(false);
+    expect(matches(root([]))).toBe(false);
+    expect(matches({ object: "other", entry: [entry(wabaId, [valid])] })).toBe(false);
+    expect(matches(root([entry(wabaId, []), entry(wabaId, [valid])]))).toBe(false);
+    expect(matches(root([entry(wabaId, [valid, { field: "messages", value: {} }])]))).toBe(false);
     for (const field of ["history", "smb_message_echoes", "smb_app_state_sync", "account_update"]) {
       const unsupported = { field, value: {} };
-      expect(isExpectedWhatsAppWebhookPhone({ entry: [{ changes: [valid, unsupported] }] }, phoneNumberId)).toBe(false);
-      expect(isExpectedWhatsAppWebhookPhone({ entry: [{ changes: [unsupported, valid] }] }, phoneNumberId)).toBe(false);
+      expect(matches(root([entry(wabaId, [valid, unsupported])]))).toBe(false);
+      expect(matches(root([entry(wabaId, [unsupported, valid])]))).toBe(false);
     }
-    expect(isExpectedWhatsAppWebhookPhone({ entry: [{ changes: [valid] }, { unexpected: true }] }, phoneNumberId)).toBe(false);
+    expect(matches(root([entry(wabaId, [valid]), { unexpected: true }]))).toBe(false);
   });
 });
 
@@ -132,6 +120,14 @@ describe("environment alias compatibility", () => {
     expect(resolveWhatsAppPhoneNumberId({ META_PHONE_NUMBER_ID: "123456789012345" })).toBe("123456789012345");
     expect(resolveWhatsAppPhoneNumberId({ WHATSAPP_PHONE_NUMBER_ID: "555555555555555", META_PHONE_NUMBER_ID: "123456789012345" })).toBe("555555555555555");
     expect(resolveWhatsAppPhoneNumberId({})).toBe("");
+  });
+
+  it("resolves WABA aliases in documented precedence", async () => {
+    const { resolveWhatsAppWabaId } = await import("./cloud-api");
+    expect(resolveWhatsAppWabaId({ META_WABA_ID: "123456" })).toBe("123456");
+    expect(resolveWhatsAppWabaId({ WHATSAPP_WABA_ID: "234567" })).toBe("234567");
+    expect(resolveWhatsAppWabaId({ WHATSAPP_BUSINESS_ACCOUNT_ID: "345678", META_WABA_ID: "123456" })).toBe("345678");
+    expect(resolveWhatsAppWabaId({})).toBe("");
   });
 
   it("keeps the alias-provided secret working end to end through the verifier", async () => {

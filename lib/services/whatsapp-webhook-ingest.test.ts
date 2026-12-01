@@ -10,12 +10,12 @@ vi.mock("../integrations/whatsapp/cloud-api", async (original) => ({
 }));
 
 const secret = "synthetic-webhook-secret-at-least-32-bytes";
-const rawBody = Buffer.from(JSON.stringify({ object: "whatsapp_business_account", entry: [{ changes: [{ field: "messages", value: {
-  metadata: { phone_number_id: "123456789012345", display_phone_number: "12025550100" },
+const rawBody = Buffer.from(JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: "1577507910876637", changes: [{ field: "messages", value: {
+  metadata: { phone_number_id: "1410689095470986", display_phone_number: "12025550100" },
   messages: [{ id: "wamid.synthetic", from: "12025550123", timestamp: "1795881700", type: "text", text: { body: "synthetic" } }],
 } }] }] }));
 const input = { rawBody, signatureHeader: "sha256=" + createHmac("sha256", secret).update(rawBody).digest("hex"),
-  appSecret: secret, businessPhoneE164: "+12025550100", phoneNumberId: "123456789012345" };
+  appSecret: secret, businessPhoneE164: "+12025550100", phoneNumberId: "1410689095470986", wabaId: "1577507910876637" };
 const uniqueError = () => new Prisma.PrismaClientKnownRequestError("synthetic unique error", { code: "P2002", clientVersion: "test" });
 
 describe("webhook duplicate recognition", () => {

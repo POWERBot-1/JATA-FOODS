@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-const mocks = vi.hoisted(() => ({ claim: vi.fn(), complete: vi.fn(), fail: vi.fn(), dispatch: vi.fn() }));
-vi.mock("@/lib/db", () => ({ db: {} }));
+const mocks = vi.hoisted(() => ({ claim: vi.fn(), complete: vi.fn(), fail: vi.fn(), dispatch: vi.fn(), audit: vi.fn() }));
+vi.mock("@/lib/db", () => ({ db: { auditEvent: { create: mocks.audit } } }));
 vi.mock("@/lib/services/outbox-lease", () => ({ claimOutboxEvents: mocks.claim, completeOutboxEvent: mocks.complete, failOutboxEvent: mocks.fail }));
 vi.mock("@/lib/services/dispatch-outbox-event", () => ({ dispatchOutboxEvent: mocks.dispatch }));
 import { POST } from "../../app/api/internal/whatsapp-worker/route";

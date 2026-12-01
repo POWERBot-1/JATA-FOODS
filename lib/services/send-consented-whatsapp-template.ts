@@ -7,10 +7,11 @@ import {
   sendWhatsAppTemplateMessage,
   type GraphApiDependencies,
 } from "../integrations/whatsapp/graph-api";
-import { JATA_FOODS_WHATSAPP_NUMBER } from "../integrations/whatsapp/cloud-api";
+import { JATA_FOODS_WHATSAPP_NUMBER, JATA_FOODS_WHATSAPP_PHONE_ID, JATA_FOODS_WHATSAPP_WABA_ID, resolveWhatsAppPhoneNumberId, resolveWhatsAppWabaId } from "../integrations/whatsapp/cloud-api";
 import { isVerifiedWhatsAppOwner } from "./whatsapp-owner-authorization";
 import { hasUnreviewedWhatsAppInbound, lockWhatsAppUnhandledForSend } from "./whatsapp-unhandled-boundary";
 import { lockWhatsAppAddress } from "./whatsapp-consent";
+import { lockWhatsAppOutboundForSend, readWhatsAppOutboundControl } from "./whatsapp-outbound-control";
 
 export const WHATSAPP_SEND_AUDIT_ACTION = "WHATSAPP_TEMPLATE_SEND" as const;
 export const WHATSAPP_SEND_IDEMPOTENCY_SCOPE = "whatsapp.template.send.v1" as const;
@@ -23,7 +24,7 @@ export type RefusalReason =
   | "UNHANDLED_INBOUND_REQUIRES_REVIEW"
   | "INVALID_REQUEST"
   | "IDEMPOTENCY_CONFLICT";
-export type DisabledReason = "LIVE_SENDING_DISARMED" | "CONFIGURATION_INVALID" | "DATABASE_UNAVAILABLE";
+export type DisabledReason = "LIVE_SENDING_DISARMED" | "OUTBOUND_PAUSED" | "CONFIGURATION_INVALID" | "DATABASE_UNAVAILABLE";
 export type SendOutcome = (
   | { state: "SENT"; providerMessageId: string; auditEventId: string }
   | { state: "FAILED"; kind: "RETRYABLE" | "PERMANENT" | "UNKNOWN"; graphCode: number | null; retryAfterSeconds: number | null; auditEventId: string }
@@ -102,6 +103,8 @@ function approvedNumberConfiguration(env: Record<string, string | undefined>): b
   // The owner must independently verify the phone ID at Meta. Coexistence stays
   // blocked until its additional webhook/synchronization support is complete.
   return env.WHATSAPP_BUSINESS_PHONE_E164?.trim() === JATA_FOODS_WHATSAPP_NUMBER &&
+    resolveWhatsAppPhoneNumberId(env) === JATA_FOODS_WHATSAPP_PHONE_ID &&
+    resolveWhatsAppWabaId(env) === JATA_FOODS_WHATSAPP_WABA_ID &&
     env.WHATSAPP_NUMBER_CURRENT_LOCATION?.trim() === "cloud_api";
 }
 
@@ -150,7 +153,7 @@ function readStored(record: { requestHash: string; response: Prisma.JsonValue | 
       auditEventId, replayed: true,
     };
   }
-  if (stored.state === "DISABLED" && (stored.reason === "LIVE_SENDING_DISARMED" || stored.reason === "CONFIGURATION_INVALID" || stored.reason === "DATABASE_UNAVAILABLE")) {
+  if (stored.state === "DISABLED" && (stored.reason === "LIVE_SENDING_DISARMED" || stored.reason === "OUTBOUND_PAUSED" || stored.reason === "CONFIGURATION_INVALID" || stored.reason === "DATABASE_UNAVAILABLE")) {
     return { state: "DISABLED", reason: stored.reason, auditEventId, replayed: true };
   }
   if (stored.state === "REFUSED" && (stored.reason === "AUTHORIZATION_DENIED" || stored.reason === "CONSENT_NOT_GRANTED" || stored.reason === "RECIPIENT_MISMATCH" || stored.reason === "UNHANDLED_INBOUND_REQUIRES_REVIEW" || stored.reason === "INVALID_REQUEST" || stored.reason === "IDEMPOTENCY_CONFLICT")) {
@@ -202,6 +205,10 @@ export async function sendConsentedWhatsAppTemplate(
       }
       const existing = await tx.idempotencyRecord.findUnique({ where: unique, select: { requestHash: true, response: true } });
       if (existing) return { outcome: readStored(existing, requestHash) };
+      await lockWhatsAppOutboundForSend(tx);
+      if (await readWhatsAppOutboundControl(tx) !== "ACTIVE") {
+        return { outcome: { state: "DISABLED", reason: "OUTBOUND_PAUSED", auditEventId: null, replayed: false } as SendOutcome };
+      }
       await lockWhatsAppUnhandledForSend(tx);
       if (await hasUnreviewedWhatsAppInbound(tx)) {
         return { outcome: { state: "REFUSED", reason: "UNHANDLED_INBOUND_REQUIRES_REVIEW", auditEventId: null, replayed: false } as SendOutcome };
@@ -232,12 +239,16 @@ export async function sendConsentedWhatsAppTemplate(
 
   try {
     return await db.$transaction(async (tx) => {
+      await lockWhatsAppOutboundForSend(tx);
+      const paused = await readWhatsAppOutboundControl(tx) !== "ACTIVE";
       await lockWhatsAppUnhandledForSend(tx);
       const hasUnreviewed = await hasUnreviewedWhatsAppInbound(tx);
       await lockWhatsAppAddress(tx, input.to);
       let outcome: TerminalOutcome;
       if (!outboundArmed(env)) {
         outcome = { state: "DISABLED", reason: "LIVE_SENDING_DISARMED", auditEventId, replayed: false };
+      } else if (paused) {
+        outcome = { state: "DISABLED", reason: "OUTBOUND_PAUSED", auditEventId, replayed: false };
       } else if (!approvedNumberConfiguration(env)) {
         outcome = { state: "DISABLED", reason: "CONFIGURATION_INVALID", auditEventId, replayed: false };
       } else if (!await isVerifiedWhatsAppOwner(tx, input, clock())) {

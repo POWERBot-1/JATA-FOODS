@@ -11,7 +11,7 @@ import { GET, POST } from "../../app/api/webhooks/whatsapp/route";
 import { WhatsAppWebhookIngestError } from "./whatsapp-webhook-ingest";
 
 const keys = ["WHATSAPP_VERIFY_TOKEN", "META_VERIFY_TOKEN", "WHATSAPP_APP_SECRET", "META_APP_SECRET",
-  "WHATSAPP_PHONE_NUMBER_ID", "META_PHONE_NUMBER_ID", "WHATSAPP_BUSINESS_PHONE_E164"] as const;
+  "WHATSAPP_PHONE_NUMBER_ID", "META_PHONE_NUMBER_ID", "WHATSAPP_BUSINESS_PHONE_E164", "WHATSAPP_BUSINESS_ACCOUNT_ID", "META_WABA_ID", "WHATSAPP_WABA_ID"] as const;
 const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
 const verifyToken = "synthetic_verify_token_12345678901234567890";
 
@@ -62,7 +62,8 @@ describe("WhatsApp webhook HTTP route", () => {
 
   it("passes the exact raw bytes, signature and all inbound aliases to durable ingestion", async () => {
     process.env.META_APP_SECRET = "synthetic-app-secret-value-32-bytes";
-    process.env.META_PHONE_NUMBER_ID = "123456789012345";
+    process.env.META_PHONE_NUMBER_ID = "1410689095470986";
+    process.env.META_WABA_ID = "1577507910876637";
     process.env.WHATSAPP_BUSINESS_PHONE_E164 = "+254724317010";
     mocks.ingest.mockResolvedValue("accepted");
     const raw = '{ "synthetic": true, "spacing": 1 }';
@@ -76,5 +77,6 @@ describe("WhatsApp webhook HTTP route", () => {
     expect(input.signatureHeader).toBe(signature);
     expect(input.appSecret).toBe(process.env.META_APP_SECRET);
     expect(input.phoneNumberId).toBe(process.env.META_PHONE_NUMBER_ID);
+    expect(input.wabaId).toBe(process.env.META_WABA_ID);
   });
 });

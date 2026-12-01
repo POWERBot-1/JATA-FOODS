@@ -6,7 +6,7 @@ import { sendConsentedWhatsAppTemplate, WHATSAPP_SEND_AUDIT_ACTION, type SendInp
 const NOW = new Date("2026-11-28T10:00:00.000Z");
 const ENV = {
   WHATSAPP_PROVIDER: "meta_cloud_api", ENABLE_LIVE_WHATSAPP: "true", WHATSAPP_OUTBOUND_ENABLED: "true",
-  WHATSAPP_ACCESS_TOKEN: "EAAG" + "x".repeat(100), WHATSAPP_PHONE_NUMBER_ID: "109876543210987",
+  WHATSAPP_ACCESS_TOKEN: "EAAG" + "x".repeat(100), WHATSAPP_PHONE_NUMBER_ID: "1410689095470986", WHATSAPP_BUSINESS_ACCOUNT_ID: "1577507910876637",
   WHATSAPP_CLOUD_API_VERSION: "v21.0", WHATSAPP_BUSINESS_PHONE_E164: "+254724317010", WHATSAPP_NUMBER_CURRENT_LOCATION: "cloud_api",
 };
 const INPUT: SendInput = {
@@ -30,7 +30,10 @@ function setup(overrides: {
   const consent = vi.fn().mockResolvedValue(overrides.consents ?? [{ buyerId: "buyer-1", status: "GRANTED" }]);
   const contacts = vi.fn().mockResolvedValue(overrides.contacts ?? [{ buyerId: "buyer-1" }]);
   const audit = vi.fn().mockImplementation(async () => ({ id: `audit-${audit.mock.calls.length}` }));
-  const findUnique = vi.fn().mockImplementation(async ({ where }: { where: { scope_key: { key: string } } }) => records.get(where.scope_key.key) ?? null);
+  const findUnique = vi.fn().mockImplementation(async ({ where }: { where: { scope_key: { key: string; scope: string } } }) => {
+    if (where.scope_key.scope === "whatsapp.outbound.control.v1") return { requestHash: "jata-whatsapp-control-v1", response: { state: "ACTIVE" }, expiresAt: null };
+    return records.get(where.scope_key.key) ?? null;
+  });
   const createRecord = vi.fn().mockImplementation(async ({ data }: { data: { key: string; requestHash: string; response: unknown } }) => {
     records.set(data.key, { requestHash: data.requestHash, response: data.response });
     return {};
@@ -79,12 +82,43 @@ describe("owner-authorized WhatsApp outbound template path", () => {
   it("blocks the reported app location, unimplemented coexistence and a mismatched business number", async () => {
     for (const env of [{ ...ENV, WHATSAPP_NUMBER_CURRENT_LOCATION: "business_app" },
       { ...ENV, WHATSAPP_NUMBER_CURRENT_LOCATION: "coexistence" },
-      { ...ENV, WHATSAPP_BUSINESS_PHONE_E164: "+15550100123" }]) {
+      { ...ENV, WHATSAPP_BUSINESS_PHONE_E164: "+15550100123" },
+      { ...ENV, WHATSAPP_BUSINESS_ACCOUNT_ID: "999999999999999" },
+      { ...ENV, WHATSAPP_PHONE_NUMBER_ID: "999999999999999" }]) {
       const { db } = setup(); const fetchImpl = accepted();
       expect(await sendConsentedWhatsAppTemplate(db, INPUT, { env, fetchImpl, now: () => NOW }))
         .toMatchObject({ state: "DISABLED", reason: "CONFIGURATION_INVALID" });
       expect(db.$transaction).not.toHaveBeenCalled(); expect(fetchImpl).not.toHaveBeenCalled();
     }
+  });
+
+  it("fails closed when the durable control is absent, malformed, paused or unreadable", async () => {
+    for (const control of [null, { requestHash: "invalid", response: { state: "ACTIVE" }, expiresAt: null },
+      { requestHash: "jata-whatsapp-control-v1", response: { state: "PAUSED" }, expiresAt: null },
+      { requestHash: "jata-whatsapp-control-v1", response: { state: "ACTIVE" }, expiresAt: new Date() }]) {
+      const { db, findUnique } = setup(); const fetchImpl = accepted();
+      const original = findUnique.getMockImplementation()!;
+      findUnique.mockImplementation((args) => args.where.scope_key.scope === "whatsapp.outbound.control.v1" ? Promise.resolve(control) : original(args));
+      expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl))).toMatchObject({ state: "DISABLED", reason: "OUTBOUND_PAUSED" });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    }
+    const { db, findUnique } = setup(); const fetchImpl = accepted();
+    findUnique.mockRejectedValue(new Error("unavailable"));
+    expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl))).toMatchObject({ state: "DISABLED", reason: "DATABASE_UNAVAILABLE" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("rechecks pause after committing a claim and before network access", async () => {
+    const { db, findUnique } = setup(); const fetchImpl = accepted();
+    const original = findUnique.getMockImplementation()!; let reads = 0;
+    findUnique.mockImplementation((args) => {
+      if (args.where.scope_key.scope === "whatsapp.outbound.control.v1" && ++reads === 2) {
+        return Promise.resolve({ requestHash: "jata-whatsapp-control-v1", response: { state: "PAUSED" }, expiresAt: null });
+      }
+      return original(args);
+    });
+    expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl))).toMatchObject({ state: "DISABLED", reason: "OUTBOUND_PAUSED" });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("rejects malformed destinations, templates, intent keys and parameter shapes", async () => {
@@ -158,7 +192,7 @@ describe("owner-authorized WhatsApp outbound template path", () => {
     expect(audit.mock.calls[0][0].data).toMatchObject({ action: WHATSAPP_SEND_AUDIT_ACTION, metadata: { phase: "ATTEMPTED" } });
     expect(audit.mock.calls[1][0].data.metadata).toMatchObject({ phase: "SENT" });
     expect(JSON.stringify(audit.mock.calls)).not.toContain("wamid.synthetic");
-    expect(queryRaw).toHaveBeenCalledTimes(6);
+    expect(queryRaw).toHaveBeenCalledTimes(8);
     const persisted = JSON.stringify(audit.mock.calls) + JSON.stringify(createRecord.mock.calls);
     expect(persisted).not.toContain(ENV.WHATSAPP_ACCESS_TOKEN);
     expect(persisted).not.toContain(INPUT.to);

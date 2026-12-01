@@ -1,5 +1,6 @@
 import { PrismaClient } from "@/generated/prisma/client";
 import type { ClaimedOutboxEvent } from "./outbox-lease";
+import { isExpectedWhatsAppWebhookPhone, JATA_FOODS_WHATSAPP_PHONE_ID, JATA_FOODS_WHATSAPP_WABA_ID } from "../integrations/whatsapp/cloud-api";
 import { normalizeWhatsAppWebhook } from "../integrations/whatsapp/normalize-webhook";
 import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
 
@@ -30,6 +31,10 @@ export async function dispatchOutboxEvent(
     select: { id: true, payload: true },
   });
   if (!receipt) throw new Error("Durable WhatsApp webhook receipt is missing");
+  // Legacy rows predate the WABA check; never dispatch a foreign or mixed row.
+  if (!isExpectedWhatsAppWebhookPhone(receipt.payload, JATA_FOODS_WHATSAPP_PHONE_ID, JATA_FOODS_WHATSAPP_WABA_ID)) {
+    throw new Error("Durable WhatsApp receipt is outside the approved account");
+  }
 
   const normalized = normalizeWhatsAppWebhook(receipt.payload);
   for (const inbound of normalized.inbound) {

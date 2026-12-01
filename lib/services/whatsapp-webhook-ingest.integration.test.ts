@@ -8,11 +8,11 @@ const db = createDbClient();
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
 const secret = "meta-webhook-integration-secret-at-least-32-bytes";
-const phoneNumberId = "123456789012345";
+const phoneNumberId = "1410689095470986";
 const rawBody = Buffer.from(JSON.stringify({
   object: "whatsapp_business_account",
   entry: [{
-    id: "waba-integration-test",
+    id: "1577507910876637",
     changes: [{
       field: "messages",
       value: {
@@ -66,6 +66,7 @@ describe.skipIf(!enabled)("PostgreSQL Meta WhatsApp webhook ingestion", () => {
       appSecret: secret,
       businessPhoneE164: "+254724317010",
       phoneNumberId,
+      wabaId: "1577507910876637",
     })).rejects.toThrow("INVALID_SIGNATURE");
 
     await expect(ingestVerifiedWhatsAppWebhook(db, {
@@ -74,6 +75,7 @@ describe.skipIf(!enabled)("PostgreSQL Meta WhatsApp webhook ingestion", () => {
       appSecret: secret,
       businessPhoneE164: "+254724317010",
       phoneNumberId: "987654321098765",
+      wabaId: "1577507910876637",
     })).rejects.toThrow("PHONE_MISMATCH");
   });
 
@@ -103,6 +105,7 @@ describe.skipIf(!enabled)("PostgreSQL Meta WhatsApp webhook ingestion", () => {
       appSecret: secret,
       businessPhoneE164: "+254724317010",
       phoneNumberId,
+      wabaId: "1577507910876637",
     };
     await expect(ingestVerifiedWhatsAppWebhook(db, input)).resolves.toBe("accepted");
     await expect(ingestVerifiedWhatsAppWebhook(db, input)).resolves.toBe("duplicate");

@@ -1,6 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
+// Owner-reported identifiers; these constants constrain routing, not prove Meta ownership.
 export const JATA_FOODS_WHATSAPP_NUMBER = "+254724317010";
+export const JATA_FOODS_WHATSAPP_PHONE_ID = "1410689095470986";
+export const JATA_FOODS_WHATSAPP_WABA_ID = "1577507910876637";
 
 export interface WhatsAppTemplateComponent {
   type: "header" | "body" | "button";
@@ -52,6 +55,11 @@ export function resolveWhatsAppPhoneNumberId(env: Record<string, string | undefi
   return env.WHATSAPP_PHONE_NUMBER_ID?.trim() || env.META_PHONE_NUMBER_ID?.trim() || "";
 }
 
+/** All inbound and outbound paths use the same precedence. */
+export function resolveWhatsAppWabaId(env: Record<string, string | undefined> = process.env): string {
+  return env.WHATSAPP_BUSINESS_ACCOUNT_ID?.trim() || env.META_WABA_ID?.trim() || env.WHATSAPP_WABA_ID?.trim() || "";
+}
+
 const PLACEHOLDER = /^(REPLACE|CHANGE|TODO|XXX|<|YOUR_|example|placeholder|dummy)/i;
 
 export function verifyWhatsAppWebhookSignature(
@@ -81,16 +89,18 @@ export function verifyWhatsAppWebhookToken(
 export function isExpectedWhatsAppWebhookPhone(
   payload: unknown,
   expectedPhoneNumberId: string,
+  expectedWabaId: string,
   expectedBusinessPhoneE164 = JATA_FOODS_WHATSAPP_NUMBER,
 ): boolean {
-  if (!/^\d{5,30}$/.test(expectedPhoneNumberId) ||
-      !payload || typeof payload !== "object" || !("entry" in payload) ||
+  if (!/^\d{5,30}$/.test(expectedPhoneNumberId) || !/^\d{5,30}$/.test(expectedWabaId) ||
+      !payload || typeof payload !== "object" || !("object" in payload) ||
+      payload.object !== "whatsapp_business_account" || !("entry" in payload) ||
       !Array.isArray(payload.entry)) return false;
 
   const messageChanges: Array<{ phoneNumberId: unknown; displayPhone: string }> = [];
   for (const entry of payload.entry) {
-    if (!entry || typeof entry !== "object" || !("changes" in entry) ||
-        !Array.isArray(entry.changes)) return false;
+    if (!entry || typeof entry !== "object" || !("id" in entry) || entry.id !== expectedWabaId ||
+        !("changes" in entry) || !Array.isArray(entry.changes) || entry.changes.length === 0) return false;
     for (const change of entry.changes) {
       // Only the supported messages field may be acknowledged. Otherwise a
       // mixed callback could silently discard coexistence history or app echoes.
