@@ -34,6 +34,67 @@ export interface MarketplaceProductCard {
   >;
 }
 
+
+export interface MarketplaceCategory {
+  name: string;
+  slug: string;
+}
+
+/**
+ * Return only categories with at least one currently publishable product.
+ * This is a public discovery facet: it exposes no buyer-specific prices,
+ * private supplier records, or stock quantities.
+ */
+export async function listMarketplaceCategories(
+  db: PrismaClient | Prisma.TransactionClient,
+  now = new Date(),
+): Promise<MarketplaceCategory[]> {
+  if (!Number.isFinite(now.getTime())) throw new Error("Invalid catalogue timestamp");
+  return db.productCategory.findMany({
+    where: {
+      products: {
+        some: {
+          status: "ACTIVE",
+          prices: {
+            some: {
+              isActive: true,
+              validFrom: { lte: now },
+              AND: [
+                { OR: [{ validUntil: null }, { validUntil: { gt: now } }] },
+                { buyerId: null },
+              ],
+            },
+          },
+          OR: [
+            {
+              supplierOffers: {
+                some: {
+                  available: true,
+                  supplier: { status: "APPROVED" },
+                  AND: [{ OR: [{ priceValidUntil: null }, { priceValidUntil: { gt: now } }] }],
+                },
+              },
+            },
+            {
+              stockLots: {
+                some: {
+                  stockOwnerType: "JATA",
+                  status: "AVAILABLE",
+                  quantityAvailable: { gt: 0 },
+                  location: { isActive: true },
+                  OR: [{ expiryAt: null }, { expiryAt: { gt: now } }],
+                },
+              },
+            },
+          ],
+        },
+      },
+    },
+    select: { name: true, slug: true },
+    orderBy: { name: "asc" },
+  });
+}
+
 export interface MarketplaceCatalogueResult {
   items: MarketplaceProductCard[];
   page: number;
