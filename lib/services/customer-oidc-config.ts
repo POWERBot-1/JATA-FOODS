@@ -1,10 +1,9 @@
 /**
  * Customer OIDC configuration boundary.
  *
- * This module validates deployment-supplied endpoints and discovery metadata.
- * It does NOT validate JWT signatures, exchange authorization codes, create
- * principals, or issue sessions. The login route remains absent until a
- * vetted OIDC/JWT verifier dependency is pinned and security-tested.
+ * This module validates deployment-supplied endpoints and callback origin.
+ * OIDC discovery and ID-token validation are delegated to the pinned
+ * openid-client integration. Provider activation remains explicit and default-off.
  */
 export interface CustomerOidcConfig {
   issuer: string;
