@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
 export const metadata: Metadata = {
   title: "Data Deletion Requests | JATA FOODS",
@@ -13,9 +14,9 @@ export default function DataDeletionPage() {
   return (
     <main className="min-h-screen bg-[#f9f8f1] px-5 py-12 text-[#182e22] sm:px-8">
       <article className="mx-auto max-w-3xl">
-        <a href="/" className="text-sm font-bold text-[#254d35] underline underline-offset-4">
+        <Link href="/" className="text-sm font-bold text-[#254d35] underline underline-offset-4">
           JATA FOODS
-        </a>
+        </Link>
 
         <p className="mt-12 text-xs font-bold uppercase tracking-[0.2em] text-[#64834c]">
           Privacy · Personal information
