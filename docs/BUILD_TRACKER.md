@@ -13,6 +13,8 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - Phase 7: `build/phase-7-server-session-foundation`
 - Phase 8: `build/phase-8-auth-crypto-primitives`
 - Phase 9: `build/phase-9-auth-replay-rate-limits`
+- Phase 10: `build/phase-10-auth-postgres-integration`
+- Phase 11: `build/phase-11-owner-bootstrap-foundation`
 
 ## Phase 0 — repository and governance
 - [x] Independent JATA FOODS repository established.
@@ -132,7 +134,7 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [x] Database-backed rate-limit bucket stores only HMAC-SHA256 identity digests; raw account identifiers and IP addresses are not persisted.
 - [x] Atomic PostgreSQL upsert applies a 5-failure threshold, 15-minute window and 15-minute lockout.
 - [x] Service contract tests cover matching, compare-and-set outcomes, SQL upsert shape, and keyed identity separation.
-- [ ] Full disposable-PostgreSQL integration/concurrency tests and CI validation.
+- [x] Full disposable-PostgreSQL integration/concurrency tests and CI validation (Phase 10; GitHub Actions run 46155634397).
 - [ ] Login route integration, generic response behavior, CSRF/origin checks, and secure cookies remain unimplemented.
 - [ ] Configure a dedicated `AUTH_RATE_LIMIT_PEPPER` through the secret manager before any runtime use; no value belongs in source control.
 - [ ] Expired rate-limit bucket retention/cleanup policy remains to be implemented before production use.
@@ -143,5 +145,17 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [x] Add disposable-PostgreSQL integration coverage for concurrent TOTP replay consumption (exactly one winner).
 - [x] Add PostgreSQL lockout boundary and expired-window reset coverage.
 - [x] Add concurrent rate-limit upsert coverage and verify no lost increments.
-- [ ] CI execution and test evidence pending; do not mark this phase accepted until the full PostgreSQL workflow passes.
+- [x] Full CI PASS: PostgreSQL schema validation, Prisma generation, disposable database push, TypeScript, ESLint, unit/integration tests and production build (run 46155634397).
 - [ ] Login/enrolment routes, CSRF/origin checks, cookies, owner bootstrap and key-management operations remain separate gated work.
+
+
+## Phase 11 — initial owner bootstrap foundation
+- [x] Add a singleton database record to prevent repeat initial-owner bootstrap.
+- [x] Add a server-only password hash field; persist only the scrypt hash.
+- [x] Implement timing-safe comparison of a secret-manager-provided bootstrap token (minimum 32 bytes).
+- [x] Create the first OWNER only as PENDING with MFA enforced; do not create a session or activate access.
+- [x] Record a bootstrap audit event without storing the bootstrap token or plaintext password.
+- [x] Add PostgreSQL integration coverage for invalid token, successful bootstrap, password hash verification and repeat-bootstrap rejection.
+- [ ] Phase 11 CI and Prisma schema validation pending.
+- [ ] No public bootstrap route, login route, MFA enrolment route, session cookie or account activation in this phase.
+- [ ] No production migration or secret configuration; owner must approve persistent database changes and secret provisioning.

@@ -139,6 +139,8 @@ model StaffUser {
   auditEvents  AuditEvent[]
   sessions     StaffSession[]
   mfaCredential StaffMfaCredential?
+  passwordHash String?
+  ownerBootstrapState OwnerBootstrapState?
 }
 
 model StaffSession {
@@ -542,4 +544,12 @@ model AuthRateLimitBucket {
   updatedAt       DateTime @updatedAt
   @@index([lockedUntil])
   @@index([windowStartedAt])
+}
+
+
+model OwnerBootstrapState {
+  id          String   @id @default("initial-owner")
+  ownerUserId String   @unique
+  completedAt DateTime @default(now())
+  owner       StaffUser @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
 }
