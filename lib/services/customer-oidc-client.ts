@@ -91,6 +91,7 @@ export async function verifyCustomerOidcAuthorizationResponse(
         typeof claims.sub !== "string" || !claims.sub.trim() ||
         typeof claims.auth_time !== "number" || !Number.isFinite(claims.auth_time) ||
         typeof claims.iat !== "number" || !Number.isFinite(claims.iat) ||
+        (claims.token_use !== undefined && claims.token_use !== "id") ||
         claims.iat > Math.floor(now.getTime() / 1000) + 60 ||
         claims.auth_time > Math.floor(now.getTime() / 1000) + 60 ||
         now.getTime() - claims.auth_time * 1000 > 10 * 60 * 1000) {
