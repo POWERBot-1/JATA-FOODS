@@ -1,51 +1,55 @@
-# Phase 26D — customer OIDC preflight boundary
+# Phase 26D.1 — customer OIDC runtime boundary
 
-**Status:** configuration validation and PKCE request construction implemented; provider login/callback intentionally not implemented yet.
-**Parent:** Phase 26C PR #36.
-**Release state:** OPEN / DRAFT. No provider account, user pool, client, secret, endpoint, callback registration, customer session, identity mapping, production migration, Railway variable or deployment has been configured.
+**Status:** implementation added; awaiting exact-head CI and security review.
+**Parent:** Phase 26D preflight PR #37.
+**Release state:** OPEN / DRAFT. Provider remains disabled unless explicitly configured. No Cognito user pool, app client, client secret, provider account, callback registration, Railway variable, production migration or deployment has been configured.
 
 ## Implemented
 
-- Server-only, default-off OIDC configuration loader.
-- Requires an explicit issuer, public client ID, authorization endpoint, token endpoint, JWKS URI, exact callback URI and application base URL.
-- Requires canonical HTTPS URLs; rejects credentials, fragments, query strings, non-default ports and malformed issuer paths.
-- Pins callback path to `/api/customer/oidc/callback` on the configured `PUBLIC_BASE_URL` origin. It does not accept a caller-controlled redirect.
-- Requires exact issuer and endpoint equality against OIDC discovery metadata.
-- Builds authorization-code requests only, with `openid` scope, PKCE `S256`, state, nonce and `max_age=600`.
-- Rejects malformed state, nonce and code-challenge values.
-- Adds unit tests for disabled-by-default behavior, malformed configuration, callback substitution, insecure URLs, discovery endpoint substitution and PKCE parameters.
+- Exact pinned runtime dependency: `openid-client@6.9.1`; package manifest and npm lockfile are updated together.
+- Server-side OIDC discovery from the configured issuer identifier only.
+- Public-client authentication method `none`, authorization-code flow and PKCE S256.
+- Discovery issuer, authorization endpoint, token endpoint and JWKS URI must exactly match the deployment's explicit configuration.
+- Provider metadata must advertise authorization-code response and PKCE S256.
+- Authorization requests include exact callback, `openid` scope, random state, random nonce, PKCE S256 and `max_age=600`.
+- Five-minute one-time login transaction. State and browser-binding values are SHA-256 digests only; nonce and PKCE verifier are AES-256-GCM encrypted at rest with a dedicated 32-byte server-only key.
+- Callback atomically consumes the transaction before provider error handling or code exchange. Wrong-browser, expired, replayed and malformed state is rejected.
+- The OIDC client performs authorization-code exchange and ID-token validation. The wrapper requires exact issuer, non-empty subject, valid issued-at and a recent authentication time.
+- Only an existing immutable `(issuer, subject)` mapping for an ACTIVE CUSTOMER principal can receive a JATA session. No email/phone/profile claim is used for identity matching or linking.
+- Session records persist only the existing opaque-token SHA-256 digest. The raw token is delivered once in the existing HttpOnly/Secure/SameSite=Lax customer session cookie. OIDC sessions use a distinct `OIDC_VERIFIED` assurance value.
+- A review-only SQL file accompanies the additive Prisma model and enum change.
 
-## Deliberately not implemented
+## Required environment configuration — NOT SET
 
-This branch does not expose a login or callback route and cannot issue a session. The current package manifest and lockfile do not contain a dedicated OIDC relying-party/JWT validation library. A hand-written JWT/JWKS verifier would create unnecessary signature, algorithm-confusion, key-rotation, issuer, audience, nonce and token-type risk.
-
-Before implementing callback/session issuance, pin a maintained OIDC relying-party library (preferred: `openid-client` for provider-neutral discovery, authorization-code/PKCE and ID-token validation; use a supported Cognito verifier when the implementation is intentionally Cognito-specific), update `package.json` and `package-lock.json` together, and prove exact-head CI. Do not add a loose semver dependency or bypass lockfile reproducibility.
-
-## Callback acceptance requirements
-
-1. One-time state persisted server-side with short expiry and atomic consume semantics; nonce bound to the same transaction.
-2. PKCE verifier never returned to the browser or logged.
-3. Authorization code exchanged only at the configured token endpoint and with the exact redirect URI.
-4. ID token signature, algorithm, `kid`, issuer, audience, `azp`, expiry, issued-at, authentication time, nonce and token type validated by the vetted library.
-5. JWKS rotation and unknown-`kid` refresh behavior handled by the library; no stale-key fallback on failed refresh.
-6. Resolve only one pre-existing `(issuer, subject)` mapping for an ACTIVE CUSTOMER principal. Do not auto-create or link identities from email/phone claims.
-7. Issue a random opaque JATA session with digest-only persistence and Secure/HttpOnly/SameSite cookie. Never return provider tokens to the browser.
-8. Session revocation, account suspension and active principal state rechecked on every protected request.
-9. No buyer membership or purchasing capability is implied by successful authentication.
-
-## Configuration contract
-
-- `CUSTOMER_OIDC_ENABLED` — must remain unset/false until provider and callback acceptance.
+- `CUSTOMER_OIDC_ENABLED=true`
 - `CUSTOMER_OIDC_ISSUER`
-- `CUSTOMER_OIDC_CLIENT_ID`
+- `CUSTOMER_OIDC_CLIENT_ID` — public client; no client secret is used by this implementation
 - `CUSTOMER_OIDC_AUTHORIZATION_ENDPOINT`
 - `CUSTOMER_OIDC_TOKEN_ENDPOINT`
 - `CUSTOMER_OIDC_JWKS_URI`
 - `CUSTOMER_OIDC_REDIRECT_URI` — exact `https://<PUBLIC_BASE_URL-host>/api/customer/oidc/callback`
 - `PUBLIC_BASE_URL`
+- `CUSTOMER_OIDC_TRANSACTION_ENCRYPTION_KEY` — 32 random bytes encoded as unpadded base64url (43 characters)
 
-No values are added to Railway or any deployment environment in this PR.
+Do not configure these values until the provider, app client, exact issuer, callback URL, Kenya sign-in requirements, and key-management/rotation procedure are approved. Do not commit secrets.
 
-## Verification
+## Security and functional boundaries
 
-CI must run Prisma validation/generation, TypeScript, lint, all tests and production build on the exact PR head. The config tests are not proof of OIDC token verification or a live provider integration.
+- No new principal or identity mapping is created by OIDC login.
+- No email, phone, preferred username, display name or user-info value is used to match or provision an account.
+- No customer buyer membership, catalogue, cart, checkout, order, payment, dispatch or supplier authority is granted by authentication.
+- Login transaction secrets are encrypted at rest; the encryption key is not stored in the database.
+- The OIDC transaction is one-shot and browser-bound. Failed provider responses also consume the transaction.
+- Existing session resolution continues to check principal state, session expiry, revocation and rotation.
+- The provider remains default-off; absent configuration causes fail-closed responses.
+- The code does not provision AWS Cognito resources or activate external delivery channels.
+
+## Verification still required
+
+1. Exact-head GitHub Actions CI: Prisma validate/generate, disposable database push, typecheck, lint, full tests, build and marketplace/browser smoke tests.
+2. Add/execute a real local OIDC test-provider integration proving forged signatures, wrong issuer, wrong audience, wrong nonce, expired tokens, stale `auth_time`, wrong PKCE verifier, wrong state, replay and browser-binding rejection.
+3. Review the `openid-client` version's transitive dependency audit and pinning.
+4. Confirm provider-specific discovery metadata and public-client token endpoint behavior using an approved non-production Cognito pool.
+5. Apply the additive SQL only to a disposable staging database after review. Production migration requires separate explicit owner approval.
+
+CI tests that mock `openid-client` prove the application passes the required validation parameters; they do not replace the real cryptographic integration test or prove a live provider is configured.
