@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { PrismaClient } from "@/generated/prisma/client";
-import { listMarketplaceProducts } from "./marketplace-catalogue";
+import { listMarketplaceCategories, listMarketplaceProducts } from "./marketplace-catalogue";
 
 const now = new Date("2026-11-28T12:00:00.000Z");
 
@@ -39,6 +39,35 @@ function databaseReturning(rows: unknown[]) {
 }
 
 describe("marketplace catalogue read service", () => {
+  it("lists only categories backed by currently publishable public listings", async () => {
+    const findMany = vi.fn().mockResolvedValue([{ name: "Poultry", slug: "poultry" }]);
+    const db = { productCategory: { findMany } } as unknown as PrismaClient;
+    await expect(listMarketplaceCategories(db, now)).resolves.toEqual([{ name: "Poultry", slug: "poultry" }]);
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        products: expect.objectContaining({
+          some: expect.objectContaining({
+            status: "ACTIVE",
+            prices: expect.objectContaining({ some: expect.objectContaining({ buyerId: null, isActive: true }) }),
+            OR: expect.arrayContaining([
+              expect.objectContaining({ supplierOffers: expect.any(Object) }),
+              expect.objectContaining({ stockLots: expect.any(Object) }),
+            ]),
+          }),
+        }),
+      }),
+      select: { name: true, slug: true },
+      orderBy: { name: "asc" },
+    }));
+  });
+
+  it("rejects an invalid category-list timestamp before querying", async () => {
+    const findMany = vi.fn();
+    const db = { productCategory: { findMany } } as unknown as PrismaClient;
+    await expect(listMarketplaceCategories(db, new Date(Number.NaN))).rejects.toThrow("Invalid catalogue timestamp");
+    expect(findMany).not.toHaveBeenCalled();
+  });
+
   it("returns only standard price even if a database adapter returns a buyer-specific row", async () => {
     const { db, findMany } = databaseReturning([productRow()]);
     const result = await listMarketplaceProducts(db, { now });
