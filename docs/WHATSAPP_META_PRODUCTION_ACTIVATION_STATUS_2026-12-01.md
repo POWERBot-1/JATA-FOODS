@@ -30,7 +30,7 @@ The latest **Registered** observation supersedes earlier repository notes that d
 - `POST /api/webhooks/whatsapp` verifies the raw-body `X-Hub-Signature-256`, checks the configured Phone Number ID and business number, and persists verified receipts/outbox events transactionally.
 - Duplicate payload receipts are handled idempotently.
 - Inbound consent/opt-out processing and a separately authenticated worker route exist.
-- Outbound sending remains disabled by default. The high-level template-send function in `lib/integrations/whatsapp/cloud-api.ts` deliberately throws “Live WhatsApp sending is disabled”; do not interpret the presence of a Graph API transport as proof that the complete outbound application path is production-ready.
+- Outbound sending remains disabled by default. `lib/services/send-consented-whatsapp-template.ts` is the owner-authenticated, consent-checked, idempotent application path and calls the Graph API transport in `lib/integrations/whatsapp/graph-api.ts` when its independent live switches and number-location gate are satisfied. The older `sendWhatsAppTemplate` helper in `lib/integrations/whatsapp/cloud-api.ts` remains a disabled stub and is not that service's transport. Code presence and passing synthetic tests do not prove production configuration, Meta acceptance, delivery reconciliation or operational readiness.
 - The branch's activation checklist explicitly requires independent review and an owner-approved activation decision.
 
 ## Production blockers — fail closed
