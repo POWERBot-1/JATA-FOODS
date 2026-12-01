@@ -68,7 +68,7 @@ export async function submitSupplierApplication(
 
   const legalName = cleanRequired(input.legalName, "legalName", 160);
   const applicantContactName = input.contactName ? cleanRequired(input.contactName, "contactName", 120) : null;
-  const businessDescription = input.businessDescription?.trim().replace(/\\s+/g, " ") || null;
+  const businessDescription = input.businessDescription?.trim().replace(/\s+/g, " ") || null;
   if (businessDescription && businessDescription.length > 2000) {
     throw new SupplierApplicationValidationError("businessDescription must be at most 2000 characters");
   }
