@@ -156,6 +156,18 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [x] Create the first OWNER only as PENDING with MFA enforced; do not create a session or activate access.
 - [x] Record a bootstrap audit event without storing the bootstrap token or plaintext password.
 - [x] Add PostgreSQL integration coverage for invalid token, successful bootstrap, password hash verification and repeat-bootstrap rejection.
-- [ ] Phase 11 CI and Prisma schema validation pending.
+- [x] Full CI PASS: PostgreSQL schema validation, Prisma generation, disposable DB push, TypeScript, lint, integration/unit tests and production build (run 46156009680).
 - [ ] No public bootstrap route, login route, MFA enrolment route, session cookie or account activation in this phase.
 - [ ] No production migration or secret configuration; owner must approve persistent database changes and secret provisioning.
+
+
+## Phase 12 — staff TOTP MFA enrolment and verification
+- [x] Generate a cryptographically random 160-bit TOTP secret and provision an RFC-compatible otpauth URI.
+- [x] Encrypt the secret at rest with AES-256-GCM and an explicit key-version identifier.
+- [x] Permit enrolment only for PENDING accounts with MFA enforced; do not overwrite an already verified credential.
+- [x] Verify the first TOTP challenge and atomically mark the credential verified/enabled with its accepted moving counter.
+- [x] Audit enrolment start and successful verification without logging or persisting plaintext secrets/codes.
+- [x] Keep the staff account PENDING; no session issuance or account activation.
+- [x] Add PostgreSQL integration tests for encrypted storage, invalid challenge, concurrent confirmation (one winner) and re-enrolment rejection.
+- [ ] Phase 12 CI pending.
+- [ ] Secret-manager provisioning, backup-code lifecycle, login route integration, browser delivery of provisioning URI and key rotation/recovery remain separate gates.
