@@ -12,6 +12,7 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - Phase 6: `build/phase-6-authorization-foundation`
 - Phase 7: `build/phase-7-server-session-foundation`
 - Phase 8: `build/phase-8-auth-crypto-primitives`
+- Phase 9: `build/phase-9-auth-replay-rate-limits`
 
 ## Phase 0 — repository and governance
 - [x] Independent JATA FOODS repository established.
@@ -84,7 +85,10 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [x] RFC 6238 TOTP secret generation and verification with ±1 time-step window.
 - [x] AES-256-GCM MFA secret envelope with key-version identifier.
 - [x] Unit tests for password verification, RFC vector, TOTP and authenticated encryption.
-- [ ] Add atomic TOTP replay prevention and per-account/IP rate limiting/lockout.
+- [x] Add an atomic TOTP moving-counter compare-and-set replay guard.
+- [x] Add database-backed keyed-hash rate-limit buckets (5 failed attempts / 15-minute window; 15-minute lockout), scoped separately by account and IP.
+- [ ] Add disposable-PostgreSQL concurrency tests for simultaneous TOTP replay and rate-limit upsert/lockout boundaries.
+- [ ] Wire both account and IP buckets into the eventual login handler; no login handler exists yet.
 - [ ] Integrate key management, rotation and operational recovery procedures.
 - [ ] Add secure login/enrolment/change-password/recovery routes and browser-safe session cookies.
 - [ ] Implement owner-only bootstrap and staff invitation lifecycle.
@@ -119,3 +123,16 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - Till ID is not an API credential; payment verification must be server-side.
 - Human approval is required for financial actions; no AI owner authority.
 - A documentation/UI scaffold is not a functioning commerce system. Mark a domain complete only with implementation and test evidence.
+
+
+## Phase 9 — authentication replay and rate-limit persistence
+- [x] TOTP verification can return the matched 30-second moving counter without exposing the secret.
+- [x] MFA credential schema stores the last accepted TOTP counter.
+- [x] Conditional database update prevents an already accepted counter from being accepted again, including concurrent requests at the database statement level.
+- [x] Database-backed rate-limit bucket stores only HMAC-SHA256 identity digests; raw account identifiers and IP addresses are not persisted.
+- [x] Atomic PostgreSQL upsert applies a 5-failure threshold, 15-minute window and 15-minute lockout.
+- [x] Service contract tests cover matching, compare-and-set outcomes, SQL upsert shape, and keyed identity separation.
+- [ ] Full disposable-PostgreSQL integration/concurrency tests and CI validation.
+- [ ] Login route integration, generic response behavior, CSRF/origin checks, and secure cookies remain unimplemented.
+- [ ] Configure a dedicated `AUTH_RATE_LIMIT_PEPPER` through the secret manager before any runtime use; no value belongs in source control.
+- [ ] Expired rate-limit bucket retention/cleanup policy remains to be implemented before production use.

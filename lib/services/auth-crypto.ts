@@ -80,22 +80,37 @@ export function totpCodeAt(secretBase32: string, unixTimeSeconds: number): strin
   return hotp(base32Decode(secretBase32), Math.floor(unixTimeSeconds / TOTP_PERIOD_SECONDS));
 }
 
+/**
+ * Return the matched moving counter so persistence can reject reuse of the
+ * same TOTP step. The highest matching counter wins in the unlikely event
+ * of a six-digit collision across adjacent windows.
+ */
+export function matchTotpCounter(
+  secretBase32: string,
+  submittedCode: string,
+  now = new Date(),
+): number | null {
+  if (!/^\\d{6}$/.test(submittedCode) || !Number.isFinite(now.getTime())) return null;
+  const currentCounter = Math.floor(now.getTime() / 1000 / TOTP_PERIOD_SECONDS);
+  const submitted = Buffer.from(submittedCode, "ascii");
+  const secret = base32Decode(secretBase32);
+  let matchedCounter: number | null = null;
+
+  for (let offset = -TOTP_WINDOW; offset <= TOTP_WINDOW; offset += 1) {
+    const counter = currentCounter + offset;
+    if (counter < 0) continue;
+    const expected = Buffer.from(hotp(secret, counter), "ascii");
+    if (timingSafeEqual(expected, submitted)) matchedCounter = counter;
+  }
+  return matchedCounter;
+}
+
 export function verifyTotpCode(
   secretBase32: string,
   submittedCode: string,
   now = new Date(),
 ): boolean {
-  if (!/^\d{6}$/.test(submittedCode) || !Number.isFinite(now.getTime())) return false;
-  const currentCounter = Math.floor(now.getTime() / 1000 / TOTP_PERIOD_SECONDS);
-  const submitted = Buffer.from(submittedCode, "ascii");
-  const secret = base32Decode(secretBase32);
-
-  let matched = 0;
-  for (let offset = -TOTP_WINDOW; offset <= TOTP_WINDOW; offset += 1) {
-    const expected = Buffer.from(hotp(secret, currentCounter + offset), "ascii");
-    matched |= Number(timingSafeEqual(expected, submitted));
-  }
-  return matched === 1;
+  return matchTotpCounter(secretBase32, submittedCode, now) !== null;
 }
 
 /**
