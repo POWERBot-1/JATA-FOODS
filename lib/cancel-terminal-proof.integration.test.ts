@@ -235,7 +235,7 @@ describe.skipIf(!enabled)("operation-specific cancellation terminal proof on dis
     } finally { await l.close(); }
   }, 60000);
 
-  it("lands a cancel issued just after the statement is sent on the later operation", async () => {
+  it("treats a cancel issued just after statement submission as an ambiguous race", async () => {
     const l = await lab();
     try {
       const outcomes: string[] = [];
@@ -248,7 +248,13 @@ describe.skipIf(!enabled)("operation-specific cancellation terminal proof on dis
         await sendCancel(ident.pid, ident.key);
         outcomes.push(await r);
       }
-      expect(outcomes).toEqual(["57014", "57014", "57014"]);
+      // Sending the query first does not prove PostgreSQL began executing it
+      // before the separate cancel connection arrived. Either result is valid:
+      // requiring three interrupts would assert delivery from an unacknowledged
+      // protocol and make the experiment depend on scheduler timing. The earlier
+      // PgSleep-barrier test separately proves a cancel can hit later work.
+      expect(outcomes).toHaveLength(3);
+      for (const outcome of outcomes) expect(["57014", "completed"]).toContain(outcome);
     } finally { await l.close(); }
   }, 45000);
 

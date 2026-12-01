@@ -90,8 +90,14 @@ async function transact<T>(channel: Channel, context: Context, fn: (c: Client, p
     } catch (error) {
       // Only definitely aborted serialization/deadlock transactions are retried.
       // An uncertain COMMIT or transport result is never treated as a safe retry.
-      if (error && typeof error === "object" && "code" in error && ["40001", "40P01"].includes(String(error.code)) && attempt < 2) {
-        await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1))); continue;
+      if (error && typeof error === "object" && "code" in error && ["40001", "40P01"].includes(String(error.code))) {
+        if (attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1))); continue;
+        }
+        // Exhaustion is still a definite transaction abort, not a successful
+        // checkout or a reason to retry an uncertain transport/COMMIT outcome.
+        // Expose the same generic refusal as other synthetic safety gates.
+        reject();
       }
       throw error;
     } finally { await c.end(); }
