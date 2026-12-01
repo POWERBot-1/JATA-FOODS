@@ -102,7 +102,7 @@ export async function resolveCommerceSession(
 
   if (!session || session.revokedAt || session.expiresAt <= now ||
       session.authenticatedAt > now || session.principal.kind !== "CUSTOMER" ||
-      session.principal.status !== "ACTIVE") return null;
+      (session.principal.status !== "ACTIVE" && session.principal.status !== "PENDING")) return null;
 
   return {
     id: session.id,

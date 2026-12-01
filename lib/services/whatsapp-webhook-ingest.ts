@@ -100,13 +100,58 @@ export async function ingestVerifiedWhatsAppWebhook(
             fromE164: event.fromE164,
             profileName: event.profileName,
             kind: event.kind,
-            text: event.text,
+            text: event.text && /^LINK [A-Za-z0-9_-]{32}$/.test(event.text.trim()) ? "[WHATSAPP_LINK_CHALLENGE]" : event.text,
             interactiveId: event.interactiveId,
             providerTimestamp: event.timestamp,
             requestsOptOut: event.requestsOptOut,
           })),
           skipDuplicates: true,
         });
+      }
+
+      // A link token is accepted only inside this transaction, after the
+      // raw Meta signature, WABA, phone-number ID and business-number scope passed.
+      // The sender must match the phone selected by the authenticated customer.
+      let linkedCount = 0;
+      for (const event of events.inbound) {
+        const match = event.kind === "text" ? /^LINK ([A-Za-z0-9_-]{32})$/.exec((event.text ?? "").trim()) : null;
+        if (!match) continue;
+        const tokenHash = createHash("sha256").update(match[1], "utf8").digest("hex");
+        const challenge = await tx.commerceWhatsAppLinkChallenge.findFirst({
+          where: { tokenHash, phoneE164: event.fromE164, consumedAt: null, expiresAt: { gt: new Date() }, attempts: { lt: 5 } },
+          select: { id: true, principalId: true },
+        });
+        if (!challenge) continue;
+        const consumed = await tx.commerceWhatsAppLinkChallenge.updateMany({
+          where: { id: challenge.id, tokenHash, phoneE164: event.fromE164, consumedAt: null, expiresAt: { gt: new Date() }, attempts: { lt: 5 } },
+          data: { consumedAt: new Date() },
+        });
+        if (consumed.count !== 1) continue;
+        const existing = await tx.commerceWhatsAppIdentity.findUnique({
+          where: { phoneE164: event.fromE164 }, select: { id: true, principalId: true, revokedAt: true },
+        });
+        if (!existing) {
+          await tx.commerceWhatsAppIdentity.create({
+            data: { principalId: challenge.principalId, phoneE164: event.fromE164, verifiedAt: new Date() },
+          });
+          linkedCount += 1;
+        } else if (existing.principalId === challenge.principalId) {
+          if (existing.revokedAt) await tx.commerceWhatsAppIdentity.update({
+            where: { id: existing.id }, data: { revokedAt: null, verifiedAt: new Date() },
+          });
+          linkedCount += 1;
+        }
+        // A phone already owned by another principal is never reassigned here.
+        await tx.whatsAppInboundMessage.updateMany({
+          where: { providerMessageId: event.providerMessageId, processedAt: null },
+          data: { processedAt: new Date() },
+        });
+      }
+      if (linkedCount > 0) {
+        await tx.auditEvent.create({ data: {
+          action: "CUSTOMER_WHATSAPP_IDENTITY_LINKED", entityType: "WhatsAppIdentityLink",
+          entityId: payloadHash, metadata: { linkedCount },
+        } });
       }
 
       // STOP-style requests revoke the sender address across every matching
