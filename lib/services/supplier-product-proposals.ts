@@ -61,7 +61,7 @@ export async function submitSupplierProductProposal(
       tx.productCategory.findUnique({ where: { id: input.categoryId }, select: { id: true } }),
       tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`,
     ]);
-    const now = clock?.now;
+    const now = clock?.[0]?.now;
     if (sessionRows.length !== 1 || principalRows.length !== 1 || supplierRows.length !== 1 || membershipRows.length !== 1 ||
         !(now instanceof Date) || !commerceSession || commerceSession.principalId !== input.session.principalId ||
         commerceSession.revokedAt || commerceSession.rotatedAt || commerceSession.expiresAt <= now ||
