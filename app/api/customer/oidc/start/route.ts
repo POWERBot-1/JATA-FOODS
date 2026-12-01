@@ -3,6 +3,8 @@ import * as oidc from "openid-client";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { customerCookieIsSecure, hasTrustedCustomerOrigin } from "@/lib/services/customer-http-auth";
+import { resolveSignedClientIp } from "@/lib/services/staff-http-auth";
+import { consumeCustomerOidcStartRateLimit } from "@/lib/services/customer-oidc-rate-limit";
 import { loadCustomerOidcConfig } from "@/lib/services/customer-oidc-config";
 import { discoverCustomerOidcClient, createCustomerOidcAuthorizationUrl } from "@/lib/services/customer-oidc-client";
 import { createCustomerOidcLoginTransaction } from "@/lib/services/customer-oidc-login-transactions";
@@ -17,10 +19,13 @@ const json = (body: unknown, status: number) => NextResponse.json(body, {
 
 export async function POST(request: NextRequest) {
   if (!hasTrustedCustomerOrigin(request)) return json({ started: false }, 403);
-  const settings = loadCustomerOidcConfig();
-  if (!settings) return json({ started: false }, 503);
+  const clientIp = resolveSignedClientIp(request);
+  if (!clientIp) return json({ started: false }, 403);
 
   try {
+    const settings = loadCustomerOidcConfig();
+    if (!settings) return json({ started: false }, 503);
+    if (!await consumeCustomerOidcStartRateLimit(db, clientIp)) return json({ started: false }, 429);
     const discovered = await discoverCustomerOidcClient();
     const state = oidc.randomState();
     const nonce = oidc.randomNonce();
