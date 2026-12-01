@@ -25,6 +25,8 @@ export interface NormalizedWhatsAppEvents {
   statuses: NormalizedWhatsAppStatus[];
   /** Non-identifying counts of events that require manual review of the durable receipt. */
   unhandled: { inbound: number; statuses: number; other: number; explicitOptOut: number };
+  /** Sender addresses from malformed STOP messages, retained only for revocation processing. */
+  unhandledOptOutAddresses: string[];
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -95,6 +97,7 @@ export function normalizeWhatsAppWebhook(payload: unknown): NormalizedWhatsAppEv
   const inbound: NormalizedWhatsAppInbound[] = [];
   const statuses: NormalizedWhatsAppStatus[] = [];
   const unhandled = { inbound: 0, statuses: 0, other: 0, explicitOptOut: 0 };
+  const unhandledOptOutAddresses: string[] = [];
 
   for (const rawEntry of root.entry) {
     const entry = record(rawEntry);
@@ -136,7 +139,11 @@ export function normalizeWhatsAppWebhook(payload: unknown): NormalizedWhatsAppEv
           // invent an E.164 identity or silently discard the original event.
           if (!id || id.length > 1024 || !from || !timestamp) {
             unhandled.inbound += 1;
-            if (isExplicitOptOut(extractText(message).text)) unhandled.explicitOptOut += 1;
+            if (isExplicitOptOut(extractText(message).text)) {
+              unhandled.explicitOptOut += 1;
+              // Revoke consent even when a STOP has a malformed provider ID or timestamp.
+              if (from) unhandledOptOutAddresses.push(from);
+            }
             continue;
           }
           const extracted = extractText(message);
@@ -176,5 +183,5 @@ export function normalizeWhatsAppWebhook(payload: unknown): NormalizedWhatsAppEv
     }
   }
 
-  return { inbound, statuses, unhandled };
+  return { inbound, statuses, unhandled, unhandledOptOutAddresses: [...new Set(unhandledOptOutAddresses)] };
 }
