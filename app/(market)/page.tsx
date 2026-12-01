@@ -26,10 +26,12 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ q
   if (process.env.DATABASE_URL) {
     try {
       const [{ db }, { listMarketplaceCategories, listMarketplaceProducts }] = await Promise.all([import("@/lib/db"), import("@/lib/services/marketplace-catalogue")]);
-      [catalogue, categories] = await Promise.all([
+      const [productsResult, categoriesResult] = await Promise.allSettled([
         listMarketplaceProducts(db, { search: q, categorySlug: category, page, pageSize: 12 }),
         listMarketplaceCategories(db),
       ]);
+      if (productsResult.status === "fulfilled") catalogue = productsResult.value;
+      if (categoriesResult.status === "fulfilled") categories = categoriesResult.value;
     } catch { /* No fallback prices or stock claims when the catalogue is unavailable. */ }
   }
   return (
