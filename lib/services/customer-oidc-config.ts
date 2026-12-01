@@ -35,7 +35,7 @@ function httpsUrl(value: string): URL {
   let url: URL;
   try { url = new URL(value); } catch { throw new CustomerOidcConfigurationError(); }
   if (url.protocol !== "https:" || url.username || url.password || url.hash ||
-      (url.port && url.port !== "443")) throw new CustomerOidcConfigurationError();
+      (url.port && url.port !== "443") || url.href !== value) throw new CustomerOidcConfigurationError();
   return url;
 }
 
@@ -65,6 +65,9 @@ export function loadCustomerOidcConfig(
   const jwksUrl = httpsUrl(jwksUri);
   const callbackUrl = httpsUrl(redirectUri);
   const baseUrl = httpsUrl(publicBase);
+  if (baseUrl.pathname !== "/" || baseUrl.search || baseUrl.hash) {
+    throw new CustomerOidcConfigurationError();
+  }
 
   // The callback is fixed to this application route. Configuration cannot
   // redirect authentication codes to an arbitrary host or path.
