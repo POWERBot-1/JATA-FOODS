@@ -57,7 +57,7 @@ export async function POST(request: NextRequest) {
   if (!hasTrustedRequestOrigin(request)) return json({ created: false }, 403);
   const auth = await staff(request, "buyer:write");
   if ("response" in auth) return auth.response;
-  if (!/^application\\/json(?:\\s*;|$)/i.test(request.headers.get("content-type") ?? "")) return json({ created: false }, 415);
+  if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) return json({ created: false }, 415);
   const body = await readCustomerJson(request);
   if (!body || typeof body.principalId !== "string" || typeof body.legalName !== "string" ||
       typeof body.businessType !== "string" || typeof body.idempotencyKey !== "string" ||
@@ -80,7 +80,7 @@ export async function PATCH(request: NextRequest) {
   if (!hasTrustedRequestOrigin(request)) return json({ approved: false }, 403);
   const auth = await staff(request, "buyer:write");
   if ("response" in auth) return auth.response;
-  if (!/^application\\/json(?:\\s*;|$)/i.test(request.headers.get("content-type") ?? "")) return json({ approved: false }, 415);
+  if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) return json({ approved: false }, 415);
   const body = await readCustomerJson(request);
   const capabilities = body?.capabilities;
   if (!body || typeof body.buyerId !== "string" || typeof body.tenantId !== "string" ||
