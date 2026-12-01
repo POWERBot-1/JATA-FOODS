@@ -1,1 +1,0 @@
-PASS: terminating isolated application process closed its PostgreSQL sessions during a real lock wait

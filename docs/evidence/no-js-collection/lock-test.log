@@ -1,2 +1,0 @@
-Post-timeout database sessions: []
-PASS: PostgreSQL canceled 8 lock-waiting statements; browser abort alone retained work; capacity, no-JS HTTP 500, axe, keyboard retry and recovery verified (6575ms)

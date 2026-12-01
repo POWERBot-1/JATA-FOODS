@@ -1,8 +1,0 @@
-keyboard: mobile menu, discovery failure/retry, focused collection heading, anchor, return, search and empty PASS
-product status 200 focus ["JATA FOODS home","← Back to the market","Home","Catalogue","Photo credits"]
-no-photo status 200 focus ["JATA FOODS home","← Back to the market","Home","Catalogue","Photo credits"]
-empty status 200 focus ["JATA FOODS home","← All collections","Home","Collections","Explore listings ↘","Search the catalogue →","Editorial photo credits"]
-unavailable status 200 focus ["JATA FOODS home","← Back to the market","Home","Catalogue","Return to catalogue ↗","Photo credits"]
-404 status 404 focus ["JATA FOODS home","Back to the catalogue ↗"]
-500 status 500 focus ["Try again ↗","Return to the market"]
-Keyboard checks PASS; automated focus checks do not replace real screen reader testing.

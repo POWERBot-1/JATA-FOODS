@@ -1211,6 +1211,8 @@ model CommercePrincipal {
   identities     CommerceExternalIdentity[]
   sessions       CommerceSession[]
   buyerMemberships BuyerMembership[]
+  whatsappIdentityLinks CommerceWhatsAppIdentity[]
+  whatsappLinkChallenges CommerceWhatsAppLinkChallenge[]
   supplierMemberships SupplierMembership[]
   supplierStockReceipts SupplierStockReceipt[]
   supplierAuditEvents SupplierAuditEvent[]
@@ -1368,4 +1370,46 @@ model BuyerInvitation {
   createdAt      DateTime @default(now())
   tenant         CommerceTenant @relation(fields: [tenantId, buyerId], references: [id, buyerId], onDelete: Restrict)
   @@index([tenantId, status, expiresAt])
+}
+
+
+// First-party customer authentication and verified WhatsApp possession.
+// These are persistence contracts only; routes/providers remain fail-closed
+// until the reviewed authentication implementation and migration are accepted.
+model CommerceEmailLoginChallenge {
+  id             String   @id @default(cuid())
+  emailHash      String
+  codeHash       String
+  attempts       Int      @default(0)
+  expiresAt      DateTime
+  consumedAt     DateTime?
+  requestedIpHash String?
+  createdAt      DateTime @default(now())
+  @@index([emailHash, createdAt])
+  @@index([expiresAt, consumedAt])
+}
+
+model CommerceWhatsAppLinkChallenge {
+  id          String   @id @default(cuid())
+  principalId String
+  tokenHash   String   @unique
+  phoneE164   String
+  attempts    Int      @default(0)
+  expiresAt   DateTime
+  consumedAt  DateTime?
+  createdAt   DateTime @default(now())
+  principal   CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Cascade)
+  @@index([principalId, expiresAt, consumedAt])
+  @@index([phoneE164, expiresAt, consumedAt])
+}
+
+model CommerceWhatsAppIdentity {
+  id          String   @id @default(cuid())
+  principalId String
+  phoneE164   String   @unique
+  verifiedAt  DateTime
+  revokedAt   DateTime?
+  createdAt   DateTime @default(now())
+  principal   CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Cascade)
+  @@index([principalId, revokedAt])
 }

@@ -1,1 +1,0 @@
-PASS: direct/no-JS header and body stalls remained pending at 13s, then recovered; native 404, redirect, malformed HTML parsing, 503/retry, Back/Forward and close/cancel tested. This is NOT a deadline.

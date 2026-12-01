@@ -1,8 +1,0 @@
-PASS: desktop/tablet/mobile real Chrome, screenshots, image loads, image ratios, focus, overflow and automated WCAG checks
-PASS: keyboard skip links, mobile menu, cancel/dismiss focus restoration, enhanced skip and Back
-PASS: bounded loading/timeout/retry, supersession, back/forward, 404/500/redirect failures; no second document request
-PASS: real stalled headers/body bounded, retry without reload, delayed stream, network abort, cancellation; no second document request
-KNOWN FAIL: initial HTTP 500 body is empty without JavaScript; readable error/retry unavailable
-PASS: real PostgreSQL lock: shared direct/API read ceiling, bounded application wait, 500/503, retained slots and no-JS reload recovery
-PASS: synthetic catalogue, search, draft exclusion, local image, credits, unavailable and true 500
-EXIT:0
