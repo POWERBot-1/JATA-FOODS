@@ -11,7 +11,7 @@ import { createCustomerOidcLoginTransaction } from "@/lib/services/customer-oidc
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const CUSTOMER_OIDC_TRANSACTION_COOKIE = "jata_customer_oidc_tx";
+const CUSTOMER_OIDC_TRANSACTION_COOKIE = "jata_customer_oidc_tx";
 const COOKIE_PATH = "/api/customer/oidc";
 const json = (body: unknown, status: number) => NextResponse.json(body, {
   status, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
