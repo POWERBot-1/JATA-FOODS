@@ -2,70 +2,94 @@
 
 Standalone repository: `POWERBot-1/JATA-FOODS`
 
-## Current engineering branches
+## Engineering branches
+- Phase 0: `build/phase-0-foundation`
 - Phase 1: `build/phase-1-twiga-distribution-foundation`
 - Phase 2: `build/phase-2-commerce-data-foundation`
 - Phase 3: `build/phase-3-order-supply-domain-services`
 - Phase 4: `build/phase-4-catalogue-buyer-quotes`
 - Phase 5: `build/phase-5-transactional-quote-persistence`
+- Phase 6: `build/phase-6-authorization-foundation`
 
-## Phase 0 — standalone repository
-- [x] Independent repository and branch established.
+## Phase 0 — repository and governance
+- [x] Independent JATA FOODS repository established.
 - [x] Product boundary and sandbox-first governance documented.
-- [x] Phase 1 CI quality workflow passes on commit `ab5564400e6d5408eb76c98f0ce926a6141c464d`.
-- [ ] Database/auth/audit/outbox runtime implementation.
-- [ ] Meta WABA/phone ownership and Cloud API credentials verified.
-- [ ] Paystack merchant/Till mapping and supported checkout method verified.
+- [x] JATA FOODS has no JATA AFTERCALL source-code dependency.
+- [ ] Verify WhatsApp Business Account/number ownership and Cloud API credentials.
+- [ ] Verify Paystack merchant/Till mapping and supported checkout/API flow.
 
 ## Phase 1 — distribution foundation
-- [x] Next.js App Router, React and TypeScript application skeleton.
-- [x] Original responsive JATA FOODS landing-page foundation.
-- [x] CI checks for install, typecheck, lint and build.
-- [x] Twiga-style distribution operating model: demand aggregation, supplier acquisition, procurement/RFQs, hybrid fulfilment, cross-dock, traceability and route economics.
-- [x] Architecture decisions and integration safety boundaries documented.
-- [x] CI PASS: install, typecheck, lint and production build.
-- [ ] PR review/merge; do not merge until the stacked base is reviewed.
-- [x] Phase 4 catalogue and buyer quote drafting CI PASS (run 46151529523).
+- [x] Next.js App Router, React and TypeScript skeleton.
+- [x] Original responsive JATA FOODS landing page.
+- [x] CI install, typecheck, lint and build.
+- [x] Twiga-style demand aggregation, multi-source procurement, RFQs, hybrid fulfilment, cross-dock, traceability and route-economics model.
+- [ ] Review and merge stacked PRs only after full-chain acceptance.
 
-## Phase 2 — commerce data foundation
-- [x] Initial Prisma/PostgreSQL domain schema drafted for staff, buyers, suppliers, catalogue, quotes, orders, procurement, stock lots/movements, deliveries, payments, consent, audit, idempotency and outbox.
-- [x] Example environment file contains placeholders only.
-- [x] Prisma CLI/client pinned in package manifest.
-- [x] CI includes Prisma schema validation with a disposable dummy DATABASE_URL.
-- [x] Prisma enum formatting corrected after first CI failure; corrected schema validation CI PASS (run 46151213182).
-- [ ] Generate and review first migration against an isolated disposable database.
-- [x] Add pure order state-transition, integer minor-unit money and supplier-ranking domain services with unit tests.\n- [ ] Wire domain services to authenticated API routes and enforce staff/buyer authorization.
-- [x] Add transactional buyer quote persistence with audit and idempotency records (database integration testing pending).
-- [ ] Implement authentication, MFA and authorization before exposing internal operations.
+## Phase 2 — commerce data model
+- [x] Prisma schema for staff, buyers, suppliers, catalogue, quotes, orders, procurement, inventory lots/movements, deliveries, payments, consent, audit, idempotency and outbox.
+- [x] Placeholder-only `.env.example`.
+- [x] Prisma validation in CI.
+- [ ] Generate and review a versioned migration against a disposable database.
+- [ ] Add database recovery and migration rollback evidence.
 
-## Product build sequence
-- [x] Pure quote drafting with buyer-specific pricing, minimum quantities, price validity, KES totals and quote expiry.
-- [x] Add Prisma transaction service to persist buyer quotes, lines, audit events and idempotency responses (CI pending; PostgreSQL runtime not tested).\n- [ ] Authenticated persisted catalogue, buyer profiles, consent, basket and order workflows.
-- [ ] 4. WhatsApp menu, order parsing, confirmation and status (mock transport).
-- [ ] 5. Supplier acquisition, verification, catalogue/stock updates and RFQ.
-- [ ] 6. Supply-link matching, procurement drafts, inventory, hubs and batch/expiry.
-- [ ] 7. Driver onboarding, carrier eligibility, dispatch and proof of delivery (mock).
-- [ ] 8. Paystack sandbox lifecycle, webhook verification and reconciliation.
-- [ ] 9. Follow-ups, reorders, feedback, referrals, opt-out and template controls.
-- [ ] 10. Analytics, forecasting, supplier performance, route density and contribution margin.
-- [ ] 11. Regional pilot-readiness security, food-safety, compliance and operations review.
+## Phase 3 — pure domain services
+- [x] Order state-transition allowlist.
+- [x] Integer minor-unit money calculations.
+- [x] Deterministic supplier-offer ranking.
+- [x] Unit tests.
+- [ ] Wire domain services to authenticated routes and database transactions.
 
-## Twiga-style distribution principles
+## Phase 4 — catalogue and buyer quotes
+- [x] Buyer-specific and standard price records.
+- [x] Active buyer/product, KES currency, minimum quantity and price-validity checks.
+- [x] Integer minor-unit quote totals, discount bounds and quote expiry.
+- [x] Unit tests and CI PASS (run 46151529523).
+
+## Phase 5 — transactional quote persistence
+- [x] Persist quote and quote lines in a Serializable Prisma transaction.
+- [x] Persist audit event and idempotency response atomically.
+- [x] SHA-256 request fingerprint and conflict handling for idempotency keys.
+- [x] Disposable PostgreSQL 16 CI service and Prisma schema push.
+- [x] Integration tests: commit, rollback on audit failure, matching replay and conflicting request.
+- [x] Full PostgreSQL CI PASS (run 46153410351).
+- [ ] Versioned migration generation/review; do not apply to persistent databases without approval.
+
+## Phase 6 — authorization foundation
+- [x] Explicit permission allowlists for OWNER, SECURITY, OPERATIONS, PROCUREMENT, FINANCE, SUPPORT and AUDITOR.
+- [x] Fail-closed authenticated + ACTIVE + MFA-verified staff policy.
+- [x] Buyer self-record read scope; no buyer self-service write authority.
+- [x] Payout/disbursement excluded from ordinary RBAC.
+- [x] Unit tests for role separation, inactive sessions, MFA and buyer scope.
+- [ ] Authentication provider, cryptographic server-side sessions and MFA challenge.
+- [ ] Owner-only initial bootstrap; no self-service elevation and no AI owner authority.
+- [ ] API route integration, CSRF/origin controls, request validation, rate limits and route-level authorization tests.
+
+## Remaining product build
+- [ ] Persisted catalogue, buyer profiles, consent, basket and order workflows.
+- [ ] WhatsApp menu, order parsing, confirmation and status using mock transport first.
+- [ ] Supplier acquisition, verification, catalogue/stock updates and RFQs.
+- [ ] Supply-link matching, procurement drafts, inventory, hubs, batch/expiry and FEFO.
+- [ ] Driver/carrier onboarding, eligibility, dispatch and proof of delivery (mock first).
+- [ ] Paystack sandbox lifecycle, webhook signature verification and reconciliation.
+- [ ] Reorders, feedback, referrals, opt-out and WhatsApp template controls.
+- [ ] Analytics, forecasting, supplier performance, route density and contribution margin.
+- [ ] Regional pilot readiness: security, food safety, compliance and operations.
+
+## Twiga-style operating principles
 - Demand-led procurement and pooled buying.
-- Multi-source supplier acquisition and human-verified onboarding.
-- Transparent RFQs, landed-cost calculation and supplier scorecards.
+- Multi-source supplier acquisition with human verification.
+- RFQs, landed-cost comparison and supplier scorecards.
 - Hybrid fulfilment: JATA-held stock, supplier-direct and cross-dock/partner hubs.
 - Lot/batch traceability, receiving checks, FEFO/FIFO, quarantine and recall controls.
 - Route-aware delivery, cold-chain eligibility and on-time/in-full measurement.
-- Contribution margin per delivered order; not GMV-only growth.
+- Contribution margin per delivered order, not GMV-only growth.
 - Start in one verified service zone; no premature nationwide warehouse/fleet build.
 
 ## Release and authority gates
 - All feature flags default OFF.
 - No production secrets or real customer data in code or CI.
-- No live WhatsApp sends, live charges, payouts, supplier commitments, production migrations or deployment.
-- Human approval for supplier/driver activation, contracts, credit, refunds, payouts, safety exceptions and production enablement.
-- No JATA AFTERCALL source-code dependency; any integration requires a reviewed external API contract and owner authorization.
-- Tests and evidence attached to each PR; report PASS/FAIL/BLOCKED/NOT TESTED honestly.
-
-A documentation or UI scaffold commit is not a functioning commerce system. Do not mark a domain complete without implementation and test evidence.
+- No live WhatsApp sends, charges, payouts, supplier commitments, persistent DB migrations or deployment without explicit owner approval.
+- Human approval required for supplier/driver activation, contracts, credit, refunds, payouts, food-safety exceptions and production enablement.
+- Till ID is not an API credential; payment verification must be server-side.
+- Human approval is required for financial actions; no AI owner authority.
+- A documentation/UI scaffold is not a functioning commerce system. Mark a domain complete only with implementation and test evidence.
