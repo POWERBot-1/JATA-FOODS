@@ -64,8 +64,11 @@ export function loadCustomerOidcConfig(
   const tokenUrl = httpsUrl(tokenEndpoint);
   const jwksUrl = httpsUrl(jwksUri);
   const callbackUrl = httpsUrl(redirectUri);
-  const baseUrl = httpsUrl(publicBase);
-  if (baseUrl.pathname !== "/" || baseUrl.search || baseUrl.hash) {
+  let baseUrl: URL;
+  try { baseUrl = new URL(publicBase); } catch { throw new CustomerOidcConfigurationError(); }
+  if (baseUrl.protocol !== "https:" || baseUrl.username || baseUrl.password ||
+      (baseUrl.port && baseUrl.port !== "443") || baseUrl.pathname !== "/" ||
+      baseUrl.search || baseUrl.hash) {
     throw new CustomerOidcConfigurationError();
   }
 
@@ -74,7 +77,7 @@ export function loadCustomerOidcConfig(
   const expectedCallback = new URL("/api/customer/oidc/callback", baseUrl.origin);
   if (callbackUrl.origin !== expectedCallback.origin ||
       callbackUrl.pathname !== expectedCallback.pathname ||
-      callbackUrl.search || callbackUrl.hash || clientId.length > 256) {
+      callbackUrl.search || callbackUrl.hash || clientId.length > 256 || /\\s/.test(clientId)) {
     throw new CustomerOidcConfigurationError();
   }
 
