@@ -89,7 +89,7 @@ describe("outbox event dispatch", () => {
     } }] }] };
     const updateMany = vi.fn().mockRejectedValue(new Error("synthetic database write failure"));
     const db = { whatsAppWebhookReceipt: { findUnique: vi.fn().mockResolvedValue({ id: "r", payload: mixed }) },
-      whatsAppInboundMessage: { updateMany } } as unknown as PrismaClient;
+      whatsAppInboundMessage: { findUnique: vi.fn().mockResolvedValue(null), updateMany } } as unknown as PrismaClient;
     vi.mocked(processWhatsAppInboundMessage).mockRejectedValueOnce(new Error("synthetic private exception"));
     await expect(dispatchOutboxEvent(db, event)).rejects.toThrow("WHATSAPP_INBOUND_PROCESSING_FAILED");
     expect(vi.mocked(processWhatsAppInboundMessage).mock.calls.map((call) => call[1].providerMessageId))
@@ -103,7 +103,7 @@ describe("outbox event dispatch", () => {
     const mixed = { object: "whatsapp_business_account", entry: [{ id: "1577507910876637", changes: [{ field: "messages", value: { metadata, messages: [message] } }] }] };
     const updateMany = vi.fn();
     const db = { whatsAppWebhookReceipt: { findUnique: vi.fn().mockResolvedValue({ id: "r", payload: mixed }) },
-      whatsAppInboundMessage: { updateMany } } as unknown as PrismaClient;
+      whatsAppInboundMessage: { findUnique: vi.fn().mockResolvedValue(null), updateMany } } as unknown as PrismaClient;
     vi.mocked(processWhatsAppInboundMessage).mockRejectedValueOnce(new WhatsAppInboundIdentityConflictError());
     await expect(dispatchOutboxEvent(db, event)).rejects.toThrow("WHATSAPP_INBOUND_PROCESSING_FAILED");
     expect(updateMany).not.toHaveBeenCalled();
