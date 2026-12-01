@@ -13,8 +13,9 @@
 - Provider metadata must advertise authorization-code response and PKCE S256.
 - Authorization requests include exact callback, `openid` scope, random state, random nonce, PKCE S256 and `max_age=600`.
 - Five-minute one-time login transaction. State and browser-binding values are SHA-256 digests only; nonce and PKCE verifier are AES-256-GCM encrypted at rest with a dedicated 32-byte server-only key.
+- OIDC start is limited to five attempts per signed client IP per 15-minute window using a dedicated HMAC pepper; rate-limit storage contains only a keyed digest.
 - Callback atomically consumes the transaction before provider error handling or code exchange. Wrong-browser, expired, replayed and malformed state is rejected.
-- The OIDC client performs authorization-code exchange and ID-token validation. The wrapper requires exact issuer, non-empty subject, valid issued-at and a recent authentication time.
+- The OIDC client performs authorization-code exchange and ID-token validation. The wrapper requires exact issuer, non-empty subject, valid issued-at and a recent authentication time; if a Cognito `token_use` claim is present it must equal `id`.
 - Only an existing immutable `(issuer, subject)` mapping for an ACTIVE CUSTOMER principal can receive a JATA session. No email/phone/profile claim is used for identity matching or linking.
 - Session records persist only the existing opaque-token SHA-256 digest. The raw token is delivered once in the existing HttpOnly/Secure/SameSite=Lax customer session cookie. OIDC sessions use a distinct `OIDC_VERIFIED` assurance value.
 - A review-only SQL file accompanies the additive Prisma model and enum change.
@@ -30,6 +31,8 @@
 - `CUSTOMER_OIDC_REDIRECT_URI` — exact `https://<PUBLIC_BASE_URL-host>/api/customer/oidc/callback`
 - `PUBLIC_BASE_URL`
 - `CUSTOMER_OIDC_TRANSACTION_ENCRYPTION_KEY` — 32 random bytes encoded as unpadded base64url (43 characters)
+- `CUSTOMER_OIDC_RATE_LIMIT_HMAC_PEPPER` — dedicated random secret of at least 32 bytes, distinct from all other authentication/proxy secrets
+- `TRUSTED_PROXY_IP_HMAC_SECRET` — existing signed-proxy assertion key required to obtain the client IP; raw forwarding headers are never trusted
 
 Do not configure these values until the provider, app client, exact issuer, callback URL, Kenya sign-in requirements, and key-management/rotation procedure are approved. Do not commit secrets.
 
@@ -38,7 +41,7 @@ Do not configure these values until the provider, app client, exact issuer, call
 - No new principal or identity mapping is created by OIDC login.
 - No email, phone, preferred username, display name or user-info value is used to match or provision an account.
 - No customer buyer membership, catalogue, cart, checkout, order, payment, dispatch or supplier authority is granted by authentication.
-- Login transaction secrets are encrypted at rest; the encryption key is not stored in the database.
+- Login transaction secrets are encrypted at rest; the encryption key is not stored in the database. Rotating that key invalidates pending five-minute login transactions; there is no automatic multi-key rotation path.
 - The OIDC transaction is one-shot and browser-bound. Failed provider responses also consume the transaction.
 - Existing session resolution continues to check principal state, session expiry, revocation and rotation.
 - The provider remains default-off; absent configuration causes fail-closed responses.
