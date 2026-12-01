@@ -1,0 +1,24 @@
+# Paystack: isolated test lab, not a live payment integration
+
+## Status
+
+**Live payments: BLOCKED / disabled by design.** The owner-reported merchant ID is `2006074` (superseding the earlier `2006064`), but ownership, account identity, KES/USD transaction capability, settlement currencies, bank/payout configuration and fees have not been verified with Paystack. Do not advertise KES or USD availability based on generic provider documentation or these tests. Actual production `PAYMENT_PROVIDER` / `ENABLE_LIVE_PAYMENTS` values are unverified; the required intended settings are `mock` and `false`. No Paystack account, credential, real network transaction, payout, refund or customer was used here.
+
+## What is implemented
+
+- `lib/integrations/paystack/test-lab.ts` implements test-key-only initialization and server-side verify transport with an injected `fetch`, fixed Paystack API host, timeout, bounded responses, an `.invalid` synthetic email and callback URL. There is no default transport or public payment endpoint. The test harness uses only fake HTTP responses.
+- A test intent receives a cryptographically random `jata-test-...` reference and a durable, scoped idempotency record **before** initialization. Concurrent creation using the same key converges; a changed order snapshot with the same key is refused. A timeout or ambiguous initialization must not be retried under a new reference.
+- A signed test webhook is only a trigger to fetch the provider's transaction status server-side. The prototype supports timestamped `Paystack-Signature` raw-body HMAC-SHA512 with multiple `v1` values and a 300-second window, and the legacy raw-body `x-paystack-signature` test-key HMAC when the modern header is absent. A bad modern header cannot downgrade to legacy. A repeated signed payload is recorded once by its raw-body hash. A callback supplies only a reference and also invokes server verification.
+- The verifier checks Paystack's **transaction** status, test domain, exact reference, amount in minor units and transaction currency against the stored order snapshot. A success cannot be overwritten by a stale pending/failed response; reversal is separate. A changed order total or currency prevents reconciliation.
+- Test records store `transactionCurrency` / `transactionAmountMinor` separately from `settlementCurrency` / `settlementAmountMinor`. The latter remain **null**: a transaction response does not prove settlement. No implicit exchange rate or conversion is performed. KES and USD test fixtures prove only arithmetic and comparison, not merchant eligibility.
+- The lab never writes `Payment`, marks `CustomerOrder` paid, releases stock, creates supplier obligations, pays out or dispatches. The existing `requireVerifiedPayment` production boundary remains unconditionally closed. There is no production payment/settlement ledger, callback route, webhook route, checkout integration, merchant identity verification, order fulfilment integration, refund/chargeback workflow or live-payment switch implementation.
+
+## Containment
+
+The prototype requires `NODE_ENV=test`, `JATA_FOODS_ENV=test`, `JATA_FOODS_INTEGRATION=1`, `PAYSTACK_TEST_LAB_ENABLED=true`, `PAYMENT_PROVIDER=mock`, `ENABLE_LIVE_PAYMENTS=false`, and the exact disposable CI database URL. The database functions independently check database name, role, port and expected data directory before writes. These are test containment checks, **not production authorization**; a malicious operator or injected client can defeat environment checks. Never enable the lab in a deployed runtime or against real data. Real test credentials must not be placed in Git, chat or logs. No credential is required for the synthetic tests.
+
+Paystack documentation consulted: [transaction initialization and verification](https://paystack.com/docs/api/transaction/), [webhook signatures](https://paystack.com/docs/payments/webhooks/) and [transaction status](https://paystack.com/docs/payments/verify-payments/). Provider documentation is not evidence that this merchant or a particular currency/settlement configuration is enabled.
+
+## Before a production design can be accepted
+
+Independently verify the merchant/account and supported transaction and settlement currencies in the owner's Paystack dashboard; define authenticated buyer/order authority, immutable payment-intent and provider-event ledgers, replay/duplicate handling, amount/currency/merchant binding, settlement and refund/chargeback reconciliation, privilege boundaries, incident procedures, retention, migration/restore plan and end-to-end testing. Review the exact provider API behavior and secrets rotation again. Production migration and any live financial transaction require separate explicit approval. This test prototype must not be used as proof of real payment.

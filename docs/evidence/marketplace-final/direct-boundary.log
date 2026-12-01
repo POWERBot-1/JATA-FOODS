@@ -1,0 +1,1 @@
+PASS: real direct/no-JS header and body stalls remained pending at 13s, then recovered; direct 404 and redirect behaved normally. This is NOT a deadline.

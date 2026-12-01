@@ -1,0 +1,1049 @@
+⎯⎯⎯⎯⎯⎯ Failed Suites 18 ⎯⎯⎯⎯⎯⎯
+
+ FAIL  lib/services/auth-protection.integration.test.ts > PostgreSQL authentication protection
+PrismaClientKnownRequestError:
+Invalid `db.staffUser.create()` invocation in
+/home/user/JATA-FOODS/lib/services/auth-protection.integration.test.ts:17:38
+
+  14 const ipIdentity = `198.51.100.${Math.floor(Math.random() * 200) + 1}`;
+  15
+  16 beforeAll(async () => {
+→ 17   const staff = await db.staffUser.create(
+The table `public.StaffUser` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/auth-protection.integration.test.ts:17:19
+     15|
+     16|   beforeAll(async () => {
+     17|     const staff = await db.staffUser.create({
+       |                   ^
+     18|       data: {
+     19|         email: `auth-it-${Date.now()}@example.invalid`,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/43]⎯
+
+ FAIL  lib/services/auth-protection.integration.test.ts > PostgreSQL authentication protection
+PrismaClientKnownRequestError:
+Invalid `db.authRateLimitBucket.deleteMany()` invocation in
+/home/user/JATA-FOODS/lib/services/auth-protection.ts:89:32
+
+  86   input: { scope: "account" | "ip"; identifier: string; pepper: string },
+  87 ): Promise<void> {
+  88   const keyHash = authBucketHash(input.scope, input.identifier, input.pepper);
+→ 89   await db.authRateLimitBucket.deleteMany(
+The table `public.AuthRateLimitBucket` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ clearAuthAttemptBucket lib/services/auth-protection.ts:89:3
+     87| ): Promise<void> {
+     88|   const keyHash = authBucketHash(input.scope, input.identifier, input.…
+     89|   await db.authRateLimitBucket.deleteMany({ where: { keyHash } });
+       |   ^
+     90| }
+     91|
+ ❯ lib/services/auth-protection.integration.test.ts:40:5
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/43]⎯
+
+ FAIL  lib/services/convert-buyer-quote-to-order.integration.test.ts > PostgreSQL buyer quote-to-order conversion
+PrismaClientKnownRequestError:
+Invalid `db.buyer.create()` invocation in
+/home/user/JATA-FOODS/lib/services/convert-buyer-quote-to-order.integration.test.ts:26:34
+
+  23 });
+  24 categoryId = category.id;
+  25
+→ 26 const buyer = await db.buyer.create(
+The table `public.Buyer` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/convert-buyer-quote-to-order.integration.test.ts:26:19
+     24|     categoryId = category.id;
+     25|
+     26|     const buyer = await db.buyer.create({
+       |                   ^
+     27|       data: { legalName: "JATA FOODS Order Integration", businessType:…
+     28|       select: { id: true },
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/43]⎯
+
+ FAIL  lib/services/delivery-assignment.integration.test.ts > PostgreSQL delivery jobs and assignment responses
+PrismaClientKnownRequestError:
+Invalid `db.staffUser.create()` invocation in
+/home/user/JATA-FOODS/lib/services/delivery-assignment.integration.test.ts:47:38
+
+  44 beforeAll(async () => {
+  45   enableDeliveryTestEnvironment();
+  46   Object.assign(process.env, { ENABLE_DELIVERY_PROOF_SANDBOX: "true", DELIVERY_PROOF_SANDBOX_KEY: proofKey, DELIVERY_PROVIDER: "mock", JATA_FOODS_ENV: "test" });
+→ 47   const staff = await db.staffUser.create(
+The table `public.StaffUser` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/delivery-assignment.integration.test.ts:47:19
+     45|     enableDeliveryTestEnvironment();
+     46|     Object.assign(process.env, { ENABLE_DELIVERY_PROOF_SANDBOX: "true"…
+     47|     const staff = await db.staffUser.create({ data: {
+       |                   ^
+     48|       email: `delivery-${tag}@example.invalid`, displayName: "Test ope…
+     49|       mfaCredential: { create: { encryptedSecret: "test", encryptionKe…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/43]⎯
+
+ FAIL  lib/services/delivery-assignment.integration.test.ts > PostgreSQL delivery jobs and assignment responses
+PrismaClientKnownRequestError:
+Invalid `db.delivery.findMany()` invocation in
+/home/user/JATA-FOODS/lib/services/delivery-assignment.integration.test.ts:67:42
+
+  64 });
+  65
+  66 afterAll(async () => {
+→ 67   const deliveries = await db.delivery.findMany(
+The table `public.Delivery` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/delivery-assignment.integration.test.ts:67:24
+     65|
+     66|   afterAll(async () => {
+     67|     const deliveries = await db.delivery.findMany({ where: { orderId: …
+       |                        ^
+     68|     const deliveryIds = deliveries.map((d) => d.id);
+     69|     const assignments = await db.deliveryAssignment.findMany({ where: …
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/43]⎯
+
+ FAIL  lib/services/delivery-bootstrap-synthetic.integration.test.ts > synthetic two-party buyer bootstrap on disposable PostgreSQL
+PrismaClientKnownRequestError:
+Invalid `db.deliveryBootstrapRequest.findMany()` invocation in
+/home/user/JATA-FOODS/lib/services/delivery-bootstrap-synthetic.integration.test.ts:52:56
+
+  49 describe.skipIf(!enabled)("synthetic two-party buyer bootstrap on disposable PostgreSQL", () => {
+  50   beforeAll(() => { enableDeliveryTestEnvironment(); Object.assign(process.env, { NODE_ENV: "test", JATA_FOODS_ENV: "test", DELIVERY_PROVIDER: "mock", ENABLE_DELIVERY_BOOTSTRAP_SYNTHETIC: "true", DELIVERY_BOOTSTRAP_SYNTHETIC_KEY: key }); });
+  51   afterAll(async () => {
+→ 52     const requests = await db.deliveryBootstrapRequest.findMany(
+The table `public.DeliveryBootstrapRequest` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/delivery-bootstrap-synthetic.integration.test.ts:52:22
+
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/43]⎯
+
+ FAIL  lib/services/delivery-evidence.integration.test.ts > sandbox evidence scoped PostgreSQL workflow
+PrismaClientKnownRequestError:
+Invalid `db.buyer.create()` invocation in
+/home/user/JATA-FOODS/lib/services/delivery-evidence.integration.test.ts:35:32
+
+  32   return { actorStaffUserId: staff.id, staffSessionId: session.id, mfaVerifiedAt: now };
+  33 }
+  34 async function fixture(): Promise<Fixture> {
+→ 35   const buyer = await db.buyer.create(
+The table `public.Buyer` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ fixture lib/services/delivery-evidence.integration.test.ts:35:17
+     33| }
+     34| async function fixture(): Promise<Fixture> {
+     35|   const buyer = await db.buyer.create({ data: { legalName: "Synthetic …
+       |                 ^
+     36|   const site = await db.deliverySite.create({ data: { buyerId: buyer.i…
+     37|   const tenant = await db.deliveryEvidenceTenant.create({ data: { buye…
+ ❯ lib/services/delivery-evidence.integration.test.ts:56:9
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/43]⎯
+
+ FAIL  lib/services/delivery-evidence.integration.test.ts > sandbox evidence scoped PostgreSQL workflow
+PrismaClientKnownRequestError:
+Invalid `db.deliveryEvidence.findMany()` invocation in
+/home/user/JATA-FOODS/lib/services/delivery-evidence.integration.test.ts:59:48
+
+  56   a = await fixture(); b = await fixture();
+  57 });
+  58 afterAll(async () => {
+→ 59   const evidence = await db.deliveryEvidence.findMany(
+The table `public.DeliveryEvidence` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/delivery-evidence.integration.test.ts:59:22
+     57|   });
+     58|   afterAll(async () => {
+     59|     const evidence = await db.deliveryEvidence.findMany({ where: { ten…
+       |                      ^
+     60|     await db.auditEvent.deleteMany({ where: { OR: [ { entityType: "Del…
+     61|       { entityType: "DeliveryGrant", actorId: { in: staffIds } } ] } }…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/43]⎯
+
+ FAIL  lib/services/outbox-lease.integration.test.ts > PostgreSQL outbox lease concurrency
+PrismaClientKnownRequestError:
+Invalid `db.outboxEvent.deleteMany()` invocation in
+/home/user/JATA-FOODS/lib/services/outbox-lease.integration.test.ts:14:26
+
+  11
+  12 describe.skipIf(!enabled)("PostgreSQL outbox lease concurrency", () => {
+  13   afterAll(async () => {
+→ 14     await db.outboxEvent.deleteMany(
+The table `public.OutboxEvent` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/outbox-lease.integration.test.ts:14:5
+     12| describe.skipIf(!enabled)("PostgreSQL outbox lease concurrency", () =>…
+     13|   afterAll(async () => {
+     14|     await db.outboxEvent.deleteMany({ where: { aggregateType: "OUTBOX_…
+       |     ^
+     15|     await db.$disconnect();
+     16|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[9/43]⎯
+
+ FAIL  lib/services/owner-bootstrap.integration.test.ts > PostgreSQL initial owner bootstrap
+PrismaClientKnownRequestError:
+Invalid `db.ownerBootstrapState.deleteMany()` invocation in
+/home/user/JATA-FOODS/lib/services/owner-bootstrap.integration.test.ts:15:34
+
+  12
+  13 describe.skipIf(!enabled)("PostgreSQL initial owner bootstrap", () => {
+  14   beforeAll(async () => {
+→ 15     await db.ownerBootstrapState.deleteMany(
+The table `public.OwnerBootstrapState` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/owner-bootstrap.integration.test.ts:15:5
+     13| describe.skipIf(!enabled)("PostgreSQL initial owner bootstrap", () => {
+     14|   beforeAll(async () => {
+     15|     await db.ownerBootstrapState.deleteMany({ where: { id: "initial-ow…
+       |     ^
+     16|     await db.staffUser.deleteMany({ where: { email } });
+     17|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[10/43]⎯
+
+ FAIL  lib/services/owner-bootstrap.integration.test.ts > PostgreSQL initial owner bootstrap
+PrismaClientKnownRequestError:
+Invalid `db.ownerBootstrapState.deleteMany()` invocation in
+/home/user/JATA-FOODS/lib/services/owner-bootstrap.integration.test.ts:20:34
+
+  17 });
+  18
+  19 afterAll(async () => {
+→ 20   await db.ownerBootstrapState.deleteMany(
+The table `public.OwnerBootstrapState` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/owner-bootstrap.integration.test.ts:20:5
+     18|
+     19|   afterAll(async () => {
+     20|     await db.ownerBootstrapState.deleteMany({ where: { id: "initial-ow…
+       |     ^
+     21|     await db.staffUser.deleteMany({ where: { email } });
+     22|     await db.$disconnect();
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[11/43]⎯
+
+ FAIL  lib/services/persist-buyer-quote.integration.test.ts > PostgreSQL buyer quote persistence
+PrismaClientKnownRequestError:
+Invalid `db.buyer.create()` invocation in
+/home/user/JATA-FOODS/lib/services/persist-buyer-quote.integration.test.ts:25:34
+
+  22 });
+  23 categoryId = category.id;
+  24
+→ 25 const buyer = await db.buyer.create(
+The table `public.Buyer` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/persist-buyer-quote.integration.test.ts:25:19
+     23|     categoryId = category.id;
+     24|
+     25|     const buyer = await db.buyer.create({
+       |                   ^
+     26|       data: {
+     27|         legalName: "JATA FOODS Integration Buyer",
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[12/43]⎯
+
+ FAIL  lib/services/process-whatsapp-inbound-message.serialization.integration.test.ts > PostgreSQL WhatsApp sender serialization
+PrismaClientKnownRequestError:
+Invalid `db.buyer.create()` invocation in
+/home/user/JATA-FOODS/lib/services/process-whatsapp-inbound-message.serialization.integration.test.ts:22:34
+
+  19 let locationId = "";
+  20
+  21 beforeAll(async () => {
+→ 22   const buyer = await db.buyer.create(
+The table `public.Buyer` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/process-whatsapp-inbound-message.serialization.integration.test.ts:22:19
+     20|
+     21|   beforeAll(async () => {
+     22|     const buyer = await db.buyer.create({
+       |                   ^
+     23|       data: { legalName: `WhatsApp serialization buyer ${stamp}`, busi…
+     24|       select: { id: true },
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[13/43]⎯
+
+ FAIL  lib/services/process-whatsapp-inbound-message.serialization.integration.test.ts > PostgreSQL WhatsApp sender serialization
+PrismaClientKnownRequestError:
+Invalid `db.whatsAppConversation.deleteMany()` invocation in
+/home/user/JATA-FOODS/lib/services/process-whatsapp-inbound-message.serialization.integration.test.ts:100:35
+
+   97 });
+   98
+   99 afterAll(async () => {
+→ 100   await db.whatsAppConversation.deleteMany(
+The table `public.WhatsAppConversation` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/process-whatsapp-inbound-message.serialization.integration.test.ts:100:5
+     98|
+     99|   afterAll(async () => {
+    100|     await db.whatsAppConversation.deleteMany({ where: { senderE164: se…
+       |     ^
+    101|     if (buyerId) {
+    102|       const orders = await db.customerOrder.findMany({ where: { buyerI…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[14/43]⎯
+
+ FAIL  lib/services/publish-buyer-quote.integration.test.ts > PostgreSQL buyer quote publication
+PrismaClientKnownRequestError:
+Invalid `db.staffUser.create()` invocation in
+/home/user/JATA-FOODS/lib/services/publish-buyer-quote.integration.test.ts:18:38
+
+  15
+  16 beforeAll(async () => {
+  17   const stamp = Date.now();
+→ 18   const staff = await db.staffUser.create(
+The table `public.StaffUser` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/publish-buyer-quote.integration.test.ts:18:19
+     16|   beforeAll(async () => {
+     17|     const stamp = Date.now();
+     18|     const staff = await db.staffUser.create({
+       |                   ^
+     19|       data: {
+     20|         email: `quote-publisher-${stamp}@integration.invalid`,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[15/43]⎯
+
+ FAIL  lib/services/replay-dead-lettered-outbox.integration.test.ts > PostgreSQL audited dead-letter replay
+PrismaClientKnownRequestError:
+Invalid `db.staffUser.create()` invocation in
+/home/user/JATA-FOODS/lib/services/replay-dead-lettered-outbox.integration.test.ts:41:41
+
+  38 }
+  39
+  40 beforeAll(async () => {
+→ 41   const operator = await db.staffUser.create(
+The table `public.StaffUser` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/replay-dead-lettered-outbox.integration.test.ts:41:22
+     39|
+     40|   beforeAll(async () => {
+     41|     const operator = await db.staffUser.create({
+       |                      ^
+     42|       data: {
+     43|         email: `outbox-replay-operator-${stamp}@example.invalid`,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[16/43]⎯
+
+ FAIL  lib/services/replay-dead-lettered-outbox.integration.test.ts > PostgreSQL audited dead-letter replay
+PrismaClientKnownRequestError:
+Invalid `db.staffSession.deleteMany()` invocation in
+/home/user/JATA-FOODS/lib/services/replay-dead-lettered-outbox.integration.test.ts:103:27
+
+  100   });
+  101   await db.outboxEvent.deleteMany({ where: { id: { in: eventIds } } });
+  102 }
+→ 103 await db.staffSession.deleteMany(
+The table `public.StaffSession` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/replay-dead-lettered-outbox.integration.test.ts:103:5
+    101|       await db.outboxEvent.deleteMany({ where: { id: { in: eventIds } …
+    102|     }
+    103|     await db.staffSession.deleteMany({ where: { id: { in: [operatorSes…
+       |     ^
+    104|     if (operatorId || unverifiedOperatorId) {
+    105|       await db.staffUser.deleteMany({ where: { id: { in: [operatorId, …
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[17/43]⎯
+
+ FAIL  lib/services/review-supplier-application.integration.test.ts > PostgreSQL supplier qualification workflow
+PrismaClientKnownRequestError:
+Invalid `db.staffUser.create()` invocation in
+/home/user/JATA-FOODS/lib/services/review-supplier-application.integration.test.ts:36:38
+
+  33 }
+  34
+  35 beforeAll(async () => {
+→ 36   const staff = await db.staffUser.create(
+The table `public.StaffUser` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/review-supplier-application.integration.test.ts:36:19
+     34|
+     35|   beforeAll(async () => {
+     36|     const staff = await db.staffUser.create({
+       |                   ^
+     37|       data: {
+     38|         email: `supplier-procurement-${stamp}@example.invalid`,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[18/43]⎯
+
+ FAIL  lib/services/staff-mfa-enrollment.integration.test.ts > PostgreSQL staff MFA enrollment
+PrismaClientKnownRequestError:
+Invalid `db.staffUser.create()` invocation in
+/home/user/JATA-FOODS/lib/services/staff-mfa-enrollment.integration.test.ts:22:38
+
+  19 let staffUserId = "";
+  20
+  21 beforeAll(async () => {
+→ 22   const staff = await db.staffUser.create(
+The table `public.StaffUser` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/staff-mfa-enrollment.integration.test.ts:22:19
+     20|
+     21|   beforeAll(async () => {
+     22|     const staff = await db.staffUser.create({
+       |                   ^
+     23|       data: {
+     24|         email,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[19/43]⎯
+
+ FAIL  lib/services/submit-supplier-application.integration.test.ts > PostgreSQL supplier application intake
+PrismaClientKnownRequestError:
+Invalid `db.idempotencyRecord.deleteMany()` invocation in
+/home/user/JATA-FOODS/lib/services/submit-supplier-application.integration.test.ts:23:32
+
+  20   await db.auditEvent.deleteMany({ where: { entityType: "Supplier", entityId: supplierId } });
+  21   await db.supplier.deleteMany({ where: { id: supplierId } });
+  22 }
+→ 23 await db.idempotencyRecord.deleteMany(
+The table `public.IdempotencyRecord` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/submit-supplier-application.integration.test.ts:23:5
+     21|       await db.supplier.deleteMany({ where: { id: supplierId } });
+     22|     }
+     23|     await db.idempotencyRecord.deleteMany({
+       |     ^
+     24|       where: { scope: "supplier.application", key: idempotencyKey },
+     25|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[20/43]⎯
+
+ FAIL  lib/services/supplier-intake-rate-limit.integration.test.ts > PostgreSQL supplier intake rate limit
+PrismaClientKnownRequestError:
+Invalid `db.publicIntakeRateLimitBucket.deleteMany()` invocation in
+/home/user/JATA-FOODS/lib/services/supplier-intake-rate-limit.integration.test.ts:14:42
+
+  11
+  12 describe.skipIf(!enabled)("PostgreSQL supplier intake rate limit", () => {
+  13   afterAll(async () => {
+→ 14     await db.publicIntakeRateLimitBucket.deleteMany(
+The table `public.PublicIntakeRateLimitBucket` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/supplier-intake-rate-limit.integration.test.ts:14:5
+     12| describe.skipIf(!enabled)("PostgreSQL supplier intake rate limit", () …
+     13|   afterAll(async () => {
+     14|     await db.publicIntakeRateLimitBucket.deleteMany({ where: { keyHash…
+       |     ^
+     15|     await db.$disconnect();
+     16|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[21/43]⎯
+
+ FAIL  lib/services/supplier-offers.integration.test.ts > PostgreSQL supplier offers and sourcing eligibility
+PrismaClientKnownRequestError:
+Invalid `db.staffUser.create()` invocation in
+/home/user/JATA-FOODS/lib/services/supplier-offers.integration.test.ts:26:38
+
+  23 });
+  24
+  25 beforeAll(async () => {
+→ 26   const staff = await db.staffUser.create(
+The table `public.StaffUser` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/supplier-offers.integration.test.ts:26:19
+     24|
+     25|   beforeAll(async () => {
+     26|     const staff = await db.staffUser.create({
+       |                   ^
+     27|       data: {
+     28|         email: `supplier-offer-procurement-${stamp}@example.invalid`,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[22/43]⎯
+
+ FAIL  lib/services/supplier-referral.integration.test.ts > PostgreSQL supplier referral links
+PrismaClientKnownRequestError:
+Invalid `db.staffUser.create()` invocation in
+/home/user/JATA-FOODS/lib/services/supplier-referral.integration.test.ts:22:38
+
+  19
+  20 describe.skipIf(!enabled)("PostgreSQL supplier referral links", () => {
+  21   beforeAll(async () => {
+→ 22     const staff = await db.staffUser.create(
+The table `public.StaffUser` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/supplier-referral.integration.test.ts:22:19
+     20| describe.skipIf(!enabled)("PostgreSQL supplier referral links", () => {
+     21|   beforeAll(async () => {
+     22|     const staff = await db.staffUser.create({
+       |                   ^
+     23|       data: {
+     24|         email: `supplier-referral-owner-${stamp}@example.invalid`,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[23/43]⎯
+
+ FAIL  lib/services/supplier-referral.integration.test.ts > PostgreSQL supplier referral links
+PrismaClientKnownRequestError:
+Invalid `db.idempotencyRecord.deleteMany()` invocation in
+/home/user/JATA-FOODS/lib/services/supplier-referral.integration.test.ts:63:32
+
+  60   await db.auditEvent.deleteMany({ where: { entityType: "SupplierReferralCode", entityId: referralCodeId } });
+  61   await db.supplierReferralCode.deleteMany({ where: { id: referralCodeId } });
+  62 }
+→ 63 await db.idempotencyRecord.deleteMany(
+The table `public.IdempotencyRecord` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/supplier-referral.integration.test.ts:63:5
+     61|       await db.supplierReferralCode.deleteMany({ where: { id: referral…
+     62|     }
+     63|     await db.idempotencyRecord.deleteMany({
+       |     ^
+     64|       where: { scope: "supplier.application", key: { in: idempotencyKe…
+     65|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[24/43]⎯
+
+ FAIL  lib/services/whatsapp-webhook-ingest.integration.test.ts > PostgreSQL Meta WhatsApp webhook ingestion
+PrismaClientKnownRequestError:
+Invalid `db.whatsAppConversation.deleteMany()` invocation in
+/home/user/JATA-FOODS/lib/services/whatsapp-webhook-ingest.integration.test.ts:51:35
+
+  48
+  49 describe.skipIf(!enabled)("PostgreSQL Meta WhatsApp webhook ingestion", () => {
+  50   afterAll(async () => {
+→ 51     await db.whatsAppConversation.deleteMany(
+The table `public.WhatsAppConversation` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/whatsapp-webhook-ingest.integration.test.ts:51:5
+     49| describe.skipIf(!enabled)("PostgreSQL Meta WhatsApp webhook ingestion"…
+     50|   afterAll(async () => {
+     51|     await db.whatsAppConversation.deleteMany({ where: { senderE164: "+…
+       |     ^
+     52|     await db.whatsAppInboundMessage.deleteMany({ where: { providerMess…
+     53|     await db.messagingConsent.deleteMany({ where: { address: "+2547000…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[25/43]⎯
+
+
+⎯⎯⎯⎯⎯⎯ Failed Tests 19 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  lib/services/delivery-bootstrap-synthetic.integration.test.ts > synthetic two-party buyer bootstrap on disposable PostgreSQL > refuses access if the synthetic gate is disabled or production is selected
+PrismaClientKnownRequestError:
+Invalid `db.buyer.create()` invocation in
+/home/user/JATA-FOODS/lib/services/delivery-bootstrap-synthetic.integration.test.ts:24:32
+
+  21   return { actorStaffUserId: user.id, staffSessionId: session.id, mfaVerifiedAt: now, now };
+  22 }
+  23 async function fixture() {
+→ 24   const buyer = await db.buyer.create(
+The table `public.Buyer` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ fixture lib/services/delivery-bootstrap-synthetic.integration.test.ts:24:17
+     22| }
+     23| async function fixture() {
+     24|   const buyer = await db.buyer.create({ data: { legalName: "Synthetic …
+       |                 ^
+     25|   const security = await actor("SECURITY"), approver = await actor("OW…
+     26|   await db.deliveryBootstrapAuthority.createMany({ data: [
+ ❯ lib/services/delivery-bootstrap-synthetic.integration.test.ts:68:15
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[26/43]⎯
+
+ FAIL  lib/services/delivery-bootstrap-synthetic.integration.test.ts > synthetic two-party buyer bootstrap on disposable PostgreSQL > binds one synthetic buyer with independent scoped approvals and provisions only a limited delegator
+PrismaClientKnownRequestError:
+Invalid `db.buyer.create()` invocation in
+/home/user/JATA-FOODS/lib/services/delivery-bootstrap-synthetic.integration.test.ts:24:32
+
+  21   return { actorStaffUserId: user.id, staffSessionId: session.id, mfaVerifiedAt: now, now };
+  22 }
+  23 async function fixture() {
+→ 24   const buyer = await db.buyer.create(
+The table `public.Buyer` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ fixture lib/services/delivery-bootstrap-synthetic.integration.test.ts:24:17
+     22| }
+     23| async function fixture() {
+     24|   const buyer = await db.buyer.create({ data: { legalName: "Synthetic …
+       |                 ^
+     25|   const security = await actor("SECURITY"), approver = await actor("OW…
+     26|   await db.deliveryBootstrapAuthority.createMany({ data: [
+ ❯ lib/services/delivery-bootstrap-synthetic.integration.test.ts:79:15
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[27/43]⎯
+
+ FAIL  lib/services/delivery-bootstrap-synthetic.integration.test.ts > synthetic two-party buyer bootstrap on disposable PostgreSQL > rejects forged, expired, conflicting and duplicate challenges and serializes competing approvals
+PrismaClientKnownRequestError:
+Invalid `db.buyer.create()` invocation in
+/home/user/JATA-FOODS/lib/services/delivery-bootstrap-synthetic.integration.test.ts:24:32
+
+  21   return { actorStaffUserId: user.id, staffSessionId: session.id, mfaVerifiedAt: now, now };
+  22 }
+  23 async function fixture() {
+→ 24   const buyer = await db.buyer.create(
+The table `public.Buyer` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ fixture lib/services/delivery-bootstrap-synthetic.integration.test.ts:24:17
+     22| }
+     23| async function fixture() {
+     24|   const buyer = await db.buyer.create({ data: { legalName: "Synthetic …
+       |                 ^
+     25|   const security = await actor("SECURITY"), approver = await actor("OW…
+     26|   await db.deliveryBootstrapAuthority.createMany({ data: [
+ ❯ lib/services/delivery-bootstrap-synthetic.integration.test.ts:93:15
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[28/43]⎯
+
+ FAIL  lib/services/delivery-bootstrap-synthetic.integration.test.ts > synthetic two-party buyer bootstrap on disposable PostgreSQL > enforces requester separation and invalidates old reviews after authority revocation and reactivation
+PrismaClientKnownRequestError:
+Invalid `db.buyer.create()` invocation in
+/home/user/JATA-FOODS/lib/services/delivery-bootstrap-synthetic.integration.test.ts:24:32
+
+  21   return { actorStaffUserId: user.id, staffSessionId: session.id, mfaVerifiedAt: now, now };
+  22 }
+  23 async function fixture() {
+→ 24   const buyer = await db.buyer.create(
+The table `public.Buyer` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ fixture lib/services/delivery-bootstrap-synthetic.integration.test.ts:24:17
+     22| }
+     23| async function fixture() {
+     24|   const buyer = await db.buyer.create({ data: { legalName: "Synthetic …
+       |                 ^
+     25|   const security = await actor("SECURITY"), approver = await actor("OW…
+     26|   await db.deliveryBootstrapAuthority.createMany({ data: [
+ ❯ lib/services/delivery-bootstrap-synthetic.integration.test.ts:109:15
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[29/43]⎯
+
+ FAIL  lib/services/delivery-bootstrap-synthetic.integration.test.ts > synthetic two-party buyer bootstrap on disposable PostgreSQL > serializes reviewer authority revocation against approval and denies later replays
+PrismaClientKnownRequestError:
+Invalid `db.buyer.create()` invocation in
+/home/user/JATA-FOODS/lib/services/delivery-bootstrap-synthetic.integration.test.ts:24:32
+
+  21   return { actorStaffUserId: user.id, staffSessionId: session.id, mfaVerifiedAt: now, now };
+  22 }
+  23 async function fixture() {
+→ 24   const buyer = await db.buyer.create(
+The table `public.Buyer` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ fixture lib/services/delivery-bootstrap-synthetic.integration.test.ts:24:17
+     22| }
+     23| async function fixture() {
+     24|   const buyer = await db.buyer.create({ data: { legalName: "Synthetic …
+       |                 ^
+     25|   const security = await actor("SECURITY"), approver = await actor("OW…
+     26|   await db.deliveryBootstrapAuthority.createMany({ data: [
+ ❯ lib/services/delivery-bootstrap-synthetic.integration.test.ts:130:15
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[30/43]⎯
+
+ FAIL  lib/services/delivery-bootstrap-synthetic.integration.test.ts > synthetic two-party buyer bootstrap on disposable PostgreSQL > requires separate active scoped reviewers, fresh sessions and rollback on target revocation
+PrismaClientKnownRequestError:
+Invalid `db.buyer.create()` invocation in
+/home/user/JATA-FOODS/lib/services/delivery-bootstrap-synthetic.integration.test.ts:24:32
+
+  21   return { actorStaffUserId: user.id, staffSessionId: session.id, mfaVerifiedAt: now, now };
+  22 }
+  23 async function fixture() {
+→ 24   const buyer = await db.buyer.create(
+The table `public.Buyer` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ fixture lib/services/delivery-bootstrap-synthetic.integration.test.ts:24:17
+     22| }
+     23| async function fixture() {
+     24|   const buyer = await db.buyer.create({ data: { legalName: "Synthetic …
+       |                 ^
+     25|   const security = await actor("SECURITY"), approver = await actor("OW…
+     26|   await db.deliveryBootstrapAuthority.createMany({ data: [
+ ❯ lib/services/delivery-bootstrap-synthetic.integration.test.ts:147:15
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[31/43]⎯
+
+ FAIL  lib/services/delivery-bootstrap-synthetic.integration.test.ts > synthetic two-party buyer bootstrap on disposable PostgreSQL > rolls back buyer binding and grant when transactional audit fails, then recovers
+PrismaClientKnownRequestError:
+Invalid `db.buyer.create()` invocation in
+/home/user/JATA-FOODS/lib/services/delivery-bootstrap-synthetic.integration.test.ts:24:32
+
+  21   return { actorStaffUserId: user.id, staffSessionId: session.id, mfaVerifiedAt: now, now };
+  22 }
+  23 async function fixture() {
+→ 24   const buyer = await db.buyer.create(
+The table `public.Buyer` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ fixture lib/services/delivery-bootstrap-synthetic.integration.test.ts:24:17
+     22| }
+     23| async function fixture() {
+     24|   const buyer = await db.buyer.create({ data: { legalName: "Synthetic …
+       |                 ^
+     25|   const security = await actor("SECURITY"), approver = await actor("OW…
+     26|   await db.deliveryBootstrapAuthority.createMany({ data: [
+ ❯ lib/services/delivery-bootstrap-synthetic.integration.test.ts:173:15
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[32/43]⎯
+
+ FAIL  lib/services/delivery-bootstrap-synthetic.integration.test.ts > synthetic two-party buyer bootstrap on disposable PostgreSQL > replaces and revokes delegation only after buyer-scoped two-party review and prevents stale recovery
+PrismaClientKnownRequestError:
+Invalid `db.buyer.create()` invocation in
+/home/user/JATA-FOODS/lib/services/delivery-bootstrap-synthetic.integration.test.ts:24:32
+
+  21   return { actorStaffUserId: user.id, staffSessionId: session.id, mfaVerifiedAt: now, now };
+  22 }
+  23 async function fixture() {
+→ 24   const buyer = await db.buyer.create(
+The table `public.Buyer` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ fixture lib/services/delivery-bootstrap-synthetic.integration.test.ts:24:17
+     22| }
+     23| async function fixture() {
+     24|   const buyer = await db.buyer.create({ data: { legalName: "Synthetic …
+       |                 ^
+     25|   const security = await actor("SECURITY"), approver = await actor("OW…
+     26|   await db.deliveryBootstrapAuthority.createMany({ data: [
+ ❯ lib/services/delivery-bootstrap-synthetic.integration.test.ts:195:15
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[33/43]⎯
+
+ FAIL  lib/services/outbox-lease.integration.test.ts > PostgreSQL outbox lease concurrency > never hands the same event to concurrent claimers
+PrismaClientKnownRequestError:
+Invalid `db.outboxEvent.createMany()` invocation in
+/home/user/JATA-FOODS/lib/services/outbox-lease.integration.test.ts:20:42
+
+  17
+  18 it("never hands the same event to concurrent claimers", async () => {
+  19   const marker = `claim-race-${Date.now()}`;
+→ 20   const created = await db.outboxEvent.createMany(
+The table `public.OutboxEvent` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/outbox-lease.integration.test.ts:20:21
+     18|   it("never hands the same event to concurrent claimers", async () => {
+     19|     const marker = `claim-race-${Date.now()}`;
+     20|     const created = await db.outboxEvent.createMany({
+       |                     ^
+     21|       data: Array.from({ length: 10 }, (_, index) => ({
+     22|         aggregateType: "OUTBOX_LEASE_INTEGRATION",
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[34/43]⎯
+
+ FAIL  lib/services/outbox-lease.integration.test.ts > PostgreSQL outbox lease concurrency > rejects a stale worker token after an expired lease is reclaimed
+PrismaClientKnownRequestError:
+Invalid `db.outboxEvent.create()` invocation in
+/home/user/JATA-FOODS/lib/services/outbox-lease.integration.test.ts:45:40
+
+  42 it("rejects a stale worker token after an expired lease is reclaimed", async () => {
+  43   const marker = `reclaimed-lease-${Date.now()}`;
+  44   const now = new Date();
+→ 45   const event = await db.outboxEvent.create(
+The table `public.OutboxEvent` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/outbox-lease.integration.test.ts:45:19
+     43|     const marker = `reclaimed-lease-${Date.now()}`;
+     44|     const now = new Date();
+     45|     const event = await db.outboxEvent.create({
+       |                   ^
+     46|       data: {
+     47|         aggregateType: "OUTBOX_LEASE_INTEGRATION",
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[35/43]⎯
+
+ FAIL  lib/services/outbox-lease.integration.test.ts > PostgreSQL outbox lease concurrency > never claims, completes, fails or dead-letters a different event purpose
+PrismaClientKnownRequestError:
+Invalid `db.outboxEvent.create()` invocation in
+/home/user/JATA-FOODS/lib/services/outbox-lease.integration.test.ts:78:40
+
+  75
+  76 it("never claims, completes, fails or dead-letters a different event purpose", async () => {
+  77   const now = new Date();
+→ 78   const other = await db.outboxEvent.create(
+The table `public.OutboxEvent` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/outbox-lease.integration.test.ts:78:19
+     76|   it("never claims, completes, fails or dead-letters a different event…
+     77|     const now = new Date();
+     78|     const other = await db.outboxEvent.create({ data: { aggregateType:…
+       |                   ^
+     79|       eventType: "test.other", payload: {}, attempts: 8, leaseToken: "…
+     80|     await claimOutboxEvents(db, { scope, limit: 10, now });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[36/43]⎯
+
+ FAIL  lib/services/outbox-lease.integration.test.ts > PostgreSQL outbox lease concurrency > dead-letters an event whose final worker lease expired
+PrismaClientKnownRequestError:
+Invalid `db.outboxEvent.create()` invocation in
+/home/user/JATA-FOODS/lib/services/outbox-lease.integration.test.ts:93:40
+
+  90 it("dead-letters an event whose final worker lease expired", async () => {
+  91   const marker = `expired-final-lease-${Date.now()}`;
+  92   const now = new Date();
+→ 93   const event = await db.outboxEvent.create(
+The table `public.OutboxEvent` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/outbox-lease.integration.test.ts:93:19
+     91|     const marker = `expired-final-lease-${Date.now()}`;
+     92|     const now = new Date();
+     93|     const event = await db.outboxEvent.create({
+       |                   ^
+     94|       data: {
+     95|         aggregateType: "OUTBOX_LEASE_INTEGRATION",
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[37/43]⎯
+
+ FAIL  lib/services/staff-login.integration.test.ts > PostgreSQL password plus TOTP staff login > authenticates both factors, issues a hashed-token session and rejects TOTP replay
+ FAIL  lib/services/staff-login.integration.test.ts > PostgreSQL password plus TOTP staff login > returns the same failure shape for an incorrect password
+ FAIL  lib/services/staff-login.integration.test.ts > PostgreSQL password plus TOTP staff login > fails closed for pending staff even when the password and TOTP are correct
+PrismaClientKnownRequestError:
+Invalid `db.staffUser.create()` invocation in
+/home/user/JATA-FOODS/lib/services/staff-login.integration.test.ts:28:38
+
+  25 clientIp = `198.51.100.${Math.floor(Math.random() * 200) + 1}`;
+  26 secret = generateMfaSecret();
+  27 const passwordHash = await hashPassword(password);
+→ 28 const staff = await db.staffUser.create(
+The table `public.StaffUser` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/staff-login.integration.test.ts:28:19
+     26|     secret = generateMfaSecret();
+     27|     const passwordHash = await hashPassword(password);
+     28|     const staff = await db.staffUser.create({
+       |                   ^
+     29|       data: {
+     30|         email,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[38/43]⎯
+
+ FAIL  lib/services/staff-login.integration.test.ts > PostgreSQL password plus TOTP staff login > authenticates both factors, issues a hashed-token session and rejects TOTP replay
+ FAIL  lib/services/staff-login.integration.test.ts > PostgreSQL password plus TOTP staff login > returns the same failure shape for an incorrect password
+ FAIL  lib/services/staff-login.integration.test.ts > PostgreSQL password plus TOTP staff login > fails closed for pending staff even when the password and TOTP are correct
+PrismaClientKnownRequestError:
+Invalid `db.authRateLimitBucket.deleteMany()` invocation in
+/home/user/JATA-FOODS/lib/services/auth-protection.ts:89:32
+
+  86   input: { scope: "account" | "ip"; identifier: string; pepper: string },
+  87 ): Promise<void> {
+  88   const keyHash = authBucketHash(input.scope, input.identifier, input.pepper);
+→ 89   await db.authRateLimitBucket.deleteMany(
+The table `public.AuthRateLimitBucket` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ clearAuthAttemptBucket lib/services/auth-protection.ts:89:3
+     87| ): Promise<void> {
+     88|   const keyHash = authBucketHash(input.scope, input.identifier, input.…
+     89|   await db.authRateLimitBucket.deleteMany({ where: { keyHash } });
+       |   ^
+     90| }
+     91|
+ ❯ lib/services/staff-login.integration.test.ts:52:5
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[39/43]⎯
+
+ FAIL  lib/services/submit-supplier-application.integration.test.ts > PostgreSQL supplier application intake > creates an APPLIED supplier and replays the same idempotent submission
+PrismaClientKnownRequestError:
+Invalid `tx.idempotencyRecord.findUnique()` invocation in
+/home/user/JATA-FOODS/lib/services/submit-supplier-application.ts:109:53
+
+  106 for (let attempt = 0; attempt < 3; attempt += 1) {
+  107   try {
+  108     return await db.$transaction(async (tx) => {
+→ 109       const previous = await tx.idempotencyRecord.findUnique(
+The table `public.IdempotencyRecord` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ db.$transaction.isolationLevel lib/services/submit-supplier-application.ts:109:26
+    107|     try {
+    108|       return await db.$transaction(async (tx) => {
+    109|         const previous = await tx.idempotencyRecord.findUnique({
+       |                          ^
+    110|           where: { scope_key: { scope, key: input.idempotencyKey } },
+    111|         });
+ ❯ Proxy._transactionWithCallback node_modules/@prisma/client/src/runtime/getPrismaClient.ts:859:18
+ ❯ submitSupplierApplication lib/services/submit-supplier-application.ts:108:14
+ ❯ lib/services/submit-supplier-application.integration.test.ts:45:19
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[40/43]⎯
+
+ FAIL  lib/services/submit-supplier-application.integration.test.ts > PostgreSQL supplier application intake > rejects idempotency-key reuse with different content and duplicate phone applications
+AssertionError: expected PrismaClientKnownRequestError{ …(7) } to be an instance of SupplierApplicationConflictError
+ ❯ lib/services/submit-supplier-application.integration.test.ts:94:97
+     92|       now,
+     93|     };
+     94|     await expect(submitSupplierApplication(db, { ...input, legalName: …
+       |                                                                                                 ^
+     95|       .rejects.toBeInstanceOf(SupplierApplicationConflictError);
+     96|     await expect(submitSupplierApplication(db, { ...input, idempotency…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[41/43]⎯
+
+ FAIL  lib/services/supplier-intake-rate-limit.integration.test.ts > PostgreSQL supplier intake rate limit > allows five submissions, blocks the sixth, and resets after the window
+PrismaClientKnownRequestError:
+Invalid `tx.publicIntakeRateLimitBucket.findUnique()` invocation in
+/home/user/JATA-FOODS/lib/services/supplier-intake-rate-limit.ts:23:62
+
+  20 for (let attempt = 0; attempt < 3; attempt += 1) {
+  21   try {
+  22     return await db.$transaction(async (tx) => {
+→ 23       const current = await tx.publicIntakeRateLimitBucket.findUnique(
+The table `public.PublicIntakeRateLimitBucket` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ db.$transaction.isolationLevel lib/services/supplier-intake-rate-limit.ts:23:25
+     21|     try {
+     22|       return await db.$transaction(async (tx) => {
+     23|         const current = await tx.publicIntakeRateLimitBucket.findUniqu…
+       |                         ^
+     24|           where: { keyHash: input.keyHash },
+     25|         });
+ ❯ Proxy._transactionWithCallback node_modules/@prisma/client/src/runtime/getPrismaClient.ts:859:18
+ ❯ consumeSupplierIntakeRateLimit lib/services/supplier-intake-rate-limit.ts:22:14
+ ❯ lib/services/supplier-intake-rate-limit.integration.test.ts:21:22
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[42/43]⎯
+
+ FAIL  lib/services/whatsapp-webhook-ingest.integration.test.ts > PostgreSQL Meta WhatsApp webhook ingestion > persists the verified webhook and outbox event once, acknowledging duplicate delivery
+PrismaClientKnownRequestError:
+Invalid `db.buyer.create()` invocation in
+/home/user/JATA-FOODS/lib/services/whatsapp-webhook-ingest.integration.test.ts:81:34
+
+  78 });
+  79
+  80 it("persists the verified webhook and outbox event once, acknowledging duplicate delivery", async () => {
+→ 81   const buyer = await db.buyer.create(
+The table `public.Buyer` does not exist in the current database.
+ ❯ vn.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:238:13
+ ❯ vn.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:184:12
+ ❯ vn.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:153:12
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:1012:24
+ ❯ lib/services/whatsapp-webhook-ingest.integration.test.ts:81:19
+     79|
+     80|   it("persists the verified webhook and outbox event once, acknowledgi…
+     81|     const buyer = await db.buyer.create({
+       |                   ^
+     82|       data: {
+     83|         legalName: "WhatsApp Inbox Integration Buyer",
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[43/43]⎯
+
+
+ Test Files  19 failed | 55 passed | 5 skipped (79)
+      Tests  19 failed | 155 passed | 110 skipped (284)
+   Start at  20:23:09
+   Duration  45.49s (tests 83%, import 14%, transform 2%, worker 1%)
+
+    Isolate  79 workers spawned · ~86ms startup each (spawn + environment, per file)
+             at least ~6.74s faster with isolate: false — reuses workers across files instead of one per file

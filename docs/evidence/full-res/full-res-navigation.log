@@ -1,0 +1,4 @@
+PASS: stalled probe body bounded; retry succeeds
+PASS: changed final response retains HTTP 500
+KNOWN BLOCKER: stalled native document remains pending after 13 seconds
+EXIT:0
