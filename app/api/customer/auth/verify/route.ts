@@ -1,0 +1,23 @@
+import { NextRequest, NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import { hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
+import { verifyCustomerEmailChallenge } from "@/lib/services/customer-email-auth";
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const CUSTOMER_SESSION_COOKIE = "jata_customer_session";
+const json = (body: unknown, status: number) => NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
+function secureCookie(): boolean { try { return new URL(process.env.PUBLIC_BASE_URL ?? "").protocol === "https:"; } catch { return process.env.NODE_ENV === "production"; } }
+export async function POST(request: NextRequest) {
+  if (!hasTrustedRequestOrigin(request)) return json({ authenticated: false }, 403);
+  if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) return json({ authenticated: false }, 415);
+  try {
+    const body = await request.json() as Record<string, unknown>;
+    if (typeof body.email !== "string" || typeof body.code !== "string" || body.email.length > 254 || !/^\d{6}$/.test(body.code)) return json({ authenticated: false }, 400);
+    const session = await verifyCustomerEmailChallenge(db, { email: body.email, code: body.code });
+    const response = json({ authenticated: true, accountStatus: "PENDING", expiresAt: session.expiresAt.toISOString() }, 200);
+    response.cookies.set({ name: CUSTOMER_SESSION_COOKIE, value: session.token, httpOnly: true, secure: secureCookie(), sameSite: "lax", path: "/api/customer", expires: session.expiresAt });
+    return response;
+  } catch {
+    return json({ authenticated: false, message: "Invalid or expired code." }, 401);
+  }
+}
