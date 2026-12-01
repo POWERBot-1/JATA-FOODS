@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@/generated/prisma/client";
 import { normalizeWhatsAppE164 } from "../integrations/whatsapp/cloud-api";
 
 export type WhatsAppBuyerResolution =

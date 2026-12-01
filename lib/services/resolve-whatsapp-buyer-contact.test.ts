@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@/generated/prisma/client";
 import { resolveWhatsAppBuyerContact } from "./resolve-whatsapp-buyer-contact";
 
 describe("WhatsApp buyer contact resolution", () => {

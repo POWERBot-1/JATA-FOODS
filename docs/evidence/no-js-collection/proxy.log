@@ -1,0 +1,1 @@
+PASS: synthetic proxy 504 before headers, interrupted committed body, slow response, disconnect and recovery (not a hosting guarantee)

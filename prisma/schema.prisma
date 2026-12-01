@@ -1,0 +1,1419 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum StaffRole {
+  OWNER
+  SECURITY
+  OPERATIONS
+  PROCUREMENT
+  FINANCE
+  SUPPORT
+  AUDITOR
+}
+enum StaffCommerceCapability {
+  PROCUREMENT_DRAFT
+  CAPACITY_MANAGE
+  OFFER_WRITE
+  RECEIPT_REVIEW
+  STOCK_OWNERSHIP
+  STOCK_QUALITY
+  STOCK_ADJUST
+  SUPPLIER_MEMBER_MANAGE
+}
+enum AccountStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  CLOSED
+}
+enum SupplierStatus {
+  LEAD
+  APPLIED
+  UNDER_REVIEW
+  APPROVED
+  SUSPENDED
+  REJECTED
+}
+enum SupplierAcquisitionSource {
+  WEBSITE
+  REFERRAL
+  PROCUREMENT_OUTREACH
+  PARTNER
+  IMPORT
+  MANUAL
+}
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+enum FulfilmentMode {
+  JATA_STOCK
+  SUPPLIER_DIRECT
+  CROSS_DOCK
+  PARTNER_HUB
+}
+enum QuoteStatus {
+  DRAFT
+  SENT
+  ACCEPTED
+  REJECTED
+  EXPIRED
+  CONVERTED
+}
+enum OrderStatus {
+  DRAFT
+  PENDING_APPROVAL
+  CONFIRMED
+  AWAITING_PAYMENT
+  PAID
+  SOURCING
+  PROCESSING
+  READY_FOR_DISPATCH
+  DISPATCHED
+  DELIVERED
+  CANCELLED
+  REFUND_PENDING
+  REFUNDED
+}
+enum PurchaseOrderStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  SENT
+  ACKNOWLEDGED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+enum StockMovementType {
+  RECEIPT
+  RESERVATION
+  RELEASE
+  PICK
+  PACK
+  DISPATCH
+  ADJUSTMENT
+  WASTE
+  RETURN
+  TRANSFER
+}
+enum LotStatus {
+  QUARANTINE
+  AVAILABLE
+  RESERVED
+  EXPIRED
+  RECALLED
+  DEPLETED
+}
+
+enum StockOwnerType {
+  UNCLASSIFIED
+  JATA
+  SUPPLIER
+}
+
+enum SupplierMembershipRole {
+  SUPPLIER_ADMIN
+  CATALOGUE_MANAGER
+  INVENTORY_MANAGER
+  ORDER_MANAGER
+}
+
+enum SupplierCapability {
+  OFFER_READ
+  OFFER_WRITE
+  INVENTORY_READ
+  INVENTORY_WRITE
+  ORDER_READ
+  ORDER_ACKNOWLEDGE
+  BUSINESS_PROFILE_READ
+  BUSINESS_PROFILE_WRITE
+}
+
+enum SupplierReceiptStatus {
+  PENDING_REVIEW
+  ACCEPTED
+  REJECTED
+  CANCELLED
+}
+
+enum StockReservationStatus {
+  ACTIVE
+  RELEASED
+  CONSUMED
+  EXPIRED
+}
+
+enum SupplierCapacityReservationStatus {
+  RESERVED
+  COMMITTED
+  RELEASED
+  EXPIRED
+}
+
+enum DeliveryStatus {
+  PENDING
+  ASSIGNED
+  ACCEPTED
+  PICKED_UP
+  IN_TRANSIT
+  DELIVERED
+  FAILED
+  RETURNED
+  CANCELLED
+}
+enum DeliveryPartnerStatus {
+  APPLIED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+enum DeliveryDriverStatus {
+  APPLIED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+enum DeliveryAssignmentStatus {
+  OFFERED
+  ACCEPTED
+  DECLINED
+  EXPIRED
+  CANCELLED
+  COMPLETED
+}
+enum DriverAvailabilityStatus {
+  UNAVAILABLE
+  AVAILABLE
+  BUSY
+}
+enum PaymentStatus {
+  CREATED
+  PENDING
+  SUCCEEDED
+  FAILED
+  EXPIRED
+  REFUND_PENDING
+  REFUNDED
+}
+// Sandbox evidence workflow; integrity verification is not delivery verification.
+enum DeliveryEvidenceState {
+  SUBMITTED
+  REVIEWED
+  INTEGRITY_VERIFIED
+  REJECTED
+}
+enum DeliveryEvidenceKind {
+  HANDOVER_STATEMENT
+  PHOTO
+}
+enum DeliveryEvidenceDecisionType {
+  REVIEWED
+  REJECTED
+  INTEGRITY_VERIFIED
+  REFERENCE_REVOKED
+}
+
+enum ConsentChannel {
+  WHATSAPP
+  SMS
+  EMAIL
+  PHONE
+}
+enum ConsentStatus {
+  GRANTED
+  REVOKED
+  UNKNOWN
+}
+
+model StaffUser {
+  id           String        @id @default(cuid())
+  email        String        @unique
+  displayName  String
+  role         StaffRole
+  status       AccountStatus @default(PENDING)
+  commerceCapabilities StaffCommerceCapability[] @default([])
+  commerceVersion Int @default(0)
+  mfaEnforced  Boolean       @default(true)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  auditEvents  AuditEvent[]
+  sessions     StaffSession[]
+  mfaCredential StaffMfaCredential?
+  passwordHash String?
+  ownerBootstrapState OwnerBootstrapState?
+  supplierReviews Supplier[] @relation("SupplierReviewer")
+  approvedSuppliers Supplier[] @relation("SupplierApprover")
+  evidenceMemberships DeliveryEvidenceMembership[]
+  evidenceSubmissions DeliveryEvidence[] @relation("EvidenceSubmitter")
+  evidenceReviews DeliveryEvidence[] @relation("EvidenceReviewer")
+  evidenceDecisions DeliveryEvidenceDecision[]
+  supplierReferralCodes SupplierReferralCode[]
+  deliveryPartnerReviews DeliveryPartner[] @relation("DeliveryPartnerReviewer")
+  deliveryPartnerApprovals DeliveryPartner[] @relation("DeliveryPartnerApprover")
+  deliveryDriverReviews DeliveryDriver[] @relation("DeliveryDriverReviewer")
+  deliveryDriverApprovals DeliveryDriver[] @relation("DeliveryDriverApprover")
+}
+
+model StaffSession {
+  id             String   @id @default(cuid())
+  staffUserId    String
+  tokenHash      String   @unique
+  mfaVerifiedAt  DateTime
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  lastSeenAt     DateTime @default(now())
+  createdAt      DateTime @default(now())
+  staffUser      StaffUser @relation(fields: [staffUserId], references: [id], onDelete: Cascade)
+  @@index([staffUserId, expiresAt])
+  @@index([expiresAt, revokedAt])
+}
+
+model StaffMfaCredential {
+  id                 String   @id @default(cuid())
+  staffUserId        String   @unique
+  encryptedSecret    String
+  encryptionKeyVersion String
+  verifiedAt         DateTime?
+  enabledAt          DateTime?
+  lastAcceptedTotpStep Int?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  staffUser          StaffUser @relation(fields: [staffUserId], references: [id], onDelete: Cascade)
+}
+
+model Buyer {
+  id            String        @id @default(cuid())
+  legalName     String
+  tradingName   String?
+  businessType  String
+  taxId         String?
+  status        AccountStatus @default(PENDING)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  contacts      BuyerContact[]
+  sites         DeliverySite[]
+  orders        CustomerOrder[]
+  quotes        Quote[]
+  consents      MessagingConsent[]
+  productPrices ProductPrice[]
+  whatsappConversations WhatsAppConversation[]
+  commerceTenant CommerceTenant?
+  evidenceTenant DeliveryEvidenceTenant?
+}
+
+model BuyerContact {
+  id          String   @id @default(cuid())
+  buyerId     String
+  name        String
+  phoneE164   String
+  email       String?
+  isApprover  Boolean  @default(false)
+  isActive    Boolean  @default(true)
+  buyer       Buyer    @relation(fields: [buyerId], references: [id])
+  createdAt   DateTime @default(now())
+  whatsappConversations WhatsAppConversation[]
+  @@index([buyerId])
+  @@unique([buyerId, phoneE164])
+}
+
+model DeliverySite {
+  id           String   @id @default(cuid())
+  buyerId      String
+  label        String
+  county       String
+  locality     String
+  addressText  String
+  instructions String?
+  latitude     Decimal? @db.Decimal(10, 7)
+  longitude    Decimal? @db.Decimal(10, 7)
+  isActive     Boolean  @default(true)
+  buyer        Buyer    @relation(fields: [buyerId], references: [id])
+  orders       CustomerOrder[]
+  @@index([buyerId, county])
+}
+
+model Supplier {
+  id                     String                    @id @default(cuid())
+  legalName              String
+  tradingName            String?
+  supplierType           String
+  productCategories      String[]                  @default([])
+  phoneE164              String
+  email                  String?
+  county                 String
+  locality               String
+  status                 SupplierStatus            @default(LEAD)
+  acquisitionSource      SupplierAcquisitionSource @default(MANUAL)
+  acquisitionRef         String?
+  referralCodeId         String?
+  referralCode           SupplierReferralCode?       @relation(fields: [referralCodeId], references: [id])
+  appliedAt              DateTime?
+  reviewedAt             DateTime?
+  reviewedByStaffUserId  String?
+  reviewNotes            String?
+  verificationNotes      String?
+  foodSafetyVerified     Boolean                   @default(false)
+  qualityScore           Int                       @default(50)
+  onTimeRate             Decimal                   @default(0.5) @db.Decimal(4, 3)
+  foodSafetyEvidenceRef  String?
+  foodSafetyVerifiedAt   DateTime?
+  foodSafetyValidUntil   DateTime?
+  approvedAt             DateTime?
+  approvedByStaffUserId  String?
+  rejectedAt             DateTime?
+  suspendedAt            DateTime?
+  createdAt              DateTime                  @default(now())
+  updatedAt              DateTime                  @updatedAt
+  products               SupplierProduct[]
+  purchaseOrders         PurchaseOrder[]
+  ownedStockLots         StockLot[] @relation("StockLotOwner")
+  custodyLocations       InventoryLocation[] @relation("LocationCustodian")
+  memberships            SupplierMembership[]
+  stockReceipts           SupplierStockReceipt[]
+  supplierAuditEvents     SupplierAuditEvent[]
+  reviewedBy             StaffUser?                @relation("SupplierReviewer", fields: [reviewedByStaffUserId], references: [id])
+  approvedBy             StaffUser?                @relation("SupplierApprover", fields: [approvedByStaffUserId], references: [id])
+  @@index([status, county])
+  @@index([acquisitionSource, createdAt])
+  @@unique([phoneE164])
+}
+
+model ProductCategory {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  slug      String   @unique
+  parentId  String?
+  parent    ProductCategory?  @relation("CategoryTree", fields: [parentId], references: [id])
+  children  ProductCategory[] @relation("CategoryTree")
+  products  Product[]
+}
+
+model Product {
+  id              String        @id @default(cuid())
+  categoryId      String
+  sku             String        @unique
+  name            String
+  description     String?
+  baseUnit        String
+  unitWeightKg    Decimal?      @db.Decimal(10, 3)
+  packDescription String?
+  storageType     String
+  requiresColdChain Boolean     @default(false)
+  status          ProductStatus @default(DRAFT)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  category        ProductCategory @relation(fields: [categoryId], references: [id])
+  supplierOffers  SupplierProduct[]
+  orderLines      OrderLine[]
+  quoteLines      QuoteLine[]
+  purchaseLines   PurchaseOrderLine[]
+  stockLots       StockLot[]
+  supplierReceipts SupplierStockReceipt[]
+  prices          ProductPrice[]
+}
+
+
+model ProductPrice {
+  id           String   @id @default(cuid())
+  productId    String
+  buyerId      String?
+  unitPrice    Decimal  @db.Decimal(12, 2)
+  currency     String   @default("KES")
+  minimumQty   Decimal  @default(1) @db.Decimal(12, 3)
+  validFrom    DateTime @default(now())
+  validUntil   DateTime?
+  isActive     Boolean  @default(true)
+  product      Product  @relation(fields: [productId], references: [id])
+  buyer        Buyer?   @relation(fields: [buyerId], references: [id])
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  @@index([productId, buyerId, isActive])
+  @@index([validFrom, validUntil])
+}
+
+
+model SupplierReferralCode {
+  id                   String   @id @default(cuid())
+  tokenHash            String   @unique
+  label                String
+  createdByStaffUserId String
+  expiresAt            DateTime
+  maxUses              Int?
+  useCount             Int      @default(0)
+  createdAt            DateTime @default(now())
+  createdBy            StaffUser @relation(fields: [createdByStaffUserId], references: [id])
+  suppliers            Supplier[]
+  @@index([expiresAt, useCount])
+}
+
+model SupplierProduct {
+  id                String   @id @default(cuid())
+  supplierId        String
+  productId         String
+  supplierSku       String?
+  unitCost          Decimal  @db.Decimal(12, 2)
+  currency          String   @default("KES")
+  minimumOrderQty   Decimal  @default(1) @db.Decimal(12, 3)
+  leadTimeHours     Int?
+  available         Boolean  @default(false)
+  availableQuantity Decimal  @default(0) @db.Decimal(12, 3)
+  capacityQuantity  Decimal? @db.Decimal(12, 3)
+  allocatedQuantity Decimal  @default(0) @db.Decimal(12, 3)
+  coldChainCapable  Boolean  @default(false)
+  lastAvailabilityConfirmedAt DateTime?
+  priceValidUntil   DateTime?
+  supplier          Supplier @relation(fields: [supplierId], references: [id])
+  product           Product  @relation(fields: [productId], references: [id])
+  purchaseOrderLines PurchaseOrderLine[]
+  capacityReservations SupplierCapacityReservation[]
+  updatedAt         DateTime @updatedAt
+  @@unique([supplierId, productId])
+  @@index([productId, available])
+}
+
+model Quote {
+  id             String      @id @default(cuid())
+  quoteNumber    String      @unique
+  buyerId        String
+  status         QuoteStatus @default(DRAFT)
+  currency       String      @default("KES")
+  subtotal       Decimal     @db.Decimal(12, 2)
+  deliveryFee    Decimal     @default(0) @db.Decimal(12, 2)
+  discountTotal  Decimal     @default(0) @db.Decimal(12, 2)
+  total          Decimal     @db.Decimal(12, 2)
+  validUntil     DateTime?
+  buyer          Buyer       @relation(fields: [buyerId], references: [id])
+  lines          QuoteLine[]
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+  @@index([buyerId, status])
+}
+
+model QuoteLine {
+  id             String   @id @default(cuid())
+  quoteId        String
+  productId      String
+  quantity       Decimal  @db.Decimal(12, 3)
+  unitPrice      Decimal  @db.Decimal(12, 2)
+  lineTotal      Decimal  @db.Decimal(12, 2)
+  specification  String?
+  quote          Quote    @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  product        Product  @relation(fields: [productId], references: [id])
+}
+
+model CustomerOrder {
+  id                String       @id @default(cuid())
+  orderNumber       String       @unique
+  buyerId           String
+  deliverySiteId    String
+  status            OrderStatus  @default(DRAFT)
+  currency          String       @default("KES")
+  subtotal          Decimal      @db.Decimal(12, 2)
+  deliveryFee       Decimal      @default(0) @db.Decimal(12, 2)
+  discountTotal     Decimal      @default(0) @db.Decimal(12, 2)
+  total             Decimal      @db.Decimal(12, 2)
+  buyerPoNumber     String?
+  requestedWindow   DateTime?
+  confirmedAt       DateTime?
+  buyer             Buyer        @relation(fields: [buyerId], references: [id])
+  deliverySite      DeliverySite @relation(fields: [deliverySiteId], references: [id])
+  lines             OrderLine[]
+  purchaseOrders    PurchaseOrder[]
+  deliveries        Delivery[]
+  payments          Payment[]
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  @@index([buyerId, status, createdAt])
+}
+
+model OrderLine {
+  id             String         @id @default(cuid())
+  orderId        String
+  productId      String
+  quantity       Decimal        @db.Decimal(12, 3)
+  unitPrice      Decimal        @db.Decimal(12, 2)
+  lineTotal      Decimal        @db.Decimal(12, 2)
+  fulfilmentMode FulfilmentMode
+  specification  String?
+  order          CustomerOrder  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product        Product        @relation(fields: [productId], references: [id])
+  procurementLine PurchaseOrderLine?
+  stockReservations StockReservation[]
+  @@index([productId, fulfilmentMode])
+}
+
+model PurchaseOrder {
+  id             String             @id @default(cuid())
+  poNumber       String             @unique
+  procurementPlanKey String? @unique
+  supplierId     String
+  customerOrderId String?
+  status         PurchaseOrderStatus @default(DRAFT)
+  currency       String             @default("KES")
+  total          Decimal            @db.Decimal(12, 2)
+  approvedById   String?
+  approvedAt     DateTime?
+  acknowledgedAt DateTime?
+  acknowledgedByPrincipalId String?
+  acknowledgedByPrincipal CommercePrincipal? @relation("PurchaseOrderAcknowledgement", fields: [acknowledgedByPrincipalId], references: [id], onDelete: Restrict)
+  supplier       Supplier           @relation(fields: [supplierId], references: [id])
+  customerOrder  CustomerOrder?     @relation(fields: [customerOrderId], references: [id])
+  lines          PurchaseOrderLine[]
+  capacityReservations SupplierCapacityReservation[]
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  @@index([supplierId, status])
+}
+
+model PurchaseOrderLine {
+  id               String       @id @default(cuid())
+  purchaseOrderId  String
+  productId        String
+  customerOrderLineId String? @unique
+  supplierProductId String?
+  quantity         Decimal      @db.Decimal(12, 3)
+  receivedQuantity Decimal @default(0) @db.Decimal(12, 3)
+  unitCost         Decimal      @db.Decimal(12, 2)
+  lineTotal        Decimal      @db.Decimal(12, 2)
+  purchaseOrder    PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  product          Product      @relation(fields: [productId], references: [id])
+  customerOrderLine OrderLine? @relation(fields: [customerOrderLineId], references: [id], onDelete: Restrict)
+  supplierProduct SupplierProduct? @relation(fields: [supplierProductId], references: [id], onDelete: Restrict)
+  receipts SupplierStockReceipt[]
+}
+
+// Capacity holds are durable, per-offer aggregates belonging to one draft PO.
+// Legacy purchase orders without these rows remain blocked pending reconciliation.
+model SupplierCapacityReservation {
+  id                String @id @default(cuid())
+  purchaseOrderId   String
+  supplierProductId String
+  quantity          Decimal @db.Decimal(12, 3)
+  status            SupplierCapacityReservationStatus @default(RESERVED)
+  expiresAt         DateTime
+  committedAt       DateTime?
+  releasedAt        DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  purchaseOrder     PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Restrict)
+  supplierProduct   SupplierProduct @relation(fields: [supplierProductId], references: [id], onDelete: Restrict)
+  @@unique([purchaseOrderId, supplierProductId])
+  @@index([supplierProductId, status])
+  @@index([status, expiresAt])
+}
+
+model InventoryLocation {
+  id          String    @id @default(cuid())
+  name        String
+  locationType String
+  county      String
+  isActive    Boolean   @default(false)
+  custodianSupplierId String?
+  custodianSupplier Supplier? @relation("LocationCustodian", fields: [custodianSupplierId], references: [id], onDelete: Restrict)
+  lots        StockLot[]
+  movements   StockMovement[]
+  reservations StockReservation[]
+  supplierReceipts SupplierStockReceipt[]
+}
+
+model StockLot {
+  id              String      @id @default(cuid())
+  productId       String
+  locationId      String
+  supplierId      String?
+  stockOwnerType  StockOwnerType @default(UNCLASSIFIED)
+  ownerSupplierId String?
+  ownerSupplier   Supplier? @relation("StockLotOwner", fields: [ownerSupplierId], references: [id], onDelete: Restrict)
+  lotCode         String
+  quantityReceived Decimal    @db.Decimal(12, 3)
+  quantityAvailable Decimal   @db.Decimal(12, 3)
+  quantityReserved Decimal   @default(0) @db.Decimal(12, 3)
+  qualityReleasedAt DateTime?
+  qualityReleasedByStaffUserId String?
+  qualityReleaseReference String?
+  expiryAt        DateTime?
+  receivedAt      DateTime    @default(now())
+  status          LotStatus   @default(QUARANTINE)
+  temperatureC    Decimal?    @db.Decimal(5, 2)
+  product         Product     @relation(fields: [productId], references: [id])
+  location        InventoryLocation @relation(fields: [locationId], references: [id])
+  movements       StockMovement[]
+  reservations    StockReservation[]
+  @@index([productId, status, expiryAt])
+  @@unique([locationId, lotCode, productId])
+}
+
+
+model StockReservation {
+  id             String   @id @default(cuid())
+  idempotencyKey String   @unique
+  lotId          String
+  locationId     String
+  orderLineId    String?
+  tenantId       String?
+  buyerId        String?
+  principalId    String?
+  quantity       Decimal  @db.Decimal(12, 3)
+  status         StockReservationStatus @default(ACTIVE)
+  expiresAt      DateTime
+  releasedAt     DateTime?
+  consumedAt     DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  lot            StockLot @relation(fields: [lotId], references: [id], onDelete: Restrict)
+  location       InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  orderLine      OrderLine? @relation(fields: [orderLineId], references: [id], onDelete: Restrict)
+  tenant         CommerceTenant? @relation(fields: [tenantId, buyerId], references: [id, buyerId], onDelete: Restrict)
+  principal      CommercePrincipal? @relation(fields: [principalId], references: [id], onDelete: Restrict)
+  @@index([lotId, status, expiresAt])
+  @@index([locationId, status])
+  @@index([orderLineId, status])
+  @@index([tenantId, buyerId, status])
+}
+
+model StockMovement {
+  id          String            @id @default(cuid())
+  lotId       String
+  locationId  String
+  type        StockMovementType
+  quantity    Decimal           @db.Decimal(12, 3)
+  reference   String?
+  reason      String?
+  createdAt   DateTime          @default(now())
+  lot         StockLot          @relation(fields: [lotId], references: [id])
+  location    InventoryLocation @relation(fields: [locationId], references: [id])
+  @@index([lotId, createdAt])
+}
+
+model Delivery {
+  id               String         @id @default(cuid())
+  orderId          String         @unique
+  status           DeliveryStatus @default(PENDING)
+  estimatedWeightKg Decimal?      @db.Decimal(10, 3)
+  requiresColdChain Boolean       @default(false)
+  carrierName      String?
+  driverReference  String?
+  trackingReference String?       @unique
+  dispatchedAt     DateTime?
+  deliveredAt      DateTime?
+  proofOfDeliveryRef String?
+  order            CustomerOrder  @relation(fields: [orderId], references: [id])
+  assignments      DeliveryAssignment[]
+  trackingEvents   DeliveryTrackingEvent[]
+  evidence         DeliveryEvidence[]
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  @@index([status, createdAt])
+}
+
+model Payment {
+  id                String        @id @default(cuid())
+  orderId           String
+  provider          String
+  providerReference String?       @unique
+  idempotencyKey    String        @unique
+  amount            Decimal       @db.Decimal(12, 2)
+  currency          String        @default("KES")
+  status            PaymentStatus @default(CREATED)
+  verifiedAt        DateTime?
+  rawEventRef       String?
+  order             CustomerOrder @relation(fields: [orderId], references: [id])
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  @@index([orderId, status])
+}
+
+
+model DeliveryPartner {
+  id                    String                 @id @default(cuid())
+  legalName             String
+  tradingName           String?
+  phoneE164             String                 @unique
+  email                 String?
+  county                String
+  locality              String
+  status                DeliveryPartnerStatus  @default(APPLIED)
+  acquisitionSource     String                 @default("WEBSITE")
+  acquisitionRef        String?
+  foodHandlingVerified  Boolean                @default(false)
+  foodHandlingEvidenceRef String?
+  foodHandlingValidUntil DateTime?
+  reviewedAt            DateTime?
+  reviewedByStaffUserId String?
+  approvedAt            DateTime?
+  approvedByStaffUserId String?
+  reviewNotes           String?
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+  drivers               DeliveryDriver[]
+  tenantScopes          DeliveryTenantPartner[]
+  reviewedBy            StaffUser?             @relation("DeliveryPartnerReviewer", fields: [reviewedByStaffUserId], references: [id])
+  approvedBy            StaffUser?             @relation("DeliveryPartnerApprover", fields: [approvedByStaffUserId], references: [id])
+  @@index([status, county])
+}
+
+model DeliveryDriver {
+  id                    String                  @id @default(cuid())
+  partnerId             String?
+  fullName              String
+  phoneE164             String                  @unique
+  email                 String?
+  county                String
+  locality              String
+  status                DeliveryDriverStatus    @default(APPLIED)
+  vehicleType           String
+  vehicleRegistration   String
+  capacityKg            Decimal                 @db.Decimal(10, 2)
+  coldChainCapable      Boolean                 @default(false)
+  licenceEvidenceRef    String?
+  licenceValidUntil     DateTime?
+  insuranceEvidenceRef  String?
+  insuranceValidUntil   DateTime?
+  foodHandlingEvidenceRef String?
+  foodHandlingValidUntil DateTime?
+  availabilityStatus    DriverAvailabilityStatus @default(UNAVAILABLE)
+  availabilityConfirmedAt DateTime?
+  reviewedAt            DateTime?
+  reviewedByStaffUserId String?
+  approvedAt            DateTime?
+  approvedByStaffUserId String?
+  reviewNotes           String?
+  createdAt             DateTime                @default(now())
+  updatedAt             DateTime                @updatedAt
+  partner               DeliveryPartner?        @relation(fields: [partnerId], references: [id])
+  serviceAreas          DeliveryServiceArea[]
+  tenantScopes          DeliveryTenantDriver[]
+  assignments           DeliveryAssignment[]
+  trackingEvents        DeliveryTrackingEvent[]
+  reviewedBy            StaffUser?              @relation("DeliveryDriverReviewer", fields: [reviewedByStaffUserId], references: [id])
+  approvedBy            StaffUser?              @relation("DeliveryDriverApprover", fields: [approvedByStaffUserId], references: [id])
+  @@index([status, county, locality])
+  @@index([availabilityStatus, availabilityConfirmedAt])
+}
+
+model DeliveryServiceArea {
+  id         String         @id @default(cuid())
+  driverId   String
+  county     String
+  locality   String
+  isActive   Boolean        @default(true)
+  createdAt  DateTime       @default(now())
+  driver     DeliveryDriver @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  @@unique([driverId, county, locality])
+  @@index([county, locality, isActive])
+}
+
+model DeliveryAssignment {
+  id          String                  @id @default(cuid())
+  deliveryId  String
+  driverId    String
+  status      DeliveryAssignmentStatus @default(OFFERED)
+  responseTokenHash String? @unique
+  responseTokenExpiresAt DateTime?
+  offeredAt   DateTime                @default(now())
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  respondedAt DateTime?
+  completedAt DateTime?
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
+  delivery    Delivery                @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  driver      DeliveryDriver          @relation(fields: [driverId], references: [id])
+  trackingEvents DeliveryTrackingEvent[]
+  evidence DeliveryEvidence[]
+  @@unique([id, deliveryId])
+  @@index([deliveryId, status])
+  @@index([driverId, status, expiresAt])
+}
+
+// This tenant is scoped to one Buyer for the new sandbox evidence service only.
+// It does not make the existing global delivery APIs multi-tenant.
+model DeliveryEvidenceTenant {
+  id          String @id @default(cuid())
+  buyerId     String @unique
+  buyer       Buyer @relation(fields: [buyerId], references: [id])
+  memberships DeliveryEvidenceMembership[]
+  drivers     DeliveryTenantDriver[]
+  partners    DeliveryTenantPartner[]
+  evidence    DeliveryEvidence[]
+}
+
+model DeliveryEvidenceMembership {
+  tenantId    String
+  staffId     String
+  canSubmit   Boolean @default(false)
+  submitGrantExpiresAt DateTime?
+  submitGrantVersion Int @default(0)
+  canReview   Boolean @default(false)
+  reviewGrantExpiresAt DateTime?
+  reviewGrantVersion Int @default(0)
+  canManageDelivery Boolean @default(false)
+  deliveryGrantExpiresAt DateTime?
+  deliveryGrantVersion Int @default(0)
+  canProvisionDelivery Boolean @default(false)
+  provisionGrantVersion Int @default(0)
+  provisionExpiresAt DateTime?
+  active      Boolean @default(false)
+  tenant      DeliveryEvidenceTenant @relation(fields: [tenantId], references: [id])
+  staff       StaffUser @relation(fields: [staffId], references: [id])
+  @@id([tenantId, staffId])
+}
+
+// Explicit scope grants, not an assertion of identity or full database tenant isolation.
+model DeliveryTenantDriver {
+  tenantId String
+  driverId String
+  active   Boolean @default(false)
+  expiresAt DateTime?
+  version Int @default(0)
+  tenant   DeliveryEvidenceTenant @relation(fields: [tenantId], references: [id])
+  driver   DeliveryDriver @relation(fields: [driverId], references: [id])
+  @@id([tenantId, driverId])
+}
+model DeliveryTenantPartner {
+  tenantId  String
+  partnerId String
+  active    Boolean @default(false)
+  expiresAt DateTime?
+  version Int @default(0)
+  tenant    DeliveryEvidenceTenant @relation(fields: [tenantId], references: [id])
+  partner   DeliveryPartner @relation(fields: [partnerId], references: [id])
+  @@id([tenantId, partnerId])
+}
+
+model DeliveryEvidence {
+  id            String @id @default(cuid())
+  tenantId      String
+  deliveryId    String
+  assignmentId  String
+  kind          DeliveryEvidenceKind
+  state         DeliveryEvidenceState @default(SUBMITTED)
+  referenceHash String @unique
+  referenceExpiresAt DateTime
+  referenceRevokedAt DateTime?
+  objectKey     String @unique
+  digest        String
+  sizeBytes     Int
+  submittedById String
+  reviewedById  String?
+  submittedAt   DateTime @default(now())
+  reviewedAt    DateTime?
+  verifiedAt    DateTime?
+  tenant        DeliveryEvidenceTenant @relation(fields: [tenantId], references: [id])
+  delivery      Delivery @relation(fields: [deliveryId], references: [id])
+  assignment    DeliveryAssignment @relation(fields: [assignmentId, deliveryId], references: [id, deliveryId])
+  submittedBy   StaffUser @relation("EvidenceSubmitter", fields: [submittedById], references: [id])
+  reviewedBy    StaffUser? @relation("EvidenceReviewer", fields: [reviewedById], references: [id])
+  decisions     DeliveryEvidenceDecision[]
+  @@unique([id, tenantId, deliveryId])
+  @@unique([tenantId, digest])
+  @@index([tenantId, deliveryId, state])
+}
+
+// Decision records retain actor, tenant and delivery linkage; not immutable without DB controls.
+model DeliveryEvidenceDecision {
+  id            String @id @default(cuid())
+  evidenceId    String
+  tenantId      String
+  deliveryId    String
+  actorId       String
+  action        DeliveryEvidenceDecisionType
+  reasonCode    String?
+  correlationId String
+  createdAt     DateTime @default(now())
+  evidence      DeliveryEvidence @relation(fields: [evidenceId, tenantId, deliveryId], references: [id, tenantId, deliveryId], onDelete: Restrict)
+  actor         StaffUser @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  @@index([tenantId, deliveryId, createdAt])
+  @@index([evidenceId, createdAt])
+}
+
+model DeliveryTrackingEvent {
+  id             String         @id @default(cuid())
+  deliveryId     String
+  assignmentId   String?
+  driverId       String?
+  status         DeliveryStatus
+  locality       String?
+  noteCode       String?
+  proofOfDeliveryRef String?
+  recipientAcknowledged Boolean @default(false)
+  occurredAt     DateTime
+  recordedAt     DateTime       @default(now())
+  delivery       Delivery       @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  assignment     DeliveryAssignment? @relation(fields: [assignmentId], references: [id], onDelete: SetNull)
+  driver         DeliveryDriver? @relation(fields: [driverId], references: [id], onDelete: SetNull)
+  @@index([deliveryId, occurredAt])
+  @@index([driverId, occurredAt])
+}
+
+model MessagingConsent {
+  id          String         @id @default(cuid())
+  buyerId     String
+  channel     ConsentChannel
+  address     String
+  status      ConsentStatus  @default(UNKNOWN)
+  capturedAt  DateTime?
+  source      String?
+  buyer       Buyer          @relation(fields: [buyerId], references: [id])
+  updatedAt   DateTime       @updatedAt
+  @@unique([buyerId, channel, address])
+}
+
+model AuditEvent {
+  id          String    @id @default(cuid())
+  actorId     String?
+  action      String
+  entityType  String
+  entityId    String
+  metadata    Json?
+  createdAt   DateTime  @default(now())
+  actor       StaffUser? @relation(fields: [actorId], references: [id])
+  @@index([entityType, entityId, createdAt])
+  @@index([actorId, createdAt])
+}
+
+model IdempotencyRecord {
+  id          String   @id @default(cuid())
+  scope       String
+  key         String
+  requestHash String
+  response    Json?
+  createdAt   DateTime @default(now())
+  expiresAt   DateTime?
+  @@unique([scope, key])
+}
+
+model OutboxEvent {
+  id            String   @id @default(cuid())
+  aggregateType String
+  aggregateId   String
+  eventType     String
+  payload       Json
+  attempts       Int      @default(0)
+  availableAt    DateTime @default(now())
+  processedAt    DateTime?
+  lastError      String?
+  leaseToken     String?
+  leaseExpiresAt DateTime?
+  deadLetteredAt DateTime?
+  createdAt      DateTime @default(now())
+  @@index([processedAt, availableAt, leaseExpiresAt])
+  @@index([deadLetteredAt, availableAt])
+  @@index([aggregateType, aggregateId])
+}
+
+
+
+model PublicIntakeRateLimitBucket {
+  id              String   @id @default(cuid())
+  keyHash         String   @unique
+  windowStartedAt DateTime
+  attempts        Int      @default(0)
+  blockedUntil    DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  @@index([blockedUntil])
+  @@index([windowStartedAt])
+}
+
+model AuthRateLimitBucket {
+  id              String   @id
+  keyHash         String   @unique
+  windowStartedAt DateTime
+  attempts        Int      @default(0)
+  lockedUntil     DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  @@index([lockedUntil])
+  @@index([windowStartedAt])
+}
+
+
+model OwnerBootstrapState {
+  id          String   @id @default("initial-owner")
+  ownerUserId String   @unique
+  completedAt DateTime @default(now())
+  owner       StaffUser @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+}
+
+
+model WhatsAppWebhookReceipt {
+  id          String   @id @default(cuid())
+  payloadHash String   @unique
+  payload     Json
+  receivedAt  DateTime @default(now())
+  @@index([receivedAt])
+}
+
+
+model WhatsAppInboundMessage {
+  id                String   @id @default(cuid())
+  providerMessageId String   @unique
+  fromE164          String
+  profileName       String?
+  kind              String
+  text              String?
+  interactiveId     String?
+  providerTimestamp DateTime
+  requestsOptOut    Boolean  @default(false)
+  processedAt       DateTime?
+  processError      String?
+  receivedAt        DateTime @default(now())
+  @@index([fromE164, receivedAt])
+  @@index([requestsOptOut, receivedAt])
+}
+
+enum WhatsAppConversationState {
+  AUTOMATED
+  HUMAN_HANDOFF
+  CLOSED
+}
+
+model WhatsAppConversation {
+  id              String   @id @default(cuid())
+  senderE164      String   @unique
+  buyerId         String?
+  buyerContactId  String?
+  state           WhatsAppConversationState @default(AUTOMATED)
+  basket          Json     @default("[]")
+  handoffReason   String?
+  lastResponse    String?
+  lastAppliedInboundMessageId String?
+  lastInboundAt   DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  buyer           Buyer?   @relation(fields: [buyerId], references: [id])
+  buyerContact    BuyerContact? @relation(fields: [buyerContactId], references: [id])
+  @@index([state, updatedAt])
+  @@index([buyerId, state])
+}
+
+model WhatsAppDeliveryStatusEvent {
+  id                String   @id @default(cuid())
+  providerMessageId String
+  recipientE164     String
+  state             String
+  providerTimestamp DateTime
+  errorCode         String?
+  receivedAt        DateTime @default(now())
+  @@unique([providerMessageId, state, providerTimestamp])
+  @@index([providerMessageId, providerTimestamp])
+}
+
+// Synthetic bootstrap fixture only. Not an approved production trust root.
+model DeliveryBootstrapAuthority {
+  buyerId String
+  staffId String
+  active Boolean @default(false)
+  canReview Boolean @default(false)
+  canApprove Boolean @default(false)
+  expiresAt DateTime?
+  version Int @default(0)
+  @@id([buyerId, staffId])
+}
+
+model DeliveryBootstrapRequest {
+  id String @id @default(cuid())
+  purpose String
+  status String @default("PENDING")
+  activeKey String? @unique
+  challengeHash String @unique
+  buyerId String
+  tenantId String?
+  oldDelegatorId String?
+  expectedOldVersion Int?
+  newDelegatorId String?
+  grantExpiresAt DateTime?
+  representativeHash String
+  requesterPrincipalId String
+  requestEvidenceHash String
+  delegationEvidenceHash String
+  challengeExpiresAt DateTime
+  reviewerId String?
+  reviewerSessionId String?
+  reviewerMfaAt DateTime?
+  reviewerAuthorityVersion Int?
+  approverId String?
+  createdAt DateTime @default(now())
+  reviewedAt DateTime?
+  completedAt DateTime?
+  @@index([buyerId, status])
+}
+ 
+// Customer identity schema foundation. No provider adapter, session issuer,
+// membership grantor, migration or production activation is implemented here.
+enum CommercePrincipalKind {
+  CUSTOMER
+  SUPPLIER
+  DELIVERY
+}
+enum CommercePrincipalStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  REVOKED
+}
+enum CommerceSessionAssurance {
+  PASSWORDLESS_VERIFIED
+  MFA_VERIFIED
+  PHISHING_RESISTANT
+}
+enum BuyerMembershipStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  REVOKED
+}
+enum BuyerMembershipRole {
+  BUYER_ADMIN
+  BUYER_BUYER
+  BUYER_APPROVER
+}
+enum BuyerCapability {
+  CATALOGUE_READ
+  CART_READ
+  CART_CHANGE
+  QUOTE_REQUEST
+  ORDER_SUBMIT
+  ORDER_READ
+  SITE_MANAGE
+  BUYER_MEMBER_MANAGE
+  PURCHASE_APPROVE
+}
+enum BuyerInvitationStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  REVOKED
+}
+
+model CommercePrincipal {
+  id             String                  @id @default(cuid())
+  kind           CommercePrincipalKind   @default(CUSTOMER)
+  status         CommercePrincipalStatus @default(PENDING)
+  version        Int                     @default(0)
+  activatedAt    DateTime?
+  suspendedAt    DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+  identities     CommerceExternalIdentity[]
+  sessions       CommerceSession[]
+  buyerMemberships BuyerMembership[]
+  whatsappIdentityLinks CommerceWhatsAppIdentity[]
+  whatsappLinkChallenges CommerceWhatsAppLinkChallenge[]
+  supplierMemberships SupplierMembership[]
+  supplierStockReceipts SupplierStockReceipt[]
+  supplierAuditEvents SupplierAuditEvent[]
+  stockReservations StockReservation[]
+  acknowledgedPurchaseOrders PurchaseOrder[] @relation("PurchaseOrderAcknowledgement")
+  @@index([kind, status])
+}
+
+model CommerceExternalIdentity {
+  id             String   @id @default(cuid())
+  principalId    String
+  issuer         String
+  subject        String
+  verifiedAt     DateTime
+  assurance      String
+  createdAt      DateTime @default(now())
+  principal      CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Cascade)
+  @@unique([issuer, subject])
+  @@index([principalId])
+}
+
+model CommerceSession {
+  id             String   @id @default(cuid())
+  principalId    String
+  tokenHash      String   @unique
+  assurance      CommerceSessionAssurance
+  authenticatedAt DateTime
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  rotatedAt      DateTime?
+  createdAt      DateTime @default(now())
+  principal      CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Cascade)
+  whatsappLinkChallenges CommerceWhatsAppLinkChallenge[]
+  @@index([principalId, expiresAt])
+  @@index([expiresAt, revokedAt])
+}
+
+model CommerceTenant {
+  id             String   @id @default(cuid())
+  buyerId        String   @unique
+  status         AccountStatus @default(PENDING)
+  version        Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  buyer          Buyer    @relation(fields: [buyerId], references: [id], onDelete: Restrict)
+  memberships    BuyerMembership[]
+  invitations    BuyerInvitation[]
+  stockReservations StockReservation[]
+  @@unique([id, buyerId])
+}
+
+model BuyerMembership {
+  id             String   @id @default(cuid())
+  tenantId       String
+  buyerId        String
+  principalId    String
+  status         BuyerMembershipStatus @default(PENDING)
+  role           BuyerMembershipRole
+  capabilities   BuyerCapability[] @default([])
+  version        Int      @default(0)
+  approvedAt     DateTime?
+  approvalRef    String?
+  expiresAt      DateTime?
+  suspendedAt    DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  tenant         CommerceTenant @relation(fields: [tenantId, buyerId], references: [id, buyerId], onDelete: Restrict)
+  principal      CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Restrict)
+  @@unique([tenantId, buyerId, principalId])
+  @@index([principalId, status, expiresAt])
+  @@index([tenantId, status, expiresAt])
+}
+
+
+
+
+model SupplierAuditEvent {
+  id          String   @id @default(cuid())
+  supplierId  String
+  principalId String
+  action      String
+  entityType  String
+  entityId    String
+  metadata    Json?
+  createdAt   DateTime @default(now())
+  supplier    Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  principal   CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Restrict)
+  @@index([supplierId, createdAt])
+  @@index([principalId, createdAt])
+  @@index([entityType, entityId, createdAt])
+}
+
+model SupplierStockReceipt {
+  id                  String   @id @default(cuid())
+  supplierId          String
+  productId           String
+  locationId          String
+  submittedByPrincipalId String
+  lotCode             String
+  quantityMilli       BigInt
+  expiryAt            DateTime?
+  temperatureMilliC   Int?
+  evidenceRef         String?
+  purchaseOrderLineId String?
+  status              SupplierReceiptStatus @default(PENDING_REVIEW)
+  reviewedByStaffUserId String?
+  reviewedAt          DateTime?
+  reviewReference     String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  supplier            Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  product             Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  location            InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  submittedBy         CommercePrincipal @relation(fields: [submittedByPrincipalId], references: [id], onDelete: Restrict)
+  purchaseOrderLine PurchaseOrderLine? @relation(fields: [purchaseOrderLineId], references: [id], onDelete: Restrict)
+  @@index([purchaseOrderLineId, status])
+  @@unique([supplierId, locationId, productId, lotCode])
+  @@index([supplierId, status, createdAt])
+  @@index([locationId, status])
+}
+
+model SupplierMembership {
+  id           String   @id @default(cuid())
+  supplierId   String
+  principalId  String
+  status       AccountStatus @default(PENDING)
+  role         SupplierMembershipRole
+  capabilities SupplierCapability[] @default([])
+  version      Int      @default(0)
+  approvedAt   DateTime?
+  approvalRef  String?
+  expiresAt    DateTime?
+  revokedAt    DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  supplier     Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  principal    CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Restrict)
+  @@unique([supplierId, principalId])
+  @@index([principalId, status, expiresAt])
+  @@index([supplierId, status, expiresAt])
+}
+
+model BuyerInvitation {
+  id             String   @id @default(cuid())
+  tenantId       String
+  buyerId        String
+  tokenHash      String   @unique
+  invitedEmail   String?
+  role           BuyerMembershipRole
+  capabilities   BuyerCapability[] @default([])
+  status         BuyerInvitationStatus @default(PENDING)
+  expiresAt      DateTime
+  acceptedAt     DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime @default(now())
+  tenant         CommerceTenant @relation(fields: [tenantId, buyerId], references: [id, buyerId], onDelete: Restrict)
+  @@index([tenantId, status, expiresAt])
+}
+
+
+// First-party customer authentication and verified WhatsApp possession.
+// These are persistence contracts only; routes/providers remain fail-closed
+// until the reviewed authentication implementation and migration are accepted.
+model CommerceEmailLoginChallenge {
+  id             String   @id @default(cuid())
+  emailHash      String
+  codeHash       String
+  attempts       Int      @default(0)
+  expiresAt      DateTime
+  consumedAt     DateTime?
+  requestedIpHash String?
+  createdAt      DateTime @default(now())
+  @@index([emailHash, createdAt])
+  @@index([expiresAt, consumedAt])
+}
+
+model CommerceWhatsAppLinkChallenge {
+  id          String   @id @default(cuid())
+  principalId String
+  sessionId   String
+  tokenHash   String   @unique
+  phoneE164   String
+  attempts    Int      @default(0)
+  expiresAt   DateTime
+  consumedAt  DateTime?
+  createdAt   DateTime @default(now())
+  principal   CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Cascade)
+  session     CommerceSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  @@index([principalId, expiresAt, consumedAt])
+  @@index([sessionId, expiresAt, consumedAt])
+  @@index([phoneE164, expiresAt, consumedAt])
+}
+
+model CommerceWhatsAppIdentity {
+  id          String   @id @default(cuid())
+  principalId String
+  phoneE164   String   @unique
+  verifiedAt  DateTime
+  revokedAt   DateTime?
+  createdAt   DateTime @default(now())
+  principal   CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Cascade)
+  @@index([principalId, revokedAt])
+}
