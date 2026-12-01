@@ -46,6 +46,12 @@ export async function dispatchOutboxEvent(
     const expected = { fromE164: inbound.fromE164, kind: inbound.kind, text: inbound.text, interactiveId: inbound.interactiveId,
       providerTimestamp: inbound.timestamp, requestsOptOut: inbound.requestsOptOut };
     try {
+      // Link challenges are atomically consumed by the verified webhook
+      // transaction. Do not reprocess their redacted token projection.
+      const stored = await db.whatsAppInboundMessage.findUnique({
+        where: { providerMessageId: inbound.providerMessageId }, select: { processedAt: true },
+      });
+      if (stored?.processedAt) continue;
       await processWhatsAppInboundMessage(db, { providerMessageId: inbound.providerMessageId, expected });
     } catch (error) {
       failed = true;

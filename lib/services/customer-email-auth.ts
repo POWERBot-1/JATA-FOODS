@@ -1,4 +1,4 @@
-import { createHmac, randomInt } from "node:crypto";
+import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { consumeSupplierIntakeRateLimit } from "./supplier-intake-rate-limit";
 import { createCommerceSessionToken, hashCommerceSessionToken } from "./commerce-session-crypto";
@@ -83,25 +83,27 @@ export async function verifyCustomerEmailChallenge(
   const token = createCommerceSessionToken();
   const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
 
-  return db.$transaction(async (tx) => {
+  const result = await db.$transaction(async (tx) => {
     const challenge = await tx.commerceEmailLoginChallenge.findFirst({
       where: { emailHash, consumedAt: null, expiresAt: { gt: now }, attempts: { lt: MAX_ATTEMPTS } },
       orderBy: { createdAt: "desc" },
       select: { id: true, codeHash: true },
     });
-    if (!challenge) throw new Error("Invalid or expired code");
-    if (challenge.codeHash !== codeHash) {
+    if (!challenge) return null;
+    const expectedDigest = Buffer.from(challenge.codeHash, "hex");
+    const suppliedDigest = Buffer.from(codeHash, "hex");
+    if (expectedDigest.length !== suppliedDigest.length || !timingSafeEqual(expectedDigest, suppliedDigest)) {
       await tx.commerceEmailLoginChallenge.updateMany({
         where: { id: challenge.id, consumedAt: null, attempts: { lt: MAX_ATTEMPTS } },
         data: { attempts: { increment: 1 } },
       });
-      throw new Error("Invalid or expired code");
+      return null;
     }
     const consumed = await tx.commerceEmailLoginChallenge.updateMany({
       where: { id: challenge.id, codeHash, consumedAt: null, expiresAt: { gt: now }, attempts: { lt: MAX_ATTEMPTS } },
       data: { consumedAt: now },
     });
-    if (consumed.count !== 1) throw new Error("Invalid or expired code");
+    if (consumed.count !== 1) return null;
 
     let identity = await tx.commerceExternalIdentity.findUnique({
       where: { issuer_subject: { issuer: EMAIL_ISSUER, subject: emailHash } },
@@ -129,4 +131,6 @@ export async function verifyCustomerEmailChallenge(
     });
     return { token, principalId: identity.principalId, expiresAt };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  if (!result) throw new Error("Invalid or expired code");
+  return result;
 }
