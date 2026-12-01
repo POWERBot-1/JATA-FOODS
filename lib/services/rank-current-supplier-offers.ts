@@ -58,6 +58,8 @@ export async function rankCurrentSupplierOffers(
       unitCost: true,
       leadTimeHours: true,
       availableQuantity: true,
+      capacityQuantity: true,
+      allocatedQuantity: true,
       priceValidUntil: true,
       coldChainCapable: true,
       supplier: {
@@ -79,10 +81,12 @@ export async function rankCurrentSupplierOffers(
 
   const candidates = offers.flatMap((offer) => {
     const unitCostMinor = Math.round(Number(offer.unitCost) * 100);
-    const availableQuantity = Number(offer.availableQuantity);
+    const ceiling = offer.capacityQuantity === null || offer.availableQuantity.lessThan(offer.capacityQuantity)
+      ? offer.availableQuantity : offer.capacityQuantity;
+    const availableQuantity = Number(ceiling.sub(offer.allocatedQuantity));
     const leadTimeHours = offer.leadTimeHours;
     if (!Number.isSafeInteger(unitCostMinor) || unitCostMinor < 0 ||
-        !Number.isFinite(availableQuantity) || leadTimeHours === null ||
+        offer.allocatedQuantity.lessThan(0) || !Number.isFinite(availableQuantity) || availableQuantity < requestedQuantity || leadTimeHours === null ||
         !offer.priceValidUntil || !offer.supplier.foodSafetyValidUntil) return [];
     return [{
       supplierId: offer.supplier.id,

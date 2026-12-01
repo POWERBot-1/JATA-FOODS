@@ -16,6 +16,16 @@ enum StaffRole {
   SUPPORT
   AUDITOR
 }
+enum StaffCommerceCapability {
+  PROCUREMENT_DRAFT
+  CAPACITY_MANAGE
+  OFFER_WRITE
+  RECEIPT_REVIEW
+  STOCK_OWNERSHIP
+  STOCK_QUALITY
+  STOCK_ADJUST
+  SUPPLIER_MEMBER_MANAGE
+}
 enum AccountStatus {
   PENDING
   ACTIVE
@@ -141,6 +151,14 @@ enum StockReservationStatus {
   CONSUMED
   EXPIRED
 }
+
+enum SupplierCapacityReservationStatus {
+  RESERVED
+  COMMITTED
+  RELEASED
+  EXPIRED
+}
+
 enum DeliveryStatus {
   PENDING
   ASSIGNED
@@ -224,6 +242,8 @@ model StaffUser {
   displayName  String
   role         StaffRole
   status       AccountStatus @default(PENDING)
+  commerceCapabilities StaffCommerceCapability[] @default([])
+  commerceVersion Int @default(0)
   mfaEnforced  Boolean       @default(true)
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
@@ -449,12 +469,14 @@ model SupplierProduct {
   available         Boolean  @default(false)
   availableQuantity Decimal  @default(0) @db.Decimal(12, 3)
   capacityQuantity  Decimal? @db.Decimal(12, 3)
+  allocatedQuantity Decimal  @default(0) @db.Decimal(12, 3)
   coldChainCapable  Boolean  @default(false)
   lastAvailabilityConfirmedAt DateTime?
   priceValidUntil   DateTime?
   supplier          Supplier @relation(fields: [supplierId], references: [id])
   product           Product  @relation(fields: [productId], references: [id])
   purchaseOrderLines PurchaseOrderLine[]
+  capacityReservations SupplierCapacityReservation[]
   updatedAt         DateTime @updatedAt
   @@unique([supplierId, productId])
   @@index([productId, available])
@@ -527,6 +549,7 @@ model OrderLine {
   order          CustomerOrder  @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product        Product        @relation(fields: [productId], references: [id])
   procurementLine PurchaseOrderLine?
+  stockReservations StockReservation[]
   @@index([productId, fulfilmentMode])
 }
 
@@ -547,6 +570,7 @@ model PurchaseOrder {
   supplier       Supplier           @relation(fields: [supplierId], references: [id])
   customerOrder  CustomerOrder?     @relation(fields: [customerOrderId], references: [id])
   lines          PurchaseOrderLine[]
+  capacityReservations SupplierCapacityReservation[]
   createdAt      DateTime           @default(now())
   updatedAt      DateTime           @updatedAt
   @@index([supplierId, status])
@@ -567,6 +591,26 @@ model PurchaseOrderLine {
   customerOrderLine OrderLine? @relation(fields: [customerOrderLineId], references: [id], onDelete: Restrict)
   supplierProduct SupplierProduct? @relation(fields: [supplierProductId], references: [id], onDelete: Restrict)
   receipts SupplierStockReceipt[]
+}
+
+// Capacity holds are durable, per-offer aggregates belonging to one draft PO.
+// Legacy purchase orders without these rows remain blocked pending reconciliation.
+model SupplierCapacityReservation {
+  id                String @id @default(cuid())
+  purchaseOrderId   String
+  supplierProductId String
+  quantity          Decimal @db.Decimal(12, 3)
+  status            SupplierCapacityReservationStatus @default(RESERVED)
+  expiresAt         DateTime
+  committedAt       DateTime?
+  releasedAt        DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  purchaseOrder     PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Restrict)
+  supplierProduct   SupplierProduct @relation(fields: [supplierProductId], references: [id], onDelete: Restrict)
+  @@unique([purchaseOrderId, supplierProductId])
+  @@index([supplierProductId, status])
+  @@index([status, expiresAt])
 }
 
 model InventoryLocation {
@@ -617,6 +661,9 @@ model StockReservation {
   lotId          String
   locationId     String
   orderLineId    String?
+  tenantId       String?
+  buyerId        String?
+  principalId    String?
   quantity       Decimal  @db.Decimal(12, 3)
   status         StockReservationStatus @default(ACTIVE)
   expiresAt      DateTime
@@ -626,8 +673,13 @@ model StockReservation {
   updatedAt      DateTime @updatedAt
   lot            StockLot @relation(fields: [lotId], references: [id], onDelete: Restrict)
   location       InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  orderLine      OrderLine? @relation(fields: [orderLineId], references: [id], onDelete: Restrict)
+  tenant         CommerceTenant? @relation(fields: [tenantId, buyerId], references: [id, buyerId], onDelete: Restrict)
+  principal      CommercePrincipal? @relation(fields: [principalId], references: [id], onDelete: Restrict)
   @@index([lotId, status, expiresAt])
   @@index([locationId, status])
+  @@index([orderLineId, status])
+  @@index([tenantId, buyerId, status])
 }
 
 model StockMovement {
@@ -1162,6 +1214,7 @@ model CommercePrincipal {
   supplierMemberships SupplierMembership[]
   supplierStockReceipts SupplierStockReceipt[]
   supplierAuditEvents SupplierAuditEvent[]
+  stockReservations StockReservation[]
   acknowledgedPurchaseOrders PurchaseOrder[] @relation("PurchaseOrderAcknowledgement")
   @@index([kind, status])
 }
@@ -1204,6 +1257,7 @@ model CommerceTenant {
   buyer          Buyer    @relation(fields: [buyerId], references: [id], onDelete: Restrict)
   memberships    BuyerMembership[]
   invitations    BuyerInvitation[]
+  stockReservations StockReservation[]
   @@unique([id, buyerId])
 }
 

@@ -20,6 +20,7 @@ export interface ResolvedStaffSession {
   role: "OWNER" | "SECURITY" | "OPERATIONS" | "PROCUREMENT" | "FINANCE" | "SUPPORT" | "AUDITOR";
   mfaVerifiedAt: Date;
   expiresAt: Date;
+  commerceVersion: number;
 }
 
 export function hashSessionToken(token: string): string {
@@ -91,7 +92,7 @@ export async function resolveStaffSession(
     include: {
       staffUser: {
         select: {
-          id: true, email: true, displayName: true, role: true, status: true, mfaEnforced: true,
+          id: true, email: true, displayName: true, role: true, status: true, mfaEnforced: true, commerceVersion: true,
           mfaCredential: { select: { verifiedAt: true, enabledAt: true } },
         },
       },
@@ -116,6 +117,7 @@ export async function resolveStaffSession(
     email: session.staffUser.email,
     displayName: session.staffUser.displayName,
     role: session.staffUser.role,
+    commerceVersion: session.staffUser.commerceVersion,
     mfaVerifiedAt: session.mfaVerifiedAt,
     expiresAt: session.expiresAt,
   };

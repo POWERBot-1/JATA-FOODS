@@ -1,5 +1,6 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
-import { isRecentMfaVerification } from "./staff-sessions";
+import { assertStaffAuthorizationFresh, lockStaffAuthorization, type StaffAuthorization } from "./staff-authorization-transaction";
+import { assertOfferCapacityLedger, lockOffers } from "./supplier-capacity";
 
 export class SupplierReceiptReviewRejectedError extends Error {
   constructor(message = "Supplier receipt review is not authorized or eligible") {
@@ -15,41 +16,21 @@ export async function reviewSupplierStockReceipt(
     decision: "ACCEPT" | "REJECT";
     reviewReference: string;
     rejectionReason?: string;
-    actorStaffUserId: string;
-    staffSessionId: string;
-    mfaVerifiedAt: Date;
-    now?: Date;
+    authorization: StaffAuthorization;
   },
 ): Promise<{ receiptId: string; status: "ACCEPTED" | "REJECTED"; stockLotId: string | null }> {
-  const now = input.now ?? new Date();
   if (!input.receiptId.trim() || !input.reviewReference.trim() || input.reviewReference.length > 160 ||
-      !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
       (input.decision !== "ACCEPT" && input.decision !== "REJECT") ||
-      (input.decision === "REJECT" && !input.rejectionReason?.trim()) ||
-      !isRecentMfaVerification(input.mfaVerifiedAt, now)) {
+      (input.decision === "REJECT" && !input.rejectionReason?.trim())) {
     throw new SupplierReceiptReviewRejectedError("A valid decision, review reference and recent MFA are required");
   }
 
   return db.$transaction(async tx => {
-    const session = await tx.staffSession.findUnique({
-      where: { id: input.staffSessionId },
-      select: { staffUserId: true, mfaVerifiedAt: true, expiresAt: true, revokedAt: true },
-    });
-    if (!session || session.staffUserId !== input.actorStaffUserId || session.revokedAt ||
-        session.expiresAt <= now || session.mfaVerifiedAt.getTime() !== input.mfaVerifiedAt.getTime()) {
-      throw new SupplierReceiptReviewRejectedError("An active MFA-verified staff session is required");
-    }
-    const actor = await tx.staffUser.findUnique({
-      where: { id: input.actorStaffUserId },
-      select: { id: true, status: true, role: true, mfaEnforced: true,
-        mfaCredential: { select: { verifiedAt: true, enabledAt: true } } },
-    });
-    if (!actor || actor.status !== "ACTIVE" || !["OWNER", "PROCUREMENT"].includes(actor.role) ||
-        !actor.mfaEnforced || !actor.mfaCredential?.verifiedAt || !actor.mfaCredential.enabledAt ||
-        input.mfaVerifiedAt < actor.mfaCredential.verifiedAt ||
-        input.mfaVerifiedAt < actor.mfaCredential.enabledAt) {
-      throw new SupplierReceiptReviewRejectedError("OWNER or PROCUREMENT with enrolled MFA is required");
-    }
+    const actor = await lockStaffAuthorization(tx, input.authorization, "RECEIPT_REVIEW");
+    const now = actor.checkedAt;
+    await tx.$queryRaw`SELECT r.id FROM "SupplierStockReceipt" r JOIN "Supplier" s ON s.id = r."supplierId"
+      JOIN "Product" p ON p.id = r."productId" JOIN "InventoryLocation" loc ON loc.id = r."locationId"
+      WHERE r.id = ${input.receiptId} FOR UPDATE OF r FOR SHARE OF s, p, loc`;
 
     const receipt = await tx.supplierStockReceipt.findUnique({
       where: { id: input.receiptId },
@@ -70,15 +51,16 @@ export async function reviewSupplierStockReceipt(
     if (input.decision === "REJECT") {
       await tx.supplierStockReceipt.update({
         where: { id: receipt.id },
-        data: { status: "REJECTED", reviewedByStaffUserId: actor.id, reviewedAt: now,
+        data: { status: "REJECTED", reviewedByStaffUserId: actor.staffUserId, reviewedAt: now,
           reviewReference: input.reviewReference },
       });
       await tx.auditEvent.create({
-        data: { actorId: actor.id, action: "SUPPLIER_STOCK_RECEIPT_REJECTED",
+        data: { actorId: actor.staffUserId, action: "SUPPLIER_STOCK_RECEIPT_REJECTED",
           entityType: "SupplierStockReceipt", entityId: receipt.id,
           metadata: { supplierId: receipt.supplierId, reviewReference: input.reviewReference,
             reason: input.rejectionReason!.trim() }, createdAt: now },
       });
+      await assertStaffAuthorizationFresh(tx, actor);
       return { receiptId: receipt.id, status: "REJECTED" as const, stockLotId: null };
     }
 
@@ -87,7 +69,7 @@ export async function reviewSupplierStockReceipt(
         receipt.product.status !== "ACTIVE" || !receipt.location.isActive ||
         (receipt.location.custodianSupplierId !== receipt.supplierId &&
           receipt.location.locationType !== "PARTNER_HUB") ||
-        (receipt.product.requiresColdChain && receipt.temperatureMilliC === null)) {
+        (receipt.product.requiresColdChain && receipt.temperatureMilliC === null) || (receipt.expiryAt && receipt.expiryAt <= now)) {
       throw new SupplierReceiptReviewRejectedError("Supplier, product, custody or cold-chain evidence is not eligible");
     }
 
@@ -96,19 +78,33 @@ export async function reviewSupplierStockReceipt(
       throw new SupplierReceiptReviewRejectedError("Receipt quantity is invalid");
     }
     if (receipt.purchaseOrderLineId) {
-      const line = receipt.purchaseOrderLine;
-      if (!line || line.purchaseOrder.supplierId !== receipt.supplierId ||
-          !["ACKNOWLEDGED", "PARTIALLY_RECEIVED"].includes(line.purchaseOrder.status)) {
+      if (!receipt.purchaseOrderLine) throw new SupplierReceiptReviewRejectedError("Purchase order line is missing");
+      const poId = receipt.purchaseOrderLine.purchaseOrder.id;
+      await tx.$queryRaw`SELECT id FROM "PurchaseOrder" WHERE id = ${poId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM "PurchaseOrderLine" WHERE id = ${receipt.purchaseOrderLineId} FOR UPDATE`;
+      const line = await tx.purchaseOrderLine.findUnique({ where: { id: receipt.purchaseOrderLineId },
+        select: { id: true, productId: true, supplierProductId: true, quantity: true, receivedQuantity: true,
+          purchaseOrder: { select: { id: true, supplierId: true, status: true } } } });
+      if (!line || line.productId !== receipt.productId || line.purchaseOrder.supplierId !== receipt.supplierId ||
+          !line.supplierProductId || !["ACKNOWLEDGED", "PARTIALLY_RECEIVED"].includes(line.purchaseOrder.status)) {
         throw new SupplierReceiptReviewRejectedError("Linked purchase order is no longer eligible for receipt acceptance");
+      }
+      await lockOffers(tx, [line.supplierProductId]);
+      await assertOfferCapacityLedger(tx, line.supplierProductId);
+      const hold = await tx.supplierCapacityReservation.findUnique({ where: { purchaseOrderId_supplierProductId: {
+        purchaseOrderId: line.purchaseOrder.id, supplierProductId: line.supplierProductId } }, select: { status: true } });
+      if (!hold || hold.status !== "COMMITTED") throw new SupplierReceiptReviewRejectedError("Committed capacity evidence is missing");
+      const accepted = await tx.supplierStockReceipt.aggregate({ where: { purchaseOrderLineId: line.id, status: "ACCEPTED" },
+        _sum: { quantityMilli: true } });
+      if (!new Prisma.Decimal((accepted._sum.quantityMilli ?? 0n).toString()).div(1000).equals(line.receivedQuantity)) {
+        throw new SupplierReceiptReviewRejectedError("Accepted receipt totals do not reconcile");
       }
       const amount = new Prisma.Decimal(quantityMilli).div(1000);
       const lineUpdate = await tx.purchaseOrderLine.updateMany({
         where: { id: line.id, receivedQuantity: { lte: line.quantity.sub(amount) } },
         data: { receivedQuantity: { increment: amount } },
       });
-      if (lineUpdate.count !== 1) {
-        throw new SupplierReceiptReviewRejectedError("Accepted receipts would exceed the purchase-order line quantity");
-      }
+      if (lineUpdate.count !== 1) throw new SupplierReceiptReviewRejectedError("Accepted receipts would exceed the purchase-order line quantity");
     }
 
     const lot = await tx.stockLot.create({
@@ -129,7 +125,7 @@ export async function reviewSupplierStockReceipt(
     });
     await tx.supplierStockReceipt.update({
       where: { id: receipt.id },
-      data: { status: "ACCEPTED", reviewedByStaffUserId: actor.id, reviewedAt: now,
+      data: { status: "ACCEPTED", reviewedByStaffUserId: actor.staffUserId, reviewedAt: now,
         reviewReference: input.reviewReference },
     });
     if (receipt.purchaseOrderLineId && receipt.purchaseOrderLine) {
@@ -146,12 +142,17 @@ export async function reviewSupplierStockReceipt(
       });
     }
     await tx.auditEvent.create({
-      data: { actorId: actor.id, action: "SUPPLIER_STOCK_RECEIPT_ACCEPTED",
+      data: { actorId: actor.staffUserId, action: "SUPPLIER_STOCK_RECEIPT_ACCEPTED",
         entityType: "SupplierStockReceipt", entityId: receipt.id,
         metadata: { supplierId: receipt.supplierId, stockLotId: lot.id,
           reviewReference: input.reviewReference, initialLotStatus: "QUARANTINE",
           quantityAvailable: 0, purchaseOrderLineId: receipt.purchaseOrderLineId ?? "" }, createdAt: now },
     });
+    const finalNow = await assertStaffAuthorizationFresh(tx, actor);
+    if ((receipt.expiryAt && receipt.expiryAt <= finalNow) ||
+        (receipt.supplier.foodSafetyValidUntil && receipt.supplier.foodSafetyValidUntil <= finalNow)) {
+      throw new SupplierReceiptReviewRejectedError("Receipt or supplier evidence expired during review");
+    }
     return { receiptId: receipt.id, status: "ACCEPTED" as const, stockLotId: lot.id };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }

@@ -1,5 +1,7 @@
 # Phase D8 — paid-order supplier procurement drafts
 
+> **Historical phase snapshot:** superseded by [Phase E commerce integrity](PHASE_E_COMMERCE_INTEGRITY.md). Descriptions below reflect the earlier phase, not current service signatures or controls. Production activation remains blocked.
+
 The service creates supplier-specific DRAFT purchase orders from a KES customer order whose stored status is `PAID`. That status alone is **not proof of payment**. This internal primitive must remain unexposed until payment verification, authenticated staff authority and transactional revocation are independently enforced.
 
 - The service checks an OWNER/PROCUREMENT staff session row with enrolled and recently verified MFA. The supplied session ID is not a bearer credential and the service itself does not authenticate the caller.

@@ -15,6 +15,7 @@ const active: BuyerAuthorizationContext = {
   membershipRole: "BUYER_ADMIN",
   capabilities: ["CATALOGUE_READ", "CART_READ"],
   membershipExpiresAt: new Date("2026-12-01T00:00:00.000Z"),
+  membershipVersion: 1, tenantVersion: 1, principalVersion: 1, sessionId: "session_1",
 };
 
 describe("buyer capability authorization", () => {

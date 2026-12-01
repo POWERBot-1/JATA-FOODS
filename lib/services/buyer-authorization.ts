@@ -26,20 +26,30 @@ export interface BuyerAuthorizationContext {
   membershipRole: BuyerMembershipRole;
   capabilities: readonly string[];
   membershipExpiresAt: Date | null;
+  /** Versioned, non-authoritative hints. Sensitive operations re-read under locks. */
+  membershipVersion: number;
+  tenantVersion: number;
+  principalVersion: number;
+  sessionId: string;
+}
+
+/** Keep the bearer out of logs, persistent records and client-controlled role claims. */
+export interface BuyerAuthorization {
+  sessionToken: string;
+  context: BuyerAuthorizationContext;
 }
 
 /**
- * Pure fail-closed authorization decision.
- *
- * Role labels are descriptive only. A role never implies capabilities; each
- * capability must be explicitly present in the approved membership grant.
+ * Advisory decision on a snapshot, not authority for reads or mutations.
+ * Sensitive services must reauthenticate and lock/revalidate database state in
+ * the same transaction. Role labels never imply capabilities.
  */
 export function canBuyerPerform(
   context: BuyerAuthorizationContext | null | undefined,
   capability: BuyerCapability,
   now = new Date(),
 ): boolean {
-  if (!context || !context.principalId || !context.tenantId || !context.membershipId) return false;
+  if (!Number.isFinite(now.getTime()) || !context || !context.principalId || !context.tenantId || !context.membershipId) return false;
   if (context.principalKind !== "CUSTOMER" || context.principalStatus !== "ACTIVE") return false;
   if (context.tenantStatus !== "ACTIVE" || context.membershipStatus !== "ACTIVE") return false;
   if (context.membershipTenantId !== context.tenantId ||

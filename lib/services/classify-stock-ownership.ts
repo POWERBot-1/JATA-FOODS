@@ -1,5 +1,5 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
-import { isRecentMfaVerification } from "./staff-sessions";
+import { assertStaffAuthorizationFresh, lockStaffAuthorization, type StaffAuthorization } from "./staff-authorization-transaction";
 
 export type StockOwnerClassification =
   | { ownerType: "JATA" }
@@ -7,10 +7,7 @@ export type StockOwnerClassification =
 
 export type ClassifyStockLotInput = StockOwnerClassification & {
   lotId: string;
-  actorStaffUserId: string;
-  staffSessionId: string;
-  mfaVerifiedAt: Date;
-  now?: Date;
+  authorization: StaffAuthorization;
 };
 
 export class StockOwnershipRejectedError extends Error {
@@ -29,57 +26,38 @@ export async function classifyStockLotOwnership(
   db: PrismaClient,
   input: ClassifyStockLotInput,
 ): Promise<{ lotId: string; ownerType: "JATA" | "SUPPLIER"; ownerSupplierId: string | null }> {
-  const now = input.now ?? new Date();
-  if (!input.lotId.trim() || !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
-      !Number.isFinite(now.getTime()) || !isRecentMfaVerification(input.mfaVerifiedAt, now) ||
+  if (!input.lotId.trim() || !["JATA", "SUPPLIER"].includes(input.ownerType) ||
       (input.ownerType === "SUPPLIER" && (!("ownerSupplierId" in input) || !input.ownerSupplierId.trim()))) {
     throw new StockOwnershipRejectedError("Valid lot, staff session, MFA and owner evidence are required");
   }
 
   return db.$transaction(async tx => {
-    const session = await tx.staffSession.findUnique({
-      where: { id: input.staffSessionId },
-      select: { staffUserId: true, mfaVerifiedAt: true, expiresAt: true, revokedAt: true },
-    });
-    if (!session || session.staffUserId !== input.actorStaffUserId || session.revokedAt ||
-        session.expiresAt <= now || session.mfaVerifiedAt.getTime() !== input.mfaVerifiedAt.getTime()) {
-      throw new StockOwnershipRejectedError("An active, recently MFA-verified staff session is required");
-    }
-
-    const actor = await tx.staffUser.findUnique({
-      where: { id: input.actorStaffUserId },
-      select: {
-        id: true, status: true, role: true, mfaEnforced: true,
-        mfaCredential: { select: { verifiedAt: true, enabledAt: true } },
-      },
-    });
-    if (!actor || actor.status !== "ACTIVE" || !actor.mfaEnforced ||
-        !actor.mfaCredential?.verifiedAt || !actor.mfaCredential.enabledAt ||
-        input.mfaVerifiedAt < actor.mfaCredential.verifiedAt ||
-        input.mfaVerifiedAt < actor.mfaCredential.enabledAt ||
-        (actor.role !== "OWNER" && actor.role !== "PROCUREMENT")) {
-      throw new StockOwnershipRejectedError();
-    }
+    const actor = await lockStaffAuthorization(tx, input.authorization, "STOCK_OWNERSHIP");
+    const now = actor.checkedAt;
+    await tx.$queryRaw`SELECT l.id FROM "StockLot" l JOIN "InventoryLocation" loc ON loc.id = l."locationId"
+      WHERE l.id = ${input.lotId} FOR UPDATE OF l FOR SHARE OF loc`;
 
     const lot = await tx.stockLot.findUnique({
       where: { id: input.lotId },
       select: {
         id: true, supplierId: true, stockOwnerType: true, ownerSupplierId: true,
-        status: true, quantityAvailable: true,
+        status: true, quantityAvailable: true, quantityReserved: true,
         location: { select: { id: true, custodianSupplierId: true } },
       },
     });
     if (!lot || lot.stockOwnerType !== "UNCLASSIFIED" || lot.status !== "QUARANTINE" ||
-        lot.quantityAvailable.greaterThan(0) || lot.ownerSupplierId) {
+        !lot.quantityAvailable.equals(0) || !lot.quantityReserved.equals(0) || lot.ownerSupplierId) {
       throw new StockOwnershipRejectedError("Only unclassified, quarantined, unallocated lots may be classified");
     }
 
+    let supplierValidUntil: Date | null = null;
     if (input.ownerType === "JATA") {
       if (("ownerSupplierId" in input && input.ownerSupplierId !== undefined) || actor.role !== "OWNER" ||
           lot.location.custodianSupplierId !== null) {
         throw new StockOwnershipRejectedError("JATA ownership requires OWNER approval and JATA-controlled custody");
       }
     } else {
+      await tx.$queryRaw`SELECT id FROM "Supplier" WHERE id = ${input.ownerSupplierId} FOR SHARE`;
       const owner = await tx.supplier.findUnique({
         where: { id: "ownerSupplierId" in input ? input.ownerSupplierId : "" },
         select: { id: true, status: true, foodSafetyVerified: true, foodSafetyValidUntil: true },
@@ -88,6 +66,7 @@ export async function classifyStockLotOwnership(
           !owner.foodSafetyValidUntil || owner.foodSafetyValidUntil <= now) {
         throw new StockOwnershipRejectedError("Supplier stock owner must be approved with current food-safety evidence");
       }
+      supplierValidUntil = owner.foodSafetyValidUntil;
       if (lot.location.custodianSupplierId && lot.location.custodianSupplierId !== owner.id) {
         // Cross-supplier custody is valid only when explicitly represented by a partner hub.
         const location = await tx.inventoryLocation.findUnique({
@@ -110,7 +89,7 @@ export async function classifyStockLotOwnership(
     });
     await tx.auditEvent.create({
       data: {
-        actorId: actor.id,
+        actorId: actor.staffUserId,
         action: "STOCK_OWNERSHIP_CLASSIFIED",
         entityType: "StockLot",
         entityId: lot.id,
@@ -125,6 +104,8 @@ export async function classifyStockLotOwnership(
         createdAt: now,
       },
     });
+    const finalNow = await assertStaffAuthorizationFresh(tx, actor);
+    if (supplierValidUntil && supplierValidUntil <= finalNow) throw new StockOwnershipRejectedError("Supplier evidence expired during classification");
     return {
       lotId: updated.id,
       ownerType: updated.stockOwnerType as "JATA" | "SUPPLIER",

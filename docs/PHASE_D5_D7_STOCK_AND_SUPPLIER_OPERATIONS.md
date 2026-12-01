@@ -1,5 +1,7 @@
 # Phase D5–D7 — quality release, stock controls and supplier PO acknowledgement
 
+> **Historical phase snapshot:** superseded by [Phase E commerce integrity](PHASE_E_COMMERCE_INTEGRITY.md). Descriptions below reflect the earlier phase, not current service signatures or controls. Production activation remains blocked.
+
 ## Quality release
 - Only OWNER or PROCUREMENT with an active staff session, enrolled MFA and recent verification may release a lot.
 - The lot must be classified as JATA or SUPPLIER-owned, remain in QUARANTINE, be unexpired, have an active product/location and satisfy cold-chain evidence requirements.

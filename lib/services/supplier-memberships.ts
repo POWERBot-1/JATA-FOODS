@@ -1,5 +1,5 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
-import { isRecentMfaVerification } from "./staff-sessions";
+import { assertStaffAuthorizationFresh, lockStaffAuthorization, type StaffAuthorization } from "./staff-authorization-transaction";
 
 export type SupplierMembershipCapability =
   | "OFFER_READ" | "OFFER_WRITE" | "INVENTORY_READ" | "INVENTORY_WRITE"
@@ -27,48 +27,31 @@ export async function approveSupplierMembership(
     role: SupplierMembershipRole;
     capabilities: readonly SupplierMembershipCapability[];
     approvalRef: string;
-    actorStaffUserId: string;
-    staffSessionId: string;
-    mfaVerifiedAt: Date;
-    now?: Date;
+    authorization: StaffAuthorization;
   },
 ): Promise<{ membershipId: string }> {
-  const now = input.now ?? new Date();
-  if (!input.supplierId.trim() || !input.principalId.trim() || !input.approvalRef.trim() ||
-      !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
-      !isRecentMfaVerification(input.mfaVerifiedAt, now) ||
-      input.capabilities.some(cap => !CAPABILITIES.includes(cap))) {
+  if (!input.supplierId.trim() || !input.principalId.trim() || !input.approvalRef.trim() || input.approvalRef.length > 160 ||
+      !["SUPPLIER_ADMIN", "CATALOGUE_MANAGER", "INVENTORY_MANAGER", "ORDER_MANAGER"].includes(input.role) ||
+      !Array.isArray(input.capabilities) || input.capabilities.some(cap => !CAPABILITIES.includes(cap))) {
     throw new SupplierMembershipRejectedError("Valid membership grant, capabilities and recent MFA are required");
   }
 
   return db.$transaction(async tx => {
-    const session = await tx.staffSession.findUnique({
-      where: { id: input.staffSessionId },
-      select: { staffUserId: true, mfaVerifiedAt: true, expiresAt: true, revokedAt: true },
-    });
-    if (!session || session.staffUserId !== input.actorStaffUserId || session.revokedAt ||
-        session.expiresAt <= now || session.mfaVerifiedAt.getTime() !== input.mfaVerifiedAt.getTime()) {
-      throw new SupplierMembershipRejectedError("An active MFA-verified staff session is required");
-    }
-    const actor = await tx.staffUser.findUnique({
-      where: { id: input.actorStaffUserId },
-      select: { id: true, status: true, role: true, mfaEnforced: true,
-        mfaCredential: { select: { verifiedAt: true, enabledAt: true } } },
-    });
-    if (!actor || actor.status !== "ACTIVE" || actor.role !== "OWNER" || !actor.mfaEnforced ||
-        !actor.mfaCredential?.verifiedAt || !actor.mfaCredential.enabledAt ||
-        input.mfaVerifiedAt < actor.mfaCredential.verifiedAt ||
-        input.mfaVerifiedAt < actor.mfaCredential.enabledAt) {
-      throw new SupplierMembershipRejectedError("Only an active OWNER with enrolled MFA may grant supplier access");
-    }
+    const actor = await lockStaffAuthorization(tx, input.authorization, "SUPPLIER_MEMBER_MANAGE");
+    const now = actor.checkedAt;
+    if (actor.role !== "OWNER") throw new SupplierMembershipRejectedError("OWNER approval is required in addition to the explicit capability");
+    await tx.$queryRaw`SELECT id FROM "CommercePrincipal" WHERE id = ${input.principalId} FOR SHARE`;
+    await tx.$queryRaw`SELECT id FROM "Supplier" WHERE id = ${input.supplierId} FOR SHARE`;
     const [supplier, principal] = await Promise.all([
       tx.supplier.findUnique({ where: { id: input.supplierId }, select: { id: true, status: true } }),
-      tx.commercePrincipal.findUnique({ where: { id: input.principalId }, select: { id: true, kind: true, status: true } }),
+      tx.commercePrincipal.findUnique({ where: { id: input.principalId }, select: { id: true, kind: true, status: true, revokedAt: true, suspendedAt: true } }),
     ]);
     if (!supplier || supplier.status !== "APPROVED" || !principal ||
-        principal.kind !== "SUPPLIER" || principal.status !== "ACTIVE") {
+        principal.kind !== "SUPPLIER" || principal.status !== "ACTIVE" || principal.revokedAt || principal.suspendedAt) {
       throw new SupplierMembershipRejectedError("Supplier and supplier principal must both be approved and active");
     }
+    await tx.$queryRaw`SELECT id FROM "SupplierMembership" WHERE "supplierId" = ${supplier.id}
+      AND "principalId" = ${principal.id} FOR UPDATE`;
     const existing = await tx.supplierMembership.findUnique({
       where: { supplierId_principalId: { supplierId: supplier.id, principalId: principal.id } },
       select: { id: true, status: true },
@@ -90,50 +73,42 @@ export async function approveSupplierMembership(
           select: { id: true },
         });
     await tx.auditEvent.create({
-      data: { actorId: actor.id, action: "SUPPLIER_MEMBERSHIP_APPROVED",
+      data: { actorId: actor.staffUserId, action: "SUPPLIER_MEMBERSHIP_APPROVED",
         entityType: "SupplierMembership", entityId: membership.id,
         metadata: { supplierId: supplier.id, principalId: principal.id,
           role: input.role, capabilities: [...new Set(input.capabilities)].join(","),
           approvalRef: input.approvalRef }, createdAt: now },
     });
+    await assertStaffAuthorizationFresh(tx, actor);
     return { membershipId: membership.id };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
 export async function revokeSupplierMembership(
   db: PrismaClient,
-  input: { membershipId: string; actorStaffUserId: string; staffSessionId: string; mfaVerifiedAt: Date; now?: Date },
+  input: { membershipId: string; authorization: StaffAuthorization },
 ): Promise<void> {
-  const now = input.now ?? new Date();
-  if (!input.membershipId.trim() || !isRecentMfaVerification(input.mfaVerifiedAt, now)) {
+  if (!input.membershipId.trim()) {
     throw new SupplierMembershipRejectedError();
   }
   await db.$transaction(async tx => {
-    const session = await tx.staffSession.findUnique({ where: { id: input.staffSessionId },
-      select: { staffUserId: true, mfaVerifiedAt: true, expiresAt: true, revokedAt: true } });
-    if (!session || session.staffUserId !== input.actorStaffUserId || session.revokedAt ||
-        session.expiresAt <= now || session.mfaVerifiedAt.getTime() !== input.mfaVerifiedAt.getTime()) {
-      throw new SupplierMembershipRejectedError();
-    }
-    const actor = await tx.staffUser.findUnique({ where: { id: input.actorStaffUserId },
-      select: { id: true, status: true, role: true, mfaEnforced: true,
-        mfaCredential: { select: { verifiedAt: true, enabledAt: true } } } });
-    if (!actor || actor.status !== "ACTIVE" || actor.role !== "OWNER" || !actor.mfaEnforced ||
-        !actor.mfaCredential?.verifiedAt || !actor.mfaCredential.enabledAt ||
-        input.mfaVerifiedAt < actor.mfaCredential.verifiedAt ||
-        input.mfaVerifiedAt < actor.mfaCredential.enabledAt) throw new SupplierMembershipRejectedError();
+    const actor = await lockStaffAuthorization(tx, input.authorization, "SUPPLIER_MEMBER_MANAGE");
+    const now = actor.checkedAt;
+    if (actor.role !== "OWNER") throw new SupplierMembershipRejectedError();
+    await tx.$queryRaw`SELECT id FROM "SupplierMembership" WHERE id = ${input.membershipId} FOR UPDATE`;
     const membership = await tx.supplierMembership.findUnique({ where: { id: input.membershipId },
       select: { id: true, status: true, supplierId: true, principalId: true } });
     if (!membership || membership.status !== "ACTIVE") throw new SupplierMembershipRejectedError();
     await tx.supplierMembership.update({ where: { id: membership.id },
       data: { status: "SUSPENDED", revokedAt: now, version: { increment: 1 } } });
-    await tx.auditEvent.create({ data: { actorId: actor.id, action: "SUPPLIER_MEMBERSHIP_REVOKED",
+    await tx.auditEvent.create({ data: { actorId: actor.staffUserId, action: "SUPPLIER_MEMBERSHIP_REVOKED",
       entityType: "SupplierMembership", entityId: membership.id,
       metadata: { supplierId: membership.supplierId, principalId: membership.principalId }, createdAt: now } });
+    await assertStaffAuthorizationFresh(tx, actor);
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
-/** Database-derived capability context; role labels never imply permissions. */
+/** Advisory snapshot only; never use it as authority without bearer revalidation in the mutation transaction. */
 export async function loadSupplierMembershipContext(
   db: PrismaClient,
   principalId: string,

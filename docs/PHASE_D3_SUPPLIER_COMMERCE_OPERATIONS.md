@@ -1,5 +1,7 @@
 # Phase D3 — supplier offer and stock receipt operations
 
+> **Historical phase snapshot:** superseded by [Phase E commerce integrity](PHASE_E_COMMERCE_INTEGRITY.md). Descriptions below reflect the earlier phase, not current service signatures or controls. Production activation remains blocked.
+
 ## Supplier offer updates
 - `updateOwnSupplierOffer` accepts only supplier and principal identifiers from a trusted server-side identity context.
 - It reloads active supplier membership, approved supplier status, active supplier principal, expiry and explicit `OFFER_WRITE` capability inside the transaction.

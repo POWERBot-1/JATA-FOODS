@@ -161,7 +161,10 @@ jobs:
               echo "Supplier procurement replay and plan contention stress iteration $iteration"
               npm test -- lib/services/supplier-procurement-drafts.integration.test.ts || exit $?
             done
-            # Apply only to the exact throwaway CI database, after normal test cleanup.
+            # Apply independent deferred checks only to the exact throwaway CI database.
+            node scripts/ci/install-commerce-integrity-guards.mjs || exit $?
+            JATA_COMMERCE_GUARD_INTEGRATION=1 npm test -- lib/services/commerce-integrity-guard.integration.test.ts || exit $?
+            # Apply the append-only audit fixture only after normal test cleanup.
             node scripts/ci/install-audit-guard.mjs || exit $?
             JATA_AUDIT_GUARD_INTEGRATION=1 npm test -- lib/services/audit-append-only.integration.test.ts || exit $?
           ) 2>&1 | tee "$RUNNER_TEMP/vitest-output.log"

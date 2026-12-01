@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getVerifiedStaffPrincipal, hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
+import { getVerifiedStaffPrincipal, hasTrustedRequestOrigin, STAFF_SESSION_COOKIE } from "@/lib/services/staff-http-auth";
 import { hasStaffPermission } from "@/lib/domain/authorization";
 import { SupplierOfferRejectedError, upsertSupplierOffer } from "@/lib/services/upsert-supplier-offer";
 
@@ -90,9 +90,8 @@ export async function POST(
       capacityQuantityMilli: data.capacityQuantityMilli as number | undefined,
       coldChainCapable: data.coldChainCapable,
       priceValidUntil,
-      actorStaffUserId: verified.session.staffUserId,
-      staffSessionId: verified.session.id,
-      mfaVerifiedAt: verified.session.mfaVerifiedAt,
+      authorization: { sessionToken: request.cookies.get(STAFF_SESSION_COOKIE)?.value ?? "",
+        staffUserId: verified.session.staffUserId, sessionId: verified.session.id, staffVersion: verified.session.commerceVersion },
     });
     return json({ saved: true, offerId: result.offerId, created: result.created }, 200);
   } catch (error) {

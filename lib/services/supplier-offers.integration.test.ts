@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+import { hashSessionToken } from "./staff-sessions";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient } from "../db";
 import { SupplierOfferRejectedError, upsertSupplierOffer } from "./upsert-supplier-offer";
@@ -6,7 +8,8 @@ import { rankCurrentSupplierOffers } from "./rank-current-supplier-offers";
 const db = createDbClient();
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
 const stamp = Date.now();
-const now = new Date("2026-11-28T12:00:00.000Z");
+const now = new Date();
+const sessionToken = randomBytes(32).toString("base64url");
 let staffUserId = "";
 let staffSessionId = "";
 let supplierId = "";
@@ -16,10 +19,7 @@ let offerId = "";
 
 describe.skipIf(!enabled)("PostgreSQL supplier offers and sourcing eligibility", () => {
   const common = () => ({
-    actorStaffUserId: staffUserId,
-    staffSessionId,
-    mfaVerifiedAt: now,
-    now,
+    authorization: { sessionToken, staffUserId, sessionId: staffSessionId, staffVersion: 0 },
   });
 
   beforeAll(async () => {
@@ -30,6 +30,7 @@ describe.skipIf(!enabled)("PostgreSQL supplier offers and sourcing eligibility",
         role: "PROCUREMENT",
         status: "ACTIVE",
         mfaEnforced: true,
+        commerceCapabilities: ["OFFER_WRITE"],
         mfaCredential: {
           create: {
             encryptedSecret: "integration-only-encrypted-secret",
@@ -45,7 +46,7 @@ describe.skipIf(!enabled)("PostgreSQL supplier offers and sourcing eligibility",
     const session = await db.staffSession.create({
       data: {
         staffUserId,
-        tokenHash: stamp.toString(16).padStart(64, "0"),
+        tokenHash: hashSessionToken(sessionToken),
         mfaVerifiedAt: now,
         expiresAt: new Date(now.getTime() + 60 * 60 * 1000),
         lastSeenAt: now,

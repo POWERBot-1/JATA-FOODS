@@ -1,5 +1,6 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
-import { isRecentMfaVerification } from "./staff-sessions";
+import { assertStaffAuthorizationFresh, lockStaffAuthorization, type StaffAuthorization } from "./staff-authorization-transaction";
+import { assertOfferCapacityLedger, lockOffers } from "./supplier-capacity";
 
 export interface UpsertSupplierOfferInput {
   supplierId: string;
@@ -13,10 +14,7 @@ export interface UpsertSupplierOfferInput {
   capacityQuantityMilli?: number;
   coldChainCapable: boolean;
   priceValidUntil: Date;
-  actorStaffUserId: string;
-  staffSessionId: string;
-  mfaVerifiedAt: Date;
-  now?: Date;
+  authorization: StaffAuthorization;
 }
 
 export class SupplierOfferRejectedError extends Error {
@@ -30,11 +28,8 @@ export async function upsertSupplierOffer(
   db: PrismaClient,
   input: UpsertSupplierOfferInput,
 ): Promise<{ offerId: string; created: boolean }> {
-  const now = input.now ?? new Date();
   const capacity = input.capacityQuantityMilli ?? input.availableQuantityMilli;
-  if (!input.supplierId.trim() || !input.productId.trim() || !input.actorStaffUserId.trim() ||
-      !input.staffSessionId.trim() || !Number.isFinite(now.getTime()) ||
-      !isRecentMfaVerification(input.mfaVerifiedAt, now) ||
+  if (!input.supplierId.trim() || !input.productId.trim() ||
       !Number.isSafeInteger(input.unitCostMinor) || input.unitCostMinor <= 0 || input.unitCostMinor > 100_000_000 ||
       !Number.isSafeInteger(input.minimumOrderQtyMilli) || input.minimumOrderQtyMilli <= 0 ||
       input.minimumOrderQtyMilli > 1_000_000_000 ||
@@ -44,7 +39,6 @@ export async function upsertSupplierOffer(
       !Number.isSafeInteger(capacity) || capacity < input.availableQuantityMilli ||
       capacity > 1_000_000_000 ||
       !(input.priceValidUntil instanceof Date) || !Number.isFinite(input.priceValidUntil.getTime()) ||
-      input.priceValidUntil <= now || input.priceValidUntil.getTime() > now.getTime() + 90 * 24 * 60 * 60 * 1000 ||
       (input.available && input.availableQuantityMilli <= 0) ||
       (input.supplierSku && (input.supplierSku.trim().length === 0 || input.supplierSku.length > 64))) {
     throw new SupplierOfferRejectedError("Supplier offer fields are invalid or outside allowed bounds");
@@ -53,34 +47,11 @@ export async function upsertSupplierOffer(
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       return await db.$transaction(async (tx) => {
-        const session = await tx.staffSession.findUnique({
-          where: { id: input.staffSessionId },
-          select: { staffUserId: true, mfaVerifiedAt: true, expiresAt: true, revokedAt: true },
-        });
-        if (!session || session.staffUserId !== input.actorStaffUserId || session.revokedAt ||
-            session.expiresAt <= now || session.mfaVerifiedAt.getTime() !== input.mfaVerifiedAt.getTime()) {
-          throw new SupplierOfferRejectedError();
+        const actor = await lockStaffAuthorization(tx, input.authorization, "OFFER_WRITE");
+        const now = actor.checkedAt;
+        if (input.priceValidUntil <= now || input.priceValidUntil.getTime() > now.getTime() + 90 * 24 * 60 * 60 * 1000) {
+          throw new SupplierOfferRejectedError("Supplier offer validity is out of range");
         }
-
-        const actor = await tx.staffUser.findUnique({
-          where: { id: input.actorStaffUserId },
-          select: {
-            id: true,
-            status: true,
-            role: true,
-            mfaEnforced: true,
-            mfaCredential: { select: { verifiedAt: true, enabledAt: true } },
-          },
-        });
-        if (!actor || actor.status !== "ACTIVE" || !actor.mfaEnforced ||
-            !actor.mfaCredential?.verifiedAt || !actor.mfaCredential.enabledAt ||
-            input.mfaVerifiedAt < actor.mfaCredential.verifiedAt ||
-            input.mfaVerifiedAt < actor.mfaCredential.enabledAt ||
-            (actor.role !== "OWNER" && actor.role !== "PROCUREMENT")) {
-          throw new SupplierOfferRejectedError();
-        }
-
-        if (actor.role !== "OWNER" && actor.role !== "PROCUREMENT") throw new SupplierOfferRejectedError();
 
         const supplier = await tx.supplier.findUnique({
           where: { id: input.supplierId },
@@ -104,6 +75,14 @@ export async function upsertSupplierOffer(
           where: { supplierId_productId: { supplierId: supplier.id, productId: product.id } },
           select: { id: true },
         });
+        if (existing) {
+          await lockOffers(tx, [existing.id]);
+          const ledger = await assertOfferCapacityLedger(tx, existing.id);
+          if (ledger.allocated.greaterThan(new Prisma.Decimal(input.availableQuantityMilli).div(1000)) ||
+              ledger.allocated.greaterThan(new Prisma.Decimal(capacity).div(1000))) {
+            throw new SupplierOfferRejectedError("Offer cannot be reduced below reserved and committed capacity");
+          }
+        }
         const data = {
           supplierSku: input.supplierSku?.trim() || null,
           unitCost: input.unitCostMinor / 100,
@@ -130,7 +109,7 @@ export async function upsertSupplierOffer(
 
         await tx.auditEvent.create({
           data: {
-            actorId: actor.id,
+            actorId: actor.staffUserId,
             action: existing ? "SUPPLIER_OFFER_UPDATED" : "SUPPLIER_OFFER_CREATED",
             entityType: "SupplierProduct",
             entityId: offer.id,
@@ -149,6 +128,10 @@ export async function upsertSupplierOffer(
             createdAt: now,
           },
         });
+        const finalNow = await assertStaffAuthorizationFresh(tx, actor);
+        if (input.priceValidUntil <= finalNow || supplier.foodSafetyValidUntil <= finalNow) {
+          throw new SupplierOfferRejectedError("Offer or supplier evidence expired during publication");
+        }
         return { offerId: offer.id, created: !existing };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {

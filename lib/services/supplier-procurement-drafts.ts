@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
-import { isRecentMfaVerification } from "./staff-sessions";
+import { assertStaffAuthorizationFresh, lockStaffAuthorization, type StaffAuthorization } from "./staff-authorization-transaction";
+import { assertOfferCapacityLedger, lockOffers, SupplierCapacityRejectedError } from "./supplier-capacity";
 
 export class ProcurementDraftRejectedError extends Error {
   constructor(message = "Procurement draft is not authorized or eligible") {
@@ -16,9 +17,9 @@ export interface SupplierLineAssignment {
 
 /**
  * Builds supplier-attributed DRAFT purchase orders for an order whose stored
- * status is PAID. This does not verify payment evidence, authenticate a staff
- * bearer session, approve or send an order, reserve supplier stock, or authorize
- * spend. Do not expose it without those independently reviewed boundaries.
+ * status is PAID, with a transactional capacity hold. This does not verify
+ * payment evidence, send an order, initiate procurement, or authorize spend.
+ * Do not expose it without those independently reviewed boundaries.
  */
 export async function createSupplierProcurementDrafts(
   db: PrismaClient,
@@ -26,38 +27,23 @@ export async function createSupplierProcurementDrafts(
     customerOrderId: string;
     planKey: string;
     assignments: SupplierLineAssignment[];
-    actorStaffUserId: string;
-    staffSessionId: string;
-    mfaVerifiedAt: Date;
-    now?: Date;
+    authorization: StaffAuthorization;
   },
 ): Promise<{ purchaseOrders: Array<{ id: string; supplierId: string; lineCount: number; totalKes: string }>; reused: boolean }> {
-  const now = input.now ?? new Date();
   if (!input.customerOrderId.trim() || !/^[A-Za-z0-9_-]{8,80}$/.test(input.planKey) ||
-      !input.actorStaffUserId.trim() || !input.staffSessionId.trim() ||
       !Array.isArray(input.assignments) || input.assignments.length < 1 || input.assignments.length > 100 ||
       input.assignments.some(a => !a.orderLineId?.trim() || !a.supplierId?.trim()) ||
-      new Set(input.assignments.map(a => a.orderLineId)).size !== input.assignments.length ||
-      !isRecentMfaVerification(input.mfaVerifiedAt, now)) {
+      new Set(input.assignments.map(a => a.orderLineId)).size !== input.assignments.length) {
     throw new ProcurementDraftRejectedError("Valid plan, unique supplier assignments and recent MFA are required");
   }
 
   return db.$transaction(async tx => {
-    const session = await tx.staffSession.findUnique({ where: { id: input.staffSessionId },
-      select: { staffUserId: true, mfaVerifiedAt: true, expiresAt: true, revokedAt: true } });
-    if (!session || session.staffUserId !== input.actorStaffUserId || session.revokedAt ||
-        session.expiresAt <= now || session.mfaVerifiedAt.getTime() !== input.mfaVerifiedAt.getTime()) {
-      throw new ProcurementDraftRejectedError("Active MFA-verified staff session required");
-    }
-    const actor = await tx.staffUser.findUnique({ where: { id: input.actorStaffUserId },
-      select: { id: true, status: true, role: true, mfaEnforced: true,
-        mfaCredential: { select: { verifiedAt: true, enabledAt: true } } } });
-    if (!actor || actor.status !== "ACTIVE" || !["OWNER", "PROCUREMENT"].includes(actor.role) ||
-        !actor.mfaEnforced || !actor.mfaCredential?.verifiedAt || !actor.mfaCredential.enabledAt ||
-        input.mfaVerifiedAt < actor.mfaCredential.verifiedAt ||
-        input.mfaVerifiedAt < actor.mfaCredential.enabledAt) {
-      throw new ProcurementDraftRejectedError("OWNER or PROCUREMENT with enrolled MFA is required");
-    }
+    const actor = await lockStaffAuthorization(tx, input.authorization, "PROCUREMENT_DRAFT");
+    const now = actor.checkedAt;
+    // Same-key plans serialize even when the requested suppliers do not overlap.
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${input.planKey}, 0))::text`;
+    await tx.$queryRaw`SELECT id FROM "CustomerOrder" WHERE id = ${input.customerOrderId} FOR SHARE`;
+    await tx.$queryRaw`SELECT id FROM "OrderLine" WHERE "orderId" = ${input.customerOrderId} ORDER BY id FOR UPDATE`;
 
     const order = await tx.customerOrder.findUnique({
       where: { id: input.customerOrderId },
@@ -81,16 +67,36 @@ export async function createSupplierProcurementDrafts(
       return { ...a, line };
     });
     const supplierIds = [...new Set(assignments.map(a => a.supplierId))];
-    const offers = await tx.supplierProduct.findMany({
+    for (const supplierId of [...supplierIds].sort()) {
+      await tx.$queryRaw`SELECT id FROM "Supplier" WHERE id = ${supplierId} FOR SHARE`;
+    }
+    for (const productId of [...new Set(assignments.map(a => a.line.productId))].sort()) {
+      await tx.$queryRaw`SELECT id FROM "Product" WHERE id = ${productId} FOR SHARE`;
+    }
+    const offerQuery = {
       where: { supplierId: { in: supplierIds }, productId: { in: assignments.map(a => a.line.productId) },
         available: true, supplier: { status: "APPROVED", foodSafetyVerified: true,
           foodSafetyValidUntil: { gt: now } },
-        AND: [{ OR: [{ priceValidUntil: null }, { priceValidUntil: { gt: now } }] }],
+        priceValidUntil: { gt: now },
       },
       select: { id: true, supplierId: true, productId: true, unitCost: true, currency: true,
         minimumOrderQty: true, availableQuantity: true, capacityQuantity: true, coldChainCapable: true,
-        lastAvailabilityConfirmedAt: true, priceValidUntil: true },
-    });
+        lastAvailabilityConfirmedAt: true, priceValidUntil: true, allocatedQuantity: true,
+        supplier: { select: { foodSafetyValidUntil: true } } },
+    } satisfies Prisma.SupplierProductFindManyArgs;
+    const initialOffers = await tx.supplierProduct.findMany(offerQuery);
+    await lockOffers(tx, initialOffers.map(offer => offer.id));
+    const offers = await tx.supplierProduct.findMany(offerQuery);
+    for (const offer of offers) await assertOfferCapacityLedger(tx, offer.id);
+    const assertOffersFresh = (checkedAt: Date) => {
+      for (const offer of offers) {
+        if (!offer.priceValidUntil || offer.priceValidUntil <= checkedAt || !offer.supplier.foodSafetyValidUntil ||
+            offer.supplier.foodSafetyValidUntil <= checkedAt || !offer.lastAvailabilityConfirmedAt ||
+            offer.lastAvailabilityConfirmedAt > checkedAt || offer.lastAvailabilityConfirmedAt.getTime() < checkedAt.getTime() - 24 * 60 * 60_000) {
+          throw new ProcurementDraftRejectedError("Supplier evidence expired during allocation");
+        }
+      }
+    };
     const grouped = new Map<string, typeof assignments>();
     // Encode tuples rather than concatenating IDs with a potentially ambiguous delimiter.
     const pairKey = (supplierId: string, productId: string) => JSON.stringify([supplierId, productId]);
@@ -151,10 +157,33 @@ export async function createSupplierProcurementDrafts(
         return !po.total.equals(total.toDecimalPlaces(2));
       });
       if (conflict) throw new ProcurementDraftRejectedError("Procurement plan key conflicts with an existing plan");
+      const holds = await tx.supplierCapacityReservation.findMany({ where: { purchaseOrderId: { in: existing.map(po => po.id) } },
+        select: { purchaseOrderId: true, supplierProductId: true, quantity: true, status: true, expiresAt: true } });
+      for (const po of existing) {
+        const expected = new Map<string, Prisma.Decimal>();
+        for (const line of po.lines) {
+          if (!line.supplierProductId) throw new SupplierCapacityRejectedError("Draft line lacks an offer");
+          expected.set(line.supplierProductId, (expected.get(line.supplierProductId) ?? new Prisma.Decimal(0)).add(line.quantity));
+        }
+        const poHolds = holds.filter(hold => hold.purchaseOrderId === po.id);
+        if (poHolds.length !== expected.size || poHolds.some(hold => hold.status !== "RESERVED" || hold.expiresAt <= now ||
+            !expected.get(hold.supplierProductId)?.equals(hold.quantity))) throw new SupplierCapacityRejectedError("Draft capacity replay is inconsistent or expired");
+      }
+      const finalNow = await assertStaffAuthorizationFresh(tx, actor);
+      assertOffersFresh(finalNow);
+      if (holds.some(hold => hold.expiresAt <= finalNow)) throw new SupplierCapacityRejectedError("Draft capacity replay expired");
       return { purchaseOrders: existing.map(po => ({ id: po.id, supplierId: po.supplierId,
         lineCount: po.lines.length, totalKes: po.total.toString() })), reused: true };
     }
 
+    for (const [pair, quantity] of quantityByPair) {
+      const offer = offerByPair.get(pair)!;
+      if (offer.allocatedQuantity.add(quantity).greaterThan(offer.availableQuantity) ||
+          (offer.capacityQuantity && offer.allocatedQuantity.add(quantity).greaterThan(offer.capacityQuantity))) {
+        throw new ProcurementDraftRejectedError("Combined quantity exceeds remaining supplier capacity");
+      }
+    }
+    const holdExpiresAt = new Date(now.getTime() + 30 * 60_000);
     const purchaseOrders = [];
     for (const [supplierId, rows] of grouped) {
       const poLines = rows.map(row => {
@@ -174,13 +203,28 @@ export async function createSupplierProcurementDrafts(
           lines: { create: poLines } },
         select: { id: true, supplierId: true, total: true, lines: { select: { id: true } } },
       });
-      await tx.auditEvent.create({ data: { actorId: actor.id, action: "SUPPLIER_PROCUREMENT_DRAFT_CREATED",
+      const byOffer = new Map<string, Prisma.Decimal>();
+      for (const line of poLines) byOffer.set(line.supplierProductId,
+        (byOffer.get(line.supplierProductId) ?? new Prisma.Decimal(0)).add(line.quantity));
+      for (const [offerId, quantity] of [...byOffer].sort(([a], [b]) => a.localeCompare(b))) {
+        const changed = await tx.$executeRaw`UPDATE "SupplierProduct" SET "allocatedQuantity" = "allocatedQuantity" + ${quantity}
+          WHERE id = ${offerId} AND available = true AND "allocatedQuantity" >= 0
+          AND "allocatedQuantity" + ${quantity} <= "availableQuantity"
+          AND ("capacityQuantity" IS NULL OR "allocatedQuantity" + ${quantity} <= "capacityQuantity")`;
+        if (changed !== 1) throw new SupplierCapacityRejectedError("Supplier capacity changed during allocation");
+        await tx.supplierCapacityReservation.create({ data: { purchaseOrderId: po.id, supplierProductId: offerId,
+          quantity, expiresAt: holdExpiresAt, status: "RESERVED" } });
+      }
+      await tx.auditEvent.create({ data: { actorId: actor.staffUserId, action: "SUPPLIER_PROCUREMENT_DRAFT_CREATED",
         entityType: "PurchaseOrder", entityId: po.id,
         metadata: { customerOrderId: order.id, customerOrderNumber: order.orderNumber,
           supplierId, lineCount: po.lines.length, totalKes: total.toString(),
           procurementPlanKey: key, status: "DRAFT" }, createdAt: now } });
       purchaseOrders.push({ id: po.id, supplierId, lineCount: po.lines.length, totalKes: total.toString() });
     }
+    const finalNow = await assertStaffAuthorizationFresh(tx, actor);
+    assertOffersFresh(finalNow);
+    if (holdExpiresAt <= finalNow) throw new SupplierCapacityRejectedError("Draft capacity expired during allocation");
     return { purchaseOrders, reused: false };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }

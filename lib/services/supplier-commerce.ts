@@ -1,5 +1,6 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
-import { hasSupplierCapability, type SupplierMembershipCapability } from "./supplier-memberships";
+import { assertSupplierAuthorizationFresh, lockSupplierAuthorization, type SupplierAuthorization } from "./supplier-authorization-transaction";
+import { assertOfferCapacityLedger, lockOffers } from "./supplier-capacity";
 
 export class SupplierCommerceRejectedError extends Error {
   constructor(message = "Supplier commerce operation is not authorized or eligible") {
@@ -8,29 +9,9 @@ export class SupplierCommerceRejectedError extends Error {
   }
 }
 
-async function requireSupplierAccess(
-  tx: Prisma.TransactionClient,
-  input: { supplierId: string; principalId: string; capability: SupplierMembershipCapability },
-  now: Date,
-) {
-  const membership = await tx.supplierMembership.findFirst({
-    where: {
-      supplierId: input.supplierId, principalId: input.principalId, status: "ACTIVE",
-      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-      supplier: { status: "APPROVED" },
-      principal: { kind: "SUPPLIER", status: "ACTIVE" },
-    },
-    select: { id: true, capabilities: true },
-  });
-  if (!membership || !hasSupplierCapability({ capabilities: membership.capabilities }, input.capability)) {
-    throw new SupplierCommerceRejectedError();
-  }
-  return membership;
-}
-
 export interface SupplierOfferUpdateInput {
   supplierId: string;
-  principalId: string;
+  authorization: SupplierAuthorization;
   productId: string;
   supplierSku?: string;
   unitCostMinor: number;
@@ -41,7 +22,6 @@ export interface SupplierOfferUpdateInput {
   capacityQuantityMilli?: number;
   coldChainCapable: boolean;
   priceValidUntil: Date;
-  now?: Date;
 }
 
 /** Supplier-scoped offer maintenance. No caller-provided staff or buyer authority. */
@@ -49,10 +29,9 @@ export async function updateOwnSupplierOffer(
   db: PrismaClient,
   input: SupplierOfferUpdateInput,
 ): Promise<{ offerId: string; created: boolean }> {
-  const now = input.now ?? new Date();
   const capacity = input.capacityQuantityMilli ?? input.availableQuantityMilli;
-  if (!input.supplierId.trim() || !input.principalId.trim() || !input.productId.trim() ||
-      !Number.isFinite(now.getTime()) || !Number.isSafeInteger(input.unitCostMinor) ||
+  if (!input.supplierId.trim() || !input.productId.trim() ||
+      !Number.isSafeInteger(input.unitCostMinor) ||
       input.unitCostMinor <= 0 || input.unitCostMinor > 100_000_000 ||
       !Number.isSafeInteger(input.minimumOrderQtyMilli) || input.minimumOrderQtyMilli <= 0 ||
       input.minimumOrderQtyMilli > 1_000_000_000 ||
@@ -61,16 +40,17 @@ export async function updateOwnSupplierOffer(
       input.availableQuantityMilli > 1_000_000_000 ||
       !Number.isSafeInteger(capacity) || capacity < input.availableQuantityMilli || capacity > 1_000_000_000 ||
       !(input.priceValidUntil instanceof Date) || !Number.isFinite(input.priceValidUntil.getTime()) ||
-      input.priceValidUntil <= now || input.priceValidUntil.getTime() > now.getTime() + 90 * 86400000 ||
       (input.available && input.availableQuantityMilli <= 0) ||
       (input.supplierSku !== undefined && (!input.supplierSku.trim() || input.supplierSku.length > 64))) {
     throw new SupplierCommerceRejectedError("Offer values are invalid or outside allowed bounds");
   }
 
   return db.$transaction(async tx => {
-    await requireSupplierAccess(tx, {
-      supplierId: input.supplierId, principalId: input.principalId, capability: "OFFER_WRITE",
-    }, now);
+    const actor = await lockSupplierAuthorization(tx, input.authorization, input.supplierId, "OFFER_WRITE");
+    const now = actor.checkedAt;
+    if (input.priceValidUntil <= now || input.priceValidUntil.getTime() > now.getTime() + 90 * 86400000) {
+      throw new SupplierCommerceRejectedError("Offer price validity is out of range");
+    }
     const supplier = await tx.supplier.findUnique({
       where: { id: input.supplierId },
       select: { id: true, foodSafetyVerified: true, foodSafetyValidUntil: true },
@@ -89,6 +69,14 @@ export async function updateOwnSupplierOffer(
       where: { supplierId_productId: { supplierId: supplier.id, productId: product.id } },
       select: { id: true },
     });
+    if (existing) {
+      await lockOffers(tx, [existing.id]);
+      const ledger = await assertOfferCapacityLedger(tx, existing.id);
+      if (ledger.allocated.greaterThan(new Prisma.Decimal(input.availableQuantityMilli).div(1000)) ||
+          ledger.allocated.greaterThan(new Prisma.Decimal(capacity).div(1000))) {
+        throw new SupplierCommerceRejectedError("Offer cannot be reduced below reserved and committed capacity");
+      }
+    }
     const data = {
       supplierSku: input.supplierSku?.trim() || null, unitCost: input.unitCostMinor / 100,
       currency: "KES", minimumOrderQty: input.minimumOrderQtyMilli / 1000,
@@ -103,7 +91,7 @@ export async function updateOwnSupplierOffer(
           data: { supplierId: supplier.id, productId: product.id, ...data }, select: { id: true },
         });
     await tx.supplierAuditEvent.create({
-      data: { supplierId: supplier.id, principalId: input.principalId,
+      data: { supplierId: supplier.id, principalId: actor.principal.id,
         action: existing ? "SUPPLIER_OFFER_UPDATED" : "SUPPLIER_OFFER_CREATED",
         entityType: "SupplierProduct", entityId: offer.id,
         metadata: { productId: product.id, unitCostMinor: input.unitCostMinor,
@@ -112,13 +100,17 @@ export async function updateOwnSupplierOffer(
           coldChainCapable: input.coldChainCapable, priceValidUntil: input.priceValidUntil.toISOString() },
         createdAt: now },
     });
+    const finalNow = await assertSupplierAuthorizationFresh(tx, actor);
+    if (input.priceValidUntil <= finalNow || supplier.foodSafetyValidUntil <= finalNow) {
+      throw new SupplierCommerceRejectedError("Offer or supplier evidence expired during publication");
+    }
     return { offerId: offer.id, created: !existing };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
 export interface SubmitSupplierStockReceiptInput {
   supplierId: string;
-  principalId: string;
+  authorization: SupplierAuthorization;
   productId: string;
   locationId: string;
   lotCode: string;
@@ -127,7 +119,6 @@ export interface SubmitSupplierStockReceiptInput {
   temperatureMilliC?: number;
   evidenceRef?: string;
   purchaseOrderLineId?: string;
-  now?: Date;
 }
 
 /**
@@ -138,12 +129,11 @@ export async function submitSupplierStockReceipt(
   db: PrismaClient,
   input: SubmitSupplierStockReceiptInput,
 ): Promise<{ receiptId: string; status: "PENDING_REVIEW" }> {
-  const now = input.now ?? new Date();
-  if (!input.supplierId.trim() || !input.principalId.trim() || !input.productId.trim() ||
+  if (!input.supplierId.trim() || !input.productId.trim() ||
       !input.locationId.trim() || !input.lotCode.trim() || input.lotCode.length > 96 ||
       !Number.isSafeInteger(input.quantityMilli) || input.quantityMilli <= 0 ||
       input.quantityMilli > 1_000_000_000 ||
-      (input.expiryAt !== undefined && (!Number.isFinite(input.expiryAt.getTime()) || input.expiryAt <= now)) ||
+      (input.expiryAt !== undefined && !Number.isFinite(input.expiryAt.getTime())) ||
       (input.temperatureMilliC !== undefined && (!Number.isInteger(input.temperatureMilliC) ||
         input.temperatureMilliC < -100_000 || input.temperatureMilliC > 150_000)) ||
       (input.evidenceRef !== undefined && (!input.evidenceRef.trim() || input.evidenceRef.length > 512))) {
@@ -151,9 +141,9 @@ export async function submitSupplierStockReceipt(
   }
 
   return db.$transaction(async tx => {
-    await requireSupplierAccess(tx, {
-      supplierId: input.supplierId, principalId: input.principalId, capability: "INVENTORY_WRITE",
-    }, now);
+    const actor = await lockSupplierAuthorization(tx, input.authorization, input.supplierId, "INVENTORY_WRITE");
+    const now = actor.checkedAt;
+    if (input.expiryAt && input.expiryAt <= now) throw new SupplierCommerceRejectedError("Receipt expiry must be in the future");
     const [product, location] = await Promise.all([
       tx.product.findUnique({ where: { id: input.productId }, select: { id: true, status: true } }),
       tx.inventoryLocation.findUnique({ where: { id: input.locationId },
@@ -165,14 +155,27 @@ export async function submitSupplierStockReceipt(
     }
     let purchaseOrderLineId: string | null = null;
     if (input.purchaseOrderLineId !== undefined) {
+      await tx.$queryRaw`SELECT l.id FROM "PurchaseOrderLine" l JOIN "PurchaseOrder" po ON po.id = l."purchaseOrderId"
+        WHERE l.id = ${input.purchaseOrderLineId} FOR UPDATE OF po, l`;
       const line = await tx.purchaseOrderLine.findUnique({
         where: { id: input.purchaseOrderLineId },
-        select: { id: true, productId: true, quantity: true, receivedQuantity: true,
-          purchaseOrder: { select: { supplierId: true, status: true } } },
+        select: { id: true, productId: true, supplierProductId: true, quantity: true, receivedQuantity: true,
+          purchaseOrder: { select: { id: true, supplierId: true, status: true } } },
       });
-      if (!line || line.productId !== product.id || line.purchaseOrder.supplierId !== input.supplierId ||
+      if (!line || line.productId !== product.id || !line.supplierProductId || line.purchaseOrder.supplierId !== input.supplierId ||
           !["ACKNOWLEDGED", "PARTIALLY_RECEIVED"].includes(line.purchaseOrder.status)) {
         throw new SupplierCommerceRejectedError("Receipt must reference this supplier's acknowledged purchase-order line");
+      }
+      await lockOffers(tx, [line.supplierProductId]);
+      await assertOfferCapacityLedger(tx, line.supplierProductId);
+      const hold = await tx.supplierCapacityReservation.findUnique({ where: { purchaseOrderId_supplierProductId: {
+        purchaseOrderId: line.purchaseOrder.id, supplierProductId: line.supplierProductId } }, select: { status: true } });
+      if (!hold || hold.status !== "COMMITTED") throw new SupplierCommerceRejectedError("Committed capacity evidence is missing");
+      const accepted = await tx.supplierStockReceipt.aggregate({
+        where: { purchaseOrderLineId: line.id, status: "ACCEPTED" }, _sum: { quantityMilli: true },
+      });
+      if (!new Prisma.Decimal((accepted._sum.quantityMilli ?? 0n).toString()).div(1000).equals(line.receivedQuantity)) {
+        throw new SupplierCommerceRejectedError("Accepted receipt totals do not reconcile");
       }
       const pending = await tx.supplierStockReceipt.aggregate({
         where: { purchaseOrderLineId: line.id, status: "PENDING_REVIEW" },
@@ -188,14 +191,14 @@ export async function submitSupplierStockReceipt(
     }
     const receipt = await tx.supplierStockReceipt.create({
       data: { supplierId: input.supplierId, productId: product.id, locationId: location.id,
-        submittedByPrincipalId: input.principalId, lotCode: input.lotCode.trim(),
+        submittedByPrincipalId: actor.principal.id, lotCode: input.lotCode.trim(),
         quantityMilli: BigInt(input.quantityMilli), expiryAt: input.expiryAt ?? null,
         temperatureMilliC: input.temperatureMilliC ?? null, evidenceRef: input.evidenceRef?.trim() ?? null,
         purchaseOrderLineId, status: "PENDING_REVIEW" },
       select: { id: true, status: true },
     });
     await tx.supplierAuditEvent.create({
-      data: { supplierId: input.supplierId, principalId: input.principalId,
+      data: { supplierId: input.supplierId, principalId: actor.principal.id,
         action: "SUPPLIER_STOCK_RECEIPT_SUBMITTED", entityType: "SupplierStockReceipt",
         entityId: receipt.id, metadata: { productId: product.id, locationId: location.id,
           lotCode: input.lotCode.trim(), quantityMilli: input.quantityMilli,
@@ -203,6 +206,8 @@ export async function submitSupplierStockReceipt(
           purchaseOrderLineId: purchaseOrderLineId ?? "" },
         createdAt: now },
     });
+    const finalNow = await assertSupplierAuthorizationFresh(tx, actor);
+    if (input.expiryAt && input.expiryAt <= finalNow) throw new SupplierCommerceRejectedError("Receipt expired during submission");
     return { receiptId: receipt.id, status: "PENDING_REVIEW" as const };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }

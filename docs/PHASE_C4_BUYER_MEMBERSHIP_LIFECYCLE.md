@@ -1,5 +1,7 @@
 # Phase C4 — buyer membership approval, invitation and revocation
 
+> **Historical phase snapshot:** superseded by [Phase E commerce integrity](PHASE_E_COMMERCE_INTEGRITY.md). Descriptions below reflect the earlier phase, not current service signatures or controls. Production activation remains blocked.
+
 Status: service primitives only; production activation is blocked. The invitation claim now has unit and gated PostgreSQL concurrency tests; check the exact-head GitHub Actions results for CI status.
 
 ## Implemented

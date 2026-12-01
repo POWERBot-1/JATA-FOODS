@@ -1,10 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import { approveSupplierMembership, hasSupplierCapability, loadSupplierMembershipContext, revokeSupplierMembership } from "./supplier-memberships";
+import { lockStaffAuthorization, assertStaffAuthorizationFresh } from "./staff-authorization-transaction";
+vi.mock("./staff-authorization-transaction", () => ({ lockStaffAuthorization: vi.fn(), assertStaffAuthorizationFresh: vi.fn() }));
 
 const now = new Date("2026-11-30T12:00:00.000Z");
 const mfa = new Date(now.getTime() - 60_000);
+const authorization = {sessionToken:"valid",sessionId:"session_1",staffUserId:"staff_1",staffVersion:0};
 function setup(role: "OWNER" | "PROCUREMENT" = "OWNER") {
+  vi.mocked(lockStaffAuthorization).mockResolvedValue({ staffUserId: "staff_1", role, checkedAt: now } as never);
+  vi.mocked(assertStaffAuthorizationFresh).mockResolvedValue(now);
   const tx = {
+    $queryRaw: vi.fn().mockResolvedValue([{id:"row"}]),
     staffSession: { findUnique: vi.fn().mockResolvedValue({ staffUserId: "staff_1", mfaVerifiedAt: mfa, expiresAt: new Date(now.getTime()+60_000), revokedAt: null }) },
     staffUser: { findUnique: vi.fn().mockResolvedValue({ id: "staff_1", status: "ACTIVE", role, mfaEnforced: true, mfaCredential: { verifiedAt: new Date(now.getTime()-86_400_000), enabledAt: new Date(now.getTime()-86_400_000) } }) },
     supplier: { findUnique: vi.fn().mockResolvedValue({ id: "supplier_1", status: "APPROVED" }) },
@@ -22,7 +28,7 @@ function setup(role: "OWNER" | "PROCUREMENT" = "OWNER") {
 const grant = {
   supplierId: "supplier_1", principalId: "principal_1", role: "SUPPLIER_ADMIN" as const,
   capabilities: ["OFFER_READ", "OFFER_WRITE"] as const, approvalRef: "owner-ticket-42",
-  actorStaffUserId: "staff_1", staffSessionId: "session_1", mfaVerifiedAt: mfa, now,
+  authorization,
 };
 describe("supplier membership governance", () => {
   it("grants explicit capabilities only to approved supplier and active supplier principal", async () => {
@@ -49,8 +55,7 @@ describe("supplier membership governance", () => {
       id: "membership_1", status: "ACTIVE", supplierId: "supplier_1", principalId: "principal_1",
     });
     await revokeSupplierMembership(db as never, {
-      membershipId: "membership_1", actorStaffUserId: "staff_1",
-      staffSessionId: "session_1", mfaVerifiedAt: mfa, now,
+      membershipId: "membership_1", authorization,
     });
     expect(tx.supplierMembership.update).toHaveBeenCalledWith(expect.objectContaining({
       data: { status: "SUSPENDED", revokedAt: now, version: { increment: 1 } },
