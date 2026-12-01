@@ -524,12 +524,16 @@ model OutboxEvent {
   aggregateId   String
   eventType     String
   payload       Json
-  attempts      Int      @default(0)
-  availableAt   DateTime @default(now())
-  processedAt  DateTime?
-  lastError     String?
-  createdAt     DateTime @default(now())
-  @@index([processedAt, availableAt])
+  attempts       Int      @default(0)
+  availableAt    DateTime @default(now())
+  processedAt    DateTime?
+  lastError      String?
+  leaseToken     String?
+  leaseExpiresAt DateTime?
+  deadLetteredAt DateTime?
+  createdAt      DateTime @default(now())
+  @@index([processedAt, availableAt, leaseExpiresAt])
+  @@index([deadLetteredAt, availableAt])
   @@index([aggregateType, aggregateId])
 }
 
@@ -561,4 +565,32 @@ model WhatsAppWebhookReceipt {
   payload     Json
   receivedAt  DateTime @default(now())
   @@index([receivedAt])
+}
+
+
+model WhatsAppInboundMessage {
+  id                String   @id @default(cuid())
+  providerMessageId String   @unique
+  fromE164          String
+  profileName       String?
+  kind              String
+  text              String?
+  interactiveId     String?
+  providerTimestamp DateTime
+  requestsOptOut    Boolean  @default(false)
+  receivedAt        DateTime @default(now())
+  @@index([fromE164, receivedAt])
+  @@index([requestsOptOut, receivedAt])
+}
+
+model WhatsAppDeliveryStatusEvent {
+  id                String   @id @default(cuid())
+  providerMessageId String
+  recipientE164     String
+  state             String
+  providerTimestamp DateTime
+  errorCode         String?
+  receivedAt        DateTime @default(now())
+  @@unique([providerMessageId, state, providerTimestamp])
+  @@index([providerMessageId, providerTimestamp])
 }

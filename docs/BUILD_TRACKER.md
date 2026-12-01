@@ -255,3 +255,23 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [ ] Meta Business/WABA verification, number ownership, phone-number registration and webhook subscription.
 - [ ] Opt-out handling, status reconciliation and independent security review.
 - [ ] Explicit owner approval before provider activation or any live send.
+
+
+## Phase 19 — WhatsApp inbox event normalization
+- [x] Add a pure normalizer for inbound text, interactive button replies and list replies from verified Meta webhook payloads.
+- [x] Normalize sent, delivered, read and failed message delivery-status events.
+- [x] Bound inbound text/profile lengths and reject malformed event identifiers/timestamps safely.
+- [x] Detect exact opt-out commands without matching ordinary sentences that merely contain words such as “stop”.
+- [x] Add unit tests for event normalization, malformed payloads, bounds and opt-out intent.
+- [x] Persist normalized inbound messages and append-only delivery-status events in the same transaction as the verified webhook receipt/outbox event.
+- [x] Enforce provider-message idempotency and status-event deduplication at PostgreSQL unique constraints.
+- [x] Persist opt-out intent as an explicit inbox attribute; do not infer buyer identity or silently grant/revoke consent.
+- [x] Add strict buyer-contact resolver: only one active contact attached to an ACTIVE buyer can match; ambiguous/unmatched senders remain unlinked.
+- [x] Apply exact opt-out transactionally across all matching WhatsApp consent records for the sender address, including shared/ambiguous buyer-contact cases, before webhook processing commits.
+- [x] Add outbound dispatch guard: exact buyer/channel/address consent must be GRANTED and any REVOKED WhatsApp consent record for that destination suppresses delivery.
+- [x] Implement SKIP LOCKED outbox claims, expiring lease tokens, stale-worker rejection, bounded exponential retry and dead-letter state.
+- [ ] Add event-type dispatch handlers, worker scheduling/monitoring and PostgreSQL concurrency integration tests.
+- [ ] Add authenticated buyer ordering conversation and explicit quote-acceptance interaction.
+- [ ] Add human handoff and idempotent message delivery-status reconciliation.
+- [ ] Full CI and independent security review before any customer-facing activation.
+- [ ] No live WhatsApp send, Meta number migration, production migration or deployment.

@@ -98,8 +98,9 @@ export async function persistBuyerQuote(
     return resultFromJson(existing.response);
   }
 
-  try {
-    return await db.$transaction(async (tx: TransactionClient) => {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await db.$transaction(async (tx: TransactionClient) => {
       await tx.idempotencyRecord.create({
         data: { scope, key: input.idempotencyKey, requestHash },
       });
@@ -224,15 +225,21 @@ export async function persistBuyerQuote(
         } },
       });
       return result;
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-  } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+        continue;
+      }
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       const raced = await db.idempotencyRecord.findUnique({
         where: { scope_key: { scope, key: input.idempotencyKey } },
       });
       if (raced?.requestHash === requestHash && raced.response) return resultFromJson(raced.response);
-      if (raced && raced.requestHash !== requestHash) throw new IdempotencyConflictError();
+        if (raced && raced.requestHash !== requestHash) throw new IdempotencyConflictError();
+      }
+      throw error;
     }
-    throw error;
   }
+  throw new Error("Buyer quote transaction retry limit exceeded");
 }

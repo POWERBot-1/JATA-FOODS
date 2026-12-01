@@ -16,8 +16,26 @@ const rawBody = Buffer.from(JSON.stringify({
       value: {
         messaging_product: "whatsapp",
         metadata: { phone_number_id: phoneNumberId, display_phone_number: "254724317010" },
-        messages: [],
-        statuses: [],
+        contacts: [{ wa_id: "254700000001", profile: { name: "Inbox Integration Buyer" } }],
+        messages: [{
+          id: "wamid.integration-inbox-1",
+          from: "254700000001",
+          timestamp: "1795881600",
+          type: "text",
+          text: { body: "Please show me fresh tomatoes" },
+        }, {
+          id: "wamid.integration-optout-1",
+          from: "254700000001",
+          timestamp: "1795881602",
+          type: "text",
+          text: { body: "STOP" },
+        }],
+        statuses: [{
+          id: "wamid.integration-out-1",
+          recipient_id: "254700000001",
+          timestamp: "1795881601",
+          status: "delivered",
+        }],
         test_nonce: Date.now(),
       },
     }],
@@ -28,6 +46,11 @@ const payloadHash = createHash("sha256").update(rawBody).digest("hex");
 
 describe.skipIf(!enabled)("PostgreSQL Meta WhatsApp webhook ingestion", () => {
   afterAll(async () => {
+    await db.whatsAppInboundMessage.deleteMany({ where: { providerMessageId: { in: ["wamid.integration-inbox-1", "wamid.integration-optout-1"] } } });
+    await db.messagingConsent.deleteMany({ where: { address: "+254700000001" } });
+    await db.buyerContact.deleteMany({ where: { phoneE164: "+254700000001" } });
+    await db.buyer.deleteMany({ where: { legalName: "WhatsApp Inbox Integration Buyer" } });
+    await db.whatsAppDeliveryStatusEvent.deleteMany({ where: { providerMessageId: "wamid.integration-out-1" } });
     await db.outboxEvent.deleteMany({ where: { aggregateType: "WHATSAPP_WEBHOOK", aggregateId: payloadHash } });
     await db.whatsAppWebhookReceipt.deleteMany({ where: { payloadHash } });
     await db.$disconnect();
@@ -52,6 +75,25 @@ describe.skipIf(!enabled)("PostgreSQL Meta WhatsApp webhook ingestion", () => {
   });
 
   it("persists the verified webhook and outbox event once, acknowledging duplicate delivery", async () => {
+    const buyer = await db.buyer.create({
+      data: {
+        legalName: "WhatsApp Inbox Integration Buyer",
+        businessType: "INTEGRATION_TEST",
+        status: "ACTIVE",
+        contacts: {
+          create: { name: "Inbox Test", phoneE164: "+254700000001", isActive: true },
+        },
+        consents: {
+          create: {
+            channel: "WHATSAPP",
+            address: "+254700000001",
+            status: "GRANTED",
+            capturedAt: new Date(),
+            source: "INTEGRATION_TEST",
+          },
+        },
+      },
+    });
     const input = {
       rawBody,
       signatureHeader: signature,
@@ -64,6 +106,21 @@ describe.skipIf(!enabled)("PostgreSQL Meta WhatsApp webhook ingestion", () => {
     expect(await db.whatsAppWebhookReceipt.count({ where: { payloadHash } })).toBe(1);
     expect(await db.outboxEvent.count({
       where: { aggregateType: "WHATSAPP_WEBHOOK", aggregateId: payloadHash },
+    })).toBe(1);
+    expect(await db.whatsAppInboundMessage.count({
+      where: { providerMessageId: { in: ["wamid.integration-inbox-1", "wamid.integration-optout-1"] } },
+    })).toBe(2);
+    expect(await db.messagingConsent.findUnique({
+      where: {
+        buyerId_channel_address: {
+          buyerId: buyer.id,
+          channel: "WHATSAPP",
+          address: "+254700000001",
+        },
+      },
+    })).toMatchObject({ status: "REVOKED", source: "WHATSAPP_INBOUND_OPT_OUT" });
+    expect(await db.whatsAppDeliveryStatusEvent.count({
+      where: { providerMessageId: "wamid.integration-out-1", state: "delivered" },
     })).toBe(1);
   });
 });
