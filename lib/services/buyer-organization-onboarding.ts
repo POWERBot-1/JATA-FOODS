@@ -149,6 +149,11 @@ export async function createPendingBuyerOrganization(
     if (!existing || existing.requestHash !== digest || !existing.response || typeof existing.response !== "object") {
       throw new BuyerOrganizationRejectedError();
     }
+    await db.$transaction(async tx => {
+      const actor = await lockStaffAuthorization(tx, input.authorization, "BUYER_MEMBER_MANAGE");
+      if (actor.role !== "OWNER") throw new BuyerOrganizationRejectedError("OWNER approval is required");
+      await assertStaffAuthorizationFresh(tx, actor);
+    });
     return existing.response as unknown as BuyerOrganizationProvisionResult;
   }
 }
