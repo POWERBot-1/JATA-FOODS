@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { assertStaffAuthorizationFresh, lockStaffAuthorization, type StaffAuthorization } from "./staff-authorization-transaction";
 import { assertOfferCapacityLedger, lockOffers, SupplierCapacityRejectedError } from "./supplier-capacity";
+import { requireVerifiedPayment } from "./payment-evidence";
 
 export class ProcurementDraftRejectedError extends Error {
   constructor(message = "Procurement draft is not authorized or eligible") {
@@ -16,10 +17,9 @@ export interface SupplierLineAssignment {
 }
 
 /**
- * Builds supplier-attributed DRAFT purchase orders for an order whose stored
- * status is PAID, with a transactional capacity hold. This does not verify
- * payment evidence, send an order, initiate procurement, or authorize spend.
- * Do not expose it without those independently reviewed boundaries.
+ * Draft creation is deliberately blocked until trusted payment evidence can
+ * be verified. The capacity mechanics below are exercised with an explicitly
+ * mocked payment boundary in synthetic tests; they do not initiate procurement.
  */
 export async function createSupplierProcurementDrafts(
   db: PrismaClient,
@@ -54,6 +54,9 @@ export async function createSupplierProcurementDrafts(
     if (!order || order.status !== "PAID" || order.currency !== "KES" || order.lines.length === 0) {
       throw new ProcurementDraftRejectedError("Only a paid KES customer order with lines may be sourced");
     }
+    // Stored order/payment state is not provider evidence. The current
+    // boundary unconditionally fails closed, including on replay.
+    await requireVerifiedPayment(tx, order.id);
 
     const supplierLines = order.lines.filter(line => line.fulfilmentMode !== "JATA_STOCK");
     if (supplierLines.length !== input.assignments.length ||

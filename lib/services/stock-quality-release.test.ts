@@ -20,7 +20,7 @@ function setup(role: "OWNER" | "PROCUREMENT" | "SUPPORT" = "PROCUREMENT") {
   stockMovement:{findMany:vi.fn().mockResolvedValue([{type:"RECEIPT",quantity:new Prisma.Decimal("10"),locationId:"loc1",reference:"receipt1"}])},
   stockReservation:{findFirst:vi.fn().mockResolvedValue(null)},
   supplierStockReceipt:{findUnique:vi.fn().mockResolvedValue({status:"ACCEPTED",supplierId:"sup1",productId:"product1",locationId:"loc1",lotCode:"lot-code",quantityMilli:10000n,
-   expiryAt:new Date(now.getTime()+86400000),temperatureMilliC:4000,reviewedAt:new Date(now.getTime()-1000),reviewedByStaffUserId:"staff1",reviewReference:"review1"})},
+   purchaseOrderLineId:null,expiryAt:new Date(now.getTime()+86400000),temperatureMilliC:4000,reviewedAt:new Date(now.getTime()-1000),reviewedByStaffUserId:"staff1",reviewReference:"review1"})},
   supplier:{findUnique:vi.fn().mockResolvedValue({id:"sup1",status:"APPROVED",foodSafetyVerified:true,foodSafetyValidUntil:new Date(now.getTime()+86400000)})},
   auditEvent:{findFirst:vi.fn().mockResolvedValue(null),findMany:vi.fn().mockResolvedValue([{actorId:"staff1",metadata:{stockLotId:"lot1"}}]),create:vi.fn()},
  };
@@ -34,6 +34,22 @@ describe("stock quality release",()=>{
   await expect(releaseQuarantinedStock(db as never,base)).resolves.toEqual({lotId:"lot1",releasedQuantityMilli:10000,status:"AVAILABLE"});
   expect(tx.stockLot.updateMany).toHaveBeenCalledWith(expect.objectContaining({where:{id:"lot1",status:"QUARANTINE",quantityReserved:0}}));
   expect(tx.auditEvent.create).toHaveBeenCalledOnce();
+ });
+ it("keeps unrelated JATA receipt references eligible",async()=>{
+  const {db,tx}=setup();
+  const lot=await tx.stockLot.findUnique();
+  tx.stockLot.findUnique.mockResolvedValue({...lot,stockOwnerType:"JATA",ownerSupplierId:null,
+   location:{...lot.location,custodianSupplierId:null}});
+  tx.supplierStockReceipt.findUnique.mockResolvedValue(null as never);
+  await expect(releaseQuarantinedStock(db as never,base)).resolves.toMatchObject({status:"AVAILABLE"});
+ });
+ it("does not accept an unlinked supplier receipt as evidence of JATA ownership",async()=>{
+  const {db,tx}=setup();
+  const lot=await tx.stockLot.findUnique();
+  tx.stockLot.findUnique.mockResolvedValue({...lot,stockOwnerType:"JATA",ownerSupplierId:null,
+   location:{...lot.location,custodianSupplierId:null}});
+  await expect(releaseQuarantinedStock(db as never,base)).rejects.toThrow("does not verify transfer to JATA ownership");
+  expect(tx.stockLot.updateMany).not.toHaveBeenCalled();
  });
  it("denies staff without quality authority",async()=>{
   const {db,tx}=setup("SUPPORT");

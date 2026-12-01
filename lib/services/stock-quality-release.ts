@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { assertStaffAuthorizationFresh, lockStaffAuthorization, type StaffAuthorization } from "./staff-authorization-transaction";
 import { isSupplierReceiptCustodyAllowed } from "./supplier-custody";
+import { requireVerifiedPayment } from "./payment-evidence";
 
 export class StockQualityRejectedError extends Error {
   constructor(message = "Stock quality release is not authorized or eligible") {
@@ -62,7 +63,7 @@ export async function releaseQuarantinedStock(
       await tx.$queryRaw`SELECT id FROM "SupplierStockReceipt" WHERE id = ${receiptReference} FOR SHARE`;
       const receipt = await tx.supplierStockReceipt.findUnique({ where: { id: receiptReference },
         select: { status: true, supplierId: true, productId: true, locationId: true, lotCode: true, quantityMilli: true,
-          expiryAt: true, temperatureMilliC: true, reviewedAt: true, reviewedByStaffUserId: true, reviewReference: true } });
+          purchaseOrderLineId: true, expiryAt: true, temperatureMilliC: true, reviewedAt: true, reviewedByStaffUserId: true, reviewReference: true } });
       if (!receipt || receipt.status !== "ACCEPTED" || receipt.supplierId !== lot.supplierId ||
           receipt.productId !== lot.productId || receipt.locationId !== lot.locationId || receipt.lotCode !== lot.lotCode ||
           !receipt.reviewedAt || receipt.reviewedAt > now || !receipt.reviewedByStaffUserId?.trim() || !receipt.reviewReference?.trim() ||
@@ -81,6 +82,18 @@ export async function releaseQuarantinedStock(
           !metadata || typeof metadata !== "object" || Array.isArray(metadata) || metadata.stockLotId !== lot.id) {
         throw new StockQualityRejectedError("Accepted supplier receipt audit does not match the quarantined lot");
       }
+      if (receipt.purchaseOrderLineId) {
+        await tx.$queryRaw`SELECT l.id FROM "PurchaseOrderLine" l JOIN "PurchaseOrder" po ON po.id = l."purchaseOrderId"
+          WHERE l.id = ${receipt.purchaseOrderLineId} FOR SHARE OF l, po`;
+        const line = await tx.purchaseOrderLine.findUnique({ where: { id: receipt.purchaseOrderLineId },
+          select: { productId: true, purchaseOrder: { select: { supplierId: true, customerOrderId: true, status: true } } } });
+        if (!line || line.productId !== lot.productId || line.purchaseOrder.supplierId !== lot.supplierId ||
+            !line.purchaseOrder.customerOrderId || !["ACKNOWLEDGED", "PARTIALLY_RECEIVED", "RECEIVED"].includes(line.purchaseOrder.status)) {
+          throw new StockQualityRejectedError("Supplier receipt purchase order is inconsistent");
+        }
+        await tx.$queryRaw`SELECT id FROM "CustomerOrder" WHERE id = ${line.purchaseOrder.customerOrderId} FOR SHARE`;
+        await requireVerifiedPayment(tx, line.purchaseOrder.customerOrderId);
+      }
       const supplier = await tx.supplier.findUnique({ where: { id: lot.ownerSupplierId },
         select: { id: true, status: true, foodSafetyVerified: true, foodSafetyValidUntil: true } });
       if (!supplier || supplier.status !== "APPROVED" || !supplier.foodSafetyVerified ||
@@ -89,8 +102,17 @@ export async function releaseQuarantinedStock(
         throw new StockQualityRejectedError("Supplier approval, food-safety or custody evidence is invalid");
       }
       supplierValidUntil = supplier.foodSafetyValidUntil;
-    } else if (lot.ownerSupplierId !== null || lot.location.custodianSupplierId !== null) {
-      throw new StockQualityRejectedError("JATA-owned stock must have no supplier owner and be in JATA-controlled custody");
+    } else {
+      if (lot.ownerSupplierId !== null || lot.location.custodianSupplierId !== null) {
+        throw new StockQualityRejectedError("JATA-owned stock must have no supplier owner and be in JATA-controlled custody");
+      }
+      // A supplier receipt does not prove transfer of legal ownership. In
+      // particular, a legacy/relabelled JATA lot must not bypass the payment
+      // gate by changing its owner type. Unrelated JATA receipt references are
+      // unaffected; any reference resolving to a supplier receipt fails closed.
+      await tx.$queryRaw`SELECT id FROM "SupplierStockReceipt" WHERE id = ${receiptReference} FOR SHARE`;
+      const supplierReceipt = await tx.supplierStockReceipt.findUnique({ where: { id: receiptReference }, select: { id: true } });
+      if (supplierReceipt) throw new StockQualityRejectedError("Supplier receipt does not verify transfer to JATA ownership");
     }
     const quantity = Number(lot.quantityReceived.toString());
     if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isSafeInteger(Math.round(quantity * 1000))) {

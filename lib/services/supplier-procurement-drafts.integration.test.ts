@@ -1,5 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+// Only the payment boundary is mocked here so the existing synthetic tests can
+// exercise capacity mechanics. These tests do not prove payment verification.
+// The separate payment-evidence-gate suite exercises the real closed boundary.
+vi.mock("./payment-evidence", () => ({ requireVerifiedPayment: vi.fn().mockResolvedValue(undefined) }));
 
 import { createDbClient } from "../db";
 import { createSupplierProcurementDrafts } from "./supplier-procurement-drafts";

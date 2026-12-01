@@ -1,6 +1,7 @@
 import { PrismaClient } from "@/generated/prisma/client";
 import { assertSupplierAuthorizationFresh, lockSupplierAuthorization, type SupplierAuthorization } from "./supplier-authorization-transaction";
 import { commitPurchaseOrderCapacity } from "./supplier-capacity";
+import { requireVerifiedPayment } from "./payment-evidence";
 
 export class SupplierOrderAcknowledgementRejectedError extends Error {
   constructor(message = "Supplier order acknowledgement is not authorized or eligible") {
@@ -19,12 +20,14 @@ export async function acknowledgeOwnPurchaseOrder(
   }
   return db.$transaction(async tx => {
     const actor = await lockSupplierAuthorization(tx, input.authorization, input.supplierId, "ORDER_ACKNOWLEDGE");
-    const [po] = await tx.$queryRaw<Array<{ id: string; supplierId: string; status: string }>>`
-      SELECT id, "supplierId", status::text AS status FROM "PurchaseOrder"
+    const [po] = await tx.$queryRaw<Array<{ id: string; supplierId: string; customerOrderId: string | null; status: string }>>`
+      SELECT id, "supplierId", "customerOrderId", status::text AS status FROM "PurchaseOrder"
       WHERE id = ${input.purchaseOrderId} FOR UPDATE`;
-    if (!po || po.supplierId !== input.supplierId || po.status !== "SENT") {
-      throw new SupplierOrderAcknowledgementRejectedError("Only this supplier's SENT purchase orders may be acknowledged");
+    if (!po || po.supplierId !== input.supplierId || po.status !== "SENT" || !po.customerOrderId) {
+      throw new SupplierOrderAcknowledgementRejectedError("Only this supplier's linked SENT purchase orders may be acknowledged");
     }
+    await tx.$queryRaw`SELECT id FROM "CustomerOrder" WHERE id = ${po.customerOrderId} FOR SHARE`;
+    await requireVerifiedPayment(tx, po.customerOrderId);
     const now = await assertSupplierAuthorizationFresh(tx, actor);
     await commitPurchaseOrderCapacity(tx, po.id, now);
     await tx.purchaseOrder.update({ where: { id: po.id }, data: { status: "ACKNOWLEDGED",

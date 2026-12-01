@@ -1,5 +1,7 @@
 # Phase D9 — supplier partial receiving and purchase-order reconciliation
 
+> **Historical phase snapshot:** superseded by [Phase E commerce integrity](PHASE_E_COMMERCE_INTEGRITY.md). PO-linked receipt advancement is currently blocked by the unverified-payment boundary; the mechanics below are exercised with that boundary mocked.
+
 Supplier receipt declarations can optionally reference a specific purchase-order line.
 
 ## Submission controls

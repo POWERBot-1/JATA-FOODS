@@ -158,8 +158,12 @@ jobs:
               npm test -- lib/services/stock-reservations.integration.test.ts || exit $?
             done
             for iteration in {1..3}; do
-              echo "Supplier procurement replay and plan contention stress iteration $iteration"
+              echo "Supplier procurement replay and plan contention stress iteration $iteration (payment boundary mocked)"
               npm test -- lib/services/supplier-procurement-drafts.integration.test.ts || exit $?
+            done
+            for iteration in {1..3}; do
+              echo "Unmocked payment evidence fail-closed iteration $iteration"
+              npm test -- lib/services/payment-evidence-gate.integration.test.ts || exit $?
             done
             # Apply independent deferred checks only to the exact throwaway CI database.
             node scripts/ci/install-commerce-integrity-guards.mjs || exit $?

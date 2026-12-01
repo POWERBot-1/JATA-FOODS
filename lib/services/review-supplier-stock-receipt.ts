@@ -2,6 +2,7 @@ import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { assertStaffAuthorizationFresh, lockStaffAuthorization, type StaffAuthorization } from "./staff-authorization-transaction";
 import { assertOfferCapacityLedger, lockOffers } from "./supplier-capacity";
 import { isSupplierReceiptCustodyAllowed } from "./supplier-custody";
+import { requireVerifiedPayment } from "./payment-evidence";
 
 export class SupplierReceiptReviewRejectedError extends Error {
   constructor(message = "Supplier receipt review is not authorized or eligible") {
@@ -84,11 +85,14 @@ export async function reviewSupplierStockReceipt(
       await tx.$queryRaw`SELECT id FROM "PurchaseOrderLine" WHERE id = ${receipt.purchaseOrderLineId} FOR UPDATE`;
       const line = await tx.purchaseOrderLine.findUnique({ where: { id: receipt.purchaseOrderLineId },
         select: { id: true, productId: true, supplierProductId: true, quantity: true, receivedQuantity: true,
-          purchaseOrder: { select: { id: true, supplierId: true, status: true } } } });
+          purchaseOrder: { select: { id: true, supplierId: true, customerOrderId: true, status: true } } } });
       if (!line || line.productId !== receipt.productId || line.purchaseOrder.supplierId !== receipt.supplierId ||
-          !line.supplierProductId || !["ACKNOWLEDGED", "PARTIALLY_RECEIVED"].includes(line.purchaseOrder.status)) {
+          !line.supplierProductId || !line.purchaseOrder.customerOrderId ||
+          !["ACKNOWLEDGED", "PARTIALLY_RECEIVED"].includes(line.purchaseOrder.status)) {
         throw new SupplierReceiptReviewRejectedError("Linked purchase order is no longer eligible for receipt acceptance");
       }
+      await tx.$queryRaw`SELECT id FROM "CustomerOrder" WHERE id = ${line.purchaseOrder.customerOrderId} FOR SHARE`;
+      await requireVerifiedPayment(tx, line.purchaseOrder.customerOrderId);
       await lockOffers(tx, [line.supplierProductId]);
       await assertOfferCapacityLedger(tx, line.supplierProductId);
       const hold = await tx.supplierCapacityReservation.findUnique({ where: { purchaseOrderId_supplierProductId: {

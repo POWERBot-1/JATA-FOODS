@@ -2,6 +2,7 @@ import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { assertSupplierAuthorizationFresh, lockSupplierAuthorization, type SupplierAuthorization } from "./supplier-authorization-transaction";
 import { assertOfferCapacityLedger, lockOffers } from "./supplier-capacity";
 import { isSupplierReceiptCustodyAllowed } from "./supplier-custody";
+import { requireVerifiedPayment } from "./payment-evidence";
 
 export class SupplierCommerceRejectedError extends Error {
   constructor(message = "Supplier commerce operation is not authorized or eligible") {
@@ -164,12 +165,14 @@ export async function submitSupplierStockReceipt(
       const line = await tx.purchaseOrderLine.findUnique({
         where: { id: input.purchaseOrderLineId },
         select: { id: true, productId: true, supplierProductId: true, quantity: true, receivedQuantity: true,
-          purchaseOrder: { select: { id: true, supplierId: true, status: true } } },
+          purchaseOrder: { select: { id: true, supplierId: true, customerOrderId: true, status: true } } },
       });
       if (!line || line.productId !== product.id || !line.supplierProductId || line.purchaseOrder.supplierId !== input.supplierId ||
-          !["ACKNOWLEDGED", "PARTIALLY_RECEIVED"].includes(line.purchaseOrder.status)) {
-        throw new SupplierCommerceRejectedError("Receipt must reference this supplier's acknowledged purchase-order line");
+          !line.purchaseOrder.customerOrderId || !["ACKNOWLEDGED", "PARTIALLY_RECEIVED"].includes(line.purchaseOrder.status)) {
+        throw new SupplierCommerceRejectedError("Receipt must reference this supplier's linked, acknowledged purchase-order line");
       }
+      await tx.$queryRaw`SELECT id FROM "CustomerOrder" WHERE id = ${line.purchaseOrder.customerOrderId} FOR SHARE`;
+      await requireVerifiedPayment(tx, line.purchaseOrder.customerOrderId);
       await lockOffers(tx, [line.supplierProductId]);
       await assertOfferCapacityLedger(tx, line.supplierProductId);
       const hold = await tx.supplierCapacityReservation.findUnique({ where: { purchaseOrderId_supplierProductId: {

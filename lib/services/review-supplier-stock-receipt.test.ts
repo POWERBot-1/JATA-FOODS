@@ -4,6 +4,8 @@ import { Prisma } from "@/generated/prisma/client";
 import { lockStaffAuthorization, assertStaffAuthorizationFresh } from "./staff-authorization-transaction";
 vi.mock("./staff-authorization-transaction", () => ({ lockStaffAuthorization: vi.fn(), assertStaffAuthorizationFresh: vi.fn() }));
 vi.mock("./supplier-capacity", () => ({ lockOffers: vi.fn(), assertOfferCapacityLedger: vi.fn() }));
+// Isolate receipt mechanics; this is not a payment-verification test.
+vi.mock("./payment-evidence", () => ({ requireVerifiedPayment: vi.fn().mockResolvedValue(undefined) }));
 
 const now = new Date("2026-11-30T12:00:00.000Z");
 const mfa = new Date(now.getTime()-60_000);
@@ -29,7 +31,7 @@ function setup(role: "OWNER" | "PROCUREMENT" | "SUPPORT" = "PROCUREMENT") {
       aggregate: vi.fn().mockResolvedValue({_sum:{quantityMilli:0n}}),
     },
     purchaseOrderLine: { findUnique: vi.fn().mockResolvedValue({ id: "pol1", productId: "product1", supplierProductId: "offer1",
-      quantity: new Prisma.Decimal(20), receivedQuantity: new Prisma.Decimal(0), purchaseOrder: { id: "po1", supplierId: "supplier1", status: "ACKNOWLEDGED" } }),
+      quantity: new Prisma.Decimal(20), receivedQuantity: new Prisma.Decimal(0), purchaseOrder: { id: "po1", supplierId: "supplier1", customerOrderId: "order1", status: "ACKNOWLEDGED" } }),
       findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     purchaseOrder: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     stockLot: { create: vi.fn().mockResolvedValue({ id: "lot1" }) },

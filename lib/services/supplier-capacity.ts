@@ -1,5 +1,6 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { assertStaffAuthorizationFresh, databaseClock, lockStaffAuthorization, type StaffAuthorization } from "./staff-authorization-transaction";
+import { requireVerifiedPayment } from "./payment-evidence";
 
 export class SupplierCapacityRejectedError extends Error {
   constructor(message = "Supplier capacity is inconsistent or unavailable") { super(message); this.name = "SupplierCapacityRejectedError"; }
@@ -129,6 +130,10 @@ export async function commitPurchaseOrderCapacity(tx: Prisma.TransactionClient, 
       holds.some(hold => hold.status !== "RESERVED" || hold.expiresAt <= now)) {
     throw new SupplierCapacityRejectedError("Purchase order has no unexpired reserved capacity");
   }
+  // Enforce the payment boundary here as well as at the supplier entrypoint:
+  // an internal caller must not commit capacity by bypassing acknowledgement.
+  await tx.$queryRaw`SELECT id FROM "CustomerOrder" WHERE id = ${po.customerOrderId} FOR SHARE`;
+  await requireVerifiedPayment(tx, po.customerOrderId);
   const expected = new Map<string, Prisma.Decimal>();
   for (const line of po.lines) {
     if (!line.supplierProductId || !line.supplierProduct || line.supplierProduct.supplierId !== po.supplierId ||
