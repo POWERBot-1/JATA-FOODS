@@ -69,6 +69,7 @@ export interface VerifiedCustomerLogin {
   token: string;
   principalId: string;
   expiresAt: Date;
+  principalStatus: "ACTIVE" | "PENDING";
 }
 export async function verifyCustomerEmailChallenge(
   db: PrismaClient,
@@ -129,7 +130,7 @@ export async function verifyCustomerEmailChallenge(
         assurance: "PASSWORDLESS_VERIFIED", authenticatedAt: now, expiresAt,
       },
     });
-    return { token, principalId: identity.principalId, expiresAt };
+    return { token, principalId: identity.principalId, expiresAt, principalStatus: identity.principal.status as "ACTIVE" | "PENDING" };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   if (!result) throw new Error("Invalid or expired code");
   return result;

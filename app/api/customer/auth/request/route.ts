@@ -5,13 +5,37 @@ import { requestCustomerEmailChallenge } from "@/lib/services/customer-email-aut
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 const json = (body: unknown, status: number) => NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
+async function readJson(request: NextRequest): Promise<Record<string, unknown> | null> {
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > 8192) return null;
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > 8192) { await reader.cancel(); return null; }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+}
 export async function POST(request: NextRequest) {
   if (!hasTrustedRequestOrigin(request)) return json({ requested: false }, 403);
   if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) return json({ requested: false }, 415);
   const ip = resolveSignedClientIp(request);
   if (!ip) return json({ requested: false }, 403);
   try {
-    const body = await request.json() as Record<string, unknown>;
+    const body = await readJson(request);
+    if (!body) return json({ requested: false }, 400);
     if (typeof body.email !== "string" || body.email.length > 254) return json({ requested: false }, 400);
     await requestCustomerEmailChallenge(db, { email: body.email, clientIp: ip });
     return json({ requested: true, message: "If the address can receive mail, a verification code has been sent." }, 202);
