@@ -93,6 +93,7 @@ export default function SupplierApplicationsPage() {
     <p style={{ letterSpacing: ".12em", fontSize: 12, fontWeight: 700 }}>JATA FOODS · PROCUREMENT</p>
     <h1 style={{ fontSize: "clamp(30px, 5vw, 44px)", marginBottom: 8 }}>Supplier applications</h1>
     <p>Review supplier applications and verify food-safety evidence. Submission does not grant supplier access or approval.</p>
+    <p><a href="/staff/catalogue/proposals" style={{ color: "#1d382b", fontWeight: 700 }}>Review supplier product proposals →</a></p>
     <p role="status" aria-live="polite">{message}</p>
     <button style={{ ...action, background: "#fff", color: "#1d382b" }} onClick={() => void refresh()}>Refresh applications</button>
     <div style={{ display: "grid", gap: 16, marginTop: 20 }}>
