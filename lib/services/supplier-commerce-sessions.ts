@@ -10,7 +10,7 @@ export interface VerifiedSupplierIdentity {
   issuer: string;
   subject: string;
   verifiedAt: Date;
-  assurance: "PASSWORDLESS_VERIFIED" | "MFA_VERIFIED" | "PHISHING_RESISTANT";
+  assurance: "PASSWORDLESS_VERIFIED" | "MFA_VERIFIED" | "PHISHING_RESISTANT" | "OIDC_VERIFIED";
 }
 
 export interface IssuedSupplierSession {
@@ -74,7 +74,7 @@ export interface ResolvedSupplierSession {
   principalId: string;
   supplierId: string;
   expiresAt: Date;
-  assurance: "PASSWORDLESS_VERIFIED" | "MFA_VERIFIED" | "PHISHING_RESISTANT";
+  assurance: "PASSWORDLESS_VERIFIED" | "MFA_VERIFIED" | "PHISHING_RESISTANT" | "OIDC_VERIFIED";
   membership: {
     membershipId: string;
     role: SupplierMembershipRole;
