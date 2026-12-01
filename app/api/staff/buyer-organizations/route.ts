@@ -36,19 +36,18 @@ export async function GET(request: NextRequest) {
   if ("response" in auth) return auth.response;
   try {
     const applications = await db.buyerMembership.findMany({
-      where: { status: "PENDING", tenant: { status: "PENDING" }, buyer: { status: "PENDING" } },
+      where: { status: "PENDING", tenant: { status: "PENDING", buyer: { status: "PENDING" } } },
       orderBy: { createdAt: "asc" },
       take: 100,
       select: {
         id: true, principalId: true, role: true, capabilities: true, createdAt: true,
-        buyer: { select: { id: true, legalName: true, tradingName: true, businessType: true, taxId: true, status: true } },
-        tenant: { select: { id: true, status: true } },
+        tenant: { select: { id: true, status: true, buyer: { select: { id: true, legalName: true, tradingName: true, businessType: true, taxId: true, status: true } } } },
       },
     });
     return json({ applications: applications.map(item => ({
       membershipId: item.id, principalId: item.principalId, role: item.role,
       capabilities: item.capabilities, createdAt: item.createdAt.toISOString(),
-      buyer: item.buyer, tenant: item.tenant,
+      buyer: item.tenant.buyer, tenant: { id: item.tenant.id, status: item.tenant.status },
     })), limit: 100 });
   } catch { return json({ error: "unavailable" }, 503); }
 }
