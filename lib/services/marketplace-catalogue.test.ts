@@ -48,7 +48,12 @@ describe("marketplace catalogue read service", () => {
         products: expect.objectContaining({
           some: expect.objectContaining({
             status: "ACTIVE",
-            prices: expect.objectContaining({ some: expect.objectContaining({ buyerId: null, isActive: true }) }),
+            prices: expect.objectContaining({
+              some: expect.objectContaining({
+                isActive: true,
+                AND: expect.arrayContaining([expect.objectContaining({ buyerId: null })]),
+              }),
+            }),
             OR: expect.arrayContaining([
               expect.objectContaining({ supplierOffers: expect.any(Object) }),
               expect.objectContaining({ stockLots: expect.any(Object) }),
