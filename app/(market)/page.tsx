@@ -8,22 +8,28 @@ import { ProductCard } from "@/components/marketplace-product-card";
 
 export const dynamic = "force-dynamic";
 
-function catalogueUrl(q: string, page = 1) {
+function catalogueUrl(q: string, category: string, page = 1) {
   const params = new URLSearchParams();
   if (q) params.set("q", q);
+  if (category) params.set("category", category);
   if (page > 1) params.set("page", String(page));
   return `/?${params.toString()}#catalogue`;
 }
-export default async function Home({ searchParams }: { searchParams: Promise<{ q?: string | string[]; page?: string | string[] }> }) {
+export default async function Home({ searchParams }: { searchParams: Promise<{ q?: string | string[]; category?: string | string[]; page?: string | string[] }> }) {
   const params = await searchParams;
   const q = typeof params.q === "string" ? params.q.trim().slice(0, 100) : "";
+  const category = typeof params.category === "string" && /^[a-z0-9-]{1,80}$/.test(params.category) ? params.category : "";
   const rawPage = typeof params.page === "string" ? Number(params.page) : 1;
   const page = Number.isSafeInteger(rawPage) && rawPage >= 1 && rawPage <= 10000 ? rawPage : 1;
   let catalogue: { items: MarketplaceProductCard[]; hasMore: boolean } | null = null;
+  let categories: Array<{ name: string; slug: string }> = [];
   if (process.env.DATABASE_URL) {
     try {
-      const [{ db }, { listMarketplaceProducts }] = await Promise.all([import("@/lib/db"), import("@/lib/services/marketplace-catalogue")]);
-      catalogue = await listMarketplaceProducts(db, { search: q, page, pageSize: 12 });
+      const [{ db }, { listMarketplaceCategories, listMarketplaceProducts }] = await Promise.all([import("@/lib/db"), import("@/lib/services/marketplace-catalogue")]);
+      [catalogue, categories] = await Promise.all([
+        listMarketplaceProducts(db, { search: q, categorySlug: category, page, pageSize: 12 }),
+        listMarketplaceCategories(db),
+      ]);
     } catch { /* No fallback prices or stock claims when the catalogue is unavailable. */ }
   }
   return (
@@ -43,8 +49,8 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ q
       <section className="section wrap" id="collections"><div className="section-head"><div><div className="overline green">THE GOOD STUFF</div><h2>Find your favourites<span>.</span></h2><p>Explore the ingredients that make a kitchen feel like yours.</p></div><a className="subtle-link" href="#catalogue">See the catalogue <span>↗</span></a></div>
         <div className="collection-grid">{collections.map((c, i) => <a key={c.name} className={`collection collection-${i}`} href={`/collections/${c.slug}`} aria-label={`Explore ${c.name}`}><div className="collection-image"><Image src={c.image} style={{ objectPosition: c.focalPoint }} alt="" fill sizes="(max-width: 640px) 80vw, (max-width: 900px) 55vw, 32vw" /><span className="image-arrow" aria-hidden="true">↗</span></div><span className="collection-no">0{i + 1} / EXPLORE</span><h3>{c.name}</h3><p>{c.detail}</p></a>)}</div><p className="photo-disclaimer">Photography is illustrative and does not represent specific products or suppliers.</p>
       </section>
-      <section className="catalogue-section" id="catalogue"><div className="wrap"><div className="section-head"><div><div className="overline green">THE MARKETPLACE</div><h2>Discover what&apos;s listed<span>.</span></h2><p>Search the published catalogue. Prices and availability can change.</p></div></div><form className="search-form" action="/#catalogue" method="get"><label htmlFor="search">Search the catalogue</label><div className="search-row"><span aria-hidden="true">⌕</span><input id="search" type="search" name="q" maxLength={100} defaultValue={q} placeholder="Try chicken, rice or eggs" /><button type="submit">Search <span>→</span></button></div></form>
-        {!catalogue ? <div className="empty"><span className="empty-star">✳</span><div><h3>The catalogue isn&apos;t available right now.</h3><p>No product, price or availability information is being invented here. Please check back later.</p></div></div> : catalogue.items.length === 0 ? <div className="empty"><span className="empty-star">✳</span><div><h3>No listings found{q ? ` for “${q}”` : " yet"}.</h3><p>Try another search or explore all published listings.</p><Link href="/#catalogue">Clear search →</Link></div></div> : <><div className="results-heading"><span>{q ? `Results for “${q}”` : "Published listings"}</span><span>Page {page}</span></div><div className="product-grid">{catalogue.items.map((p) => <ProductCard key={p.id} product={p} />)}</div><nav className="pagination" aria-label="Catalogue pages">{page > 1 && <a href={catalogueUrl(q, page - 1)}>← Previous</a>}{catalogue.hasMore && <a href={catalogueUrl(q, page + 1)}>Next →</a>}</nav></>}
+      <section className="catalogue-section" id="catalogue"><div className="wrap"><div className="section-head"><div><div className="overline green">THE MARKETPLACE</div><h2>Discover what&apos;s listed<span>.</span></h2><p>Search the published catalogue. Prices and availability can change.</p></div></div><form className="search-form" action="/#catalogue" method="get"><label htmlFor="search">Search the catalogue</label><div className="search-row"><span aria-hidden="true">⌕</span><input id="search" type="search" name="q" maxLength={100} defaultValue={q} placeholder="Try chicken, rice or eggs" /><button type="submit">Search <span>→</span></button></div><div className="catalogue-filters"><label htmlFor="category">Filter by category</label><select id="category" name="category" defaultValue={category}><option value="">All categories</option>{categories.map((item) => <option key={item.slug} value={item.slug}>{item.name}</option>)}</select>{(q || category) && <Link href="/#catalogue" className="clear-filters">Clear filters</Link>}</div></form>
+        {!catalogue ? <div className="empty"><span className="empty-star">✳</span><div><h3>The catalogue isn&apos;t available right now.</h3><p>No product, price or availability information is being invented here. Please check back later.</p></div></div> : catalogue.items.length === 0 ? <div className="empty"><span className="empty-star">✳</span><div><h3>No listings found{q ? ` for “${q}”` : " yet"}.</h3><p>Try another search or explore all published listings.</p><Link href="/#catalogue">Clear search →</Link></div></div> : <><div className="results-heading"><span>{q ? `Results for “${q}”` : "Published listings"}{category ? ` · ${categories.find((item) => item.slug === category)?.name ?? "Selected category"}` : ""}</span><span>Page {page}</span></div><div className="product-grid">{catalogue.items.map((p) => <ProductCard key={p.id} product={p} />)}</div><nav className="pagination" aria-label="Catalogue pages">{page > 1 && <a href={catalogueUrl(q, category, page - 1)}>← Previous</a>}{catalogue.hasMore && <a href={catalogueUrl(q, category, page + 1)}>Next →</a>}</nav></>}
         <p className="catalogue-note">Published standard prices only. Buyer-specific pricing and checkout are not available here. No order is placed by browsing.</p></div></section>
       <section className="journeys wrap" id="business"><div className="journey-copy"><div className="overline">FOR BUSINESSES & BIG IDEAS</div><h2>Big kitchen energy<span>.</span></h2><p>From hospitality teams to neighbourhood businesses, better meals start with a better plan. Explore the catalogue as we build a wholesale experience around your needs.</p><a href="#catalogue" className="button dark">Explore wholesale <span>↗</span></a><small>Quotes and ordering are not yet enabled.</small></div><div className="journey-image"><Image src={editorialImages.kitchenProduce.src} style={{ objectPosition: editorialImages.kitchenProduce.focalPoint }} alt={editorialImages.kitchenProduce.alt} fill sizes="(max-width: 900px) 100vw, 60vw" /><span className="editorial-label">Editorial photo · not a product photograph</span></div></section>
       <section className="retail wrap"><div><div className="overline green">FOR YOUR EVERYDAY</div><h2>For home, too<span>.</span></h2><p>Find inspiration for your table and explore everyday ingredients in the catalogue.</p></div><a href="#collections" className="outline-button">Explore everyday food <span>↗</span></a></section>
