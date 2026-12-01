@@ -22,7 +22,7 @@ Status: implementation slice committed to PR #33. CI and code review pending. No
 - Proposal unit price is a proposed public KES price. It is distinct from SupplierProduct.unitCost, which remains supplier-side cost data and is not published as the customer price.
 - No document upload or independent food-safety evidence-verification workflow is included.
 - No supplier login callback/provider or HTTP-only supplier session issuance/rotation/logout route is implemented. The supplier session issuer remains an internal primitive only, so these endpoints are not yet usable by real supplier accounts.
-- No supplier or staff UI is included in this API milestone.
+- Adds an OWNER-gated staff review workspace at `/staff/catalogue/proposals`, linked from the supplier applications page. Supplier-side workspace UI remains blocked until a reviewed supplier login callback and cookie lifecycle exist.
 - No migration, Railway deployment, production database change, WhatsApp activation, payment, payout or dispatch activation.
 
 ## Validation
