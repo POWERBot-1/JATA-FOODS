@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
+import { CUSTOMER_SESSION_COOKIE } from "@/lib/services/customer-http-auth";
 import { verifyCustomerEmailChallenge } from "@/lib/services/customer-email-auth";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const CUSTOMER_SESSION_COOKIE = "jata_customer_session";
 const json = (body: unknown, status: number) => NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
 function secureCookie(): boolean { try { return new URL(process.env.PUBLIC_BASE_URL ?? "").protocol === "https:"; } catch { return process.env.NODE_ENV === "production"; } }
 

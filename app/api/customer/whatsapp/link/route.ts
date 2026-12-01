@@ -2,7 +2,7 @@ import { randomBytes, createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { resolveCommerceSession } from "@/lib/services/commerce-sessions";
-import { CUSTOMER_SESSION_COOKIE } from "../../auth/verify/route";
+import { CUSTOMER_SESSION_COOKIE } from "@/lib/services/customer-http-auth";
 import { hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
 import { normalizeWhatsAppE164 } from "@/lib/integrations/whatsapp/cloud-api";
 export const runtime = "nodejs";

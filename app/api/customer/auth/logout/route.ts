@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { revokeCommerceSession } from "@/lib/services/commerce-sessions";
 import { hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
-import { CUSTOMER_SESSION_COOKIE } from "../verify/route";
+import { CUSTOMER_SESSION_COOKIE } from "@/lib/services/customer-http-auth";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 function secureCookie(): boolean { try { return new URL(process.env.PUBLIC_BASE_URL ?? "").protocol === "https:"; } catch { return process.env.NODE_ENV === "production"; } }
