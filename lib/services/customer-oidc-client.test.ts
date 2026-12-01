@@ -59,7 +59,7 @@ describe("customer OIDC client", () => {
     mocks.calculatePKCECodeChallenge.mockResolvedValue("challenge-value");
     mocks.buildAuthorizationUrl.mockImplementation((_client, params) => {
       const url = new URL(authorizationEndpoint);
-      for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+      for (const [key, value] of Object.entries(params as Record<string, string>)) url.searchParams.set(key, value);
       return url;
     });
     mocks.authorizationCodeGrant.mockResolvedValue({
