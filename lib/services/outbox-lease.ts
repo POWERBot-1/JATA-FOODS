@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@/generated/prisma/client";
+
+function safeOutboxErrorCode(error: unknown): string {
+  if (error instanceof Error && error.name === "UnsupportedOutboxEventError") return "UNSUPPORTED_OUTBOX_EVENT";
+  if (error instanceof Error && error.name === "WhatsAppWebhookIngestError") return "WEBHOOK_INGEST_ERROR";
+  return "OUTBOX_PROCESSING_FAILED";
+}
 
 export interface ClaimedOutboxEvent {
   id: string;
@@ -22,7 +28,26 @@ export async function claimOutboxEvents(
   const leaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1000);
   const leaseToken = randomUUID();
 
-  return db.$transaction(async (tx) => tx.$queryRaw<ClaimedOutboxEvent[]>(Prisma.sql`
+  return db.$transaction(async (tx) => {
+    // A worker can disappear after its final claim. Once that lease expires,
+    // no future claim can increment attempts; explicitly dead-letter it here.
+    await tx.outboxEvent.updateMany({
+      where: {
+        processedAt: null,
+        deadLetteredAt: null,
+        attempts: { gte: maxAttempts },
+        leaseExpiresAt: { lte: now },
+      },
+      data: {
+        deadLetteredAt: now,
+        availableAt: now,
+        lastError: "Maximum attempts exhausted after lease expiry",
+        leaseToken: null,
+        leaseExpiresAt: null,
+      },
+    });
+
+    return tx.$queryRaw<ClaimedOutboxEvent[]>(Prisma.sql`
     WITH candidates AS (
       SELECT "id"
       FROM "OutboxEvent"
@@ -43,7 +68,8 @@ export async function claimOutboxEvents(
     WHERE event."id" = candidates."id"
     RETURNING event."id", event."aggregateType", event."aggregateId",
       event."eventType", event."payload", event."attempts", event."leaseToken"
-  `));
+  `);
+  });
 }
 
 export async function completeOutboxEvent(
@@ -105,7 +131,7 @@ export async function failOutboxEvent(
       leaseExpiresAt: { gt: now },
     },
     data: {
-      lastError: (input.error instanceof Error ? input.error.message : String(input.error)).slice(0, 2000),
+      lastError: safeOutboxErrorCode(input.error),
       availableAt: deadLetter ? now : new Date(now.getTime() + delaySeconds * 1000),
       deadLetteredAt: deadLetter ? now : null,
       leaseToken: null,

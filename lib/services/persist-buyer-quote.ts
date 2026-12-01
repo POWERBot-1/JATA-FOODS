@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { buildQuoteDraft, QuoteValidationError } from "../domain/quotes";
 
 type TransactionClient = Prisma.TransactionClient;
@@ -70,7 +70,7 @@ function resultFromJson(value: Prisma.JsonValue): PersistedQuoteResult {
 }
 
 export async function persistBuyerQuote(
-  db: PrismaClient,
+  db: PrismaClient | Prisma.TransactionClient,
   input: PersistQuoteInput,
 ): Promise<PersistedQuoteResult> {
   const now = input.now ?? new Date();
@@ -98,9 +98,10 @@ export async function persistBuyerQuote(
     return resultFromJson(existing.response);
   }
 
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  const isTransactionClient = !("$transaction" in db);
+  for (let attempt = 0; attempt < (isTransactionClient ? 1 : 3); attempt += 1) {
     try {
-      return await db.$transaction(async (tx: TransactionClient) => {
+      const execute = async (tx: TransactionClient) => {
       await tx.idempotencyRecord.create({
         data: { scope, key: input.idempotencyKey, requestHash },
       });
@@ -225,13 +226,16 @@ export async function persistBuyerQuote(
         } },
       });
       return result;
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      };
+      return isTransactionClient
+        ? await execute(db as TransactionClient)
+        : await (db as PrismaClient).$transaction(execute, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && attempt < 2) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && !isTransactionClient && attempt < 2) {
         await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
         continue;
       }
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002" && !isTransactionClient) {
       const raced = await db.idempotencyRecord.findUnique({
         where: { scope_key: { scope, key: input.idempotencyKey } },
       });

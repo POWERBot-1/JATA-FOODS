@@ -6,7 +6,7 @@ import {
   isAuthAttemptBlocked,
   recordFailedAuthAttempt,
 } from "./auth-protection";
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@/generated/prisma/client";
 
 describe("TOTP moving-counter matching", () => {
   const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";

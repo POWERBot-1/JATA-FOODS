@@ -1,17 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@/generated/prisma/client";
 import { claimOutboxEvents, completeOutboxEvent, failOutboxEvent } from "./outbox-lease";
 
 describe("leased outbox processing", () => {
   it("claims work in a transaction using the SKIP LOCKED query", async () => {
     const claimed = [{ id: "event-1", attempts: 1, leaseToken: "lease-1" }];
     const queryRaw = vi.fn().mockResolvedValue(claimed);
+    const expireFinalLeases = vi.fn().mockResolvedValue({ count: 0 });
     const db = {
-      $transaction: vi.fn(async (callback: (tx: unknown) => unknown) => callback({ $queryRaw: queryRaw })),
+      $transaction: vi.fn(async (callback: (tx: unknown) => unknown) => callback({
+        $queryRaw: queryRaw,
+        outboxEvent: { updateMany: expireFinalLeases },
+      })),
     } as unknown as PrismaClient;
 
     await expect(claimOutboxEvents(db, { limit: 500, leaseSeconds: 2 })).resolves.toEqual(claimed);
     expect(db.$transaction).toHaveBeenCalledTimes(1);
+    expect(expireFinalLeases).toHaveBeenCalledTimes(1);
     expect(queryRaw).toHaveBeenCalledTimes(1);
   });
 
@@ -31,7 +36,7 @@ describe("leased outbox processing", () => {
     }));
   });
 
-  it("dead-letters after the bounded attempt limit and truncates provider errors", async () => {
+  it("dead-letters after the bounded attempt limit and stores only a safe error code", async () => {
     const findFirst = vi.fn().mockResolvedValue({ attempts: 8 });
     const updateMany = vi.fn().mockResolvedValue({ count: 1 });
     const db = { outboxEvent: { findFirst, updateMany } } as unknown as PrismaClient;
@@ -48,7 +53,7 @@ describe("leased outbox processing", () => {
       data: expect.objectContaining({
         deadLetteredAt: now,
         availableAt: now,
-        lastError: "provider failure",
+        lastError: "OUTBOX_PROCESSING_FAILED",
         leaseToken: null,
         leaseExpiresAt: null,
       }),

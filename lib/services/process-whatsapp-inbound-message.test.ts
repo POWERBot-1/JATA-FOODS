@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@/generated/prisma/client";
 import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
 
 function setup(overrides: Record<string, unknown> = {}) {
@@ -13,11 +13,16 @@ function setup(overrides: Record<string, unknown> = {}) {
     processedAt: null,
     providerTimestamp: new Date("2026-11-28T10:00:00.000Z"),
   };
+  const transactionQueryRaw = vi.fn().mockResolvedValue([]);
   const db = {
     whatsAppInboundMessage: {
       findUnique: vi.fn().mockResolvedValue(message),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
+    $transaction: vi.fn(async (callback: (tx: unknown) => unknown) => callback({
+      ...db,
+      $queryRaw: transactionQueryRaw,
+    })),
     buyerContact: { findMany: vi.fn().mockResolvedValue([]) },
     messagingConsent: { findMany: vi.fn().mockResolvedValue([]) },
     whatsAppConversation: {
@@ -26,10 +31,20 @@ function setup(overrides: Record<string, unknown> = {}) {
     },
     ...overrides,
   } as unknown as PrismaClient;
-  return { db, message };
+  return { db, message, transactionQueryRaw };
 }
 
 describe("WhatsApp buyer conversation identity and safety gates", () => {
+  it("holds a PostgreSQL transaction-scoped advisory lock for the sender while processing", async () => {
+    const { db, transactionQueryRaw } = setup();
+    await processWhatsAppInboundMessage(db, { providerMessageId: "wamid.test-1" });
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+    expect(transactionQueryRaw).toHaveBeenCalledTimes(1);
+    expect(transactionQueryRaw).toHaveBeenCalledWith(expect.objectContaining({
+      values: expect.arrayContaining(["+254700000001"]),
+    }));
+  });
+
   it("does not guess an unmatched sender identity and routes to human handoff", async () => {
     const { db } = setup();
     const result = await processWhatsAppInboundMessage(db, { providerMessageId: "wamid.test-1" });
@@ -71,7 +86,7 @@ describe("WhatsApp buyer conversation identity and safety gates", () => {
   it("marks an exact opt-out as processed without resolving identity or replying", async () => {
     const { db } = setup();
     (db.whatsAppInboundMessage.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
-      id: "inbound-1", providerMessageId: "wamid.test-1", requestsOptOut: true, processedAt: null,
+      id: "inbound-1", providerMessageId: "wamid.test-1", fromE164: "+254700000001", requestsOptOut: true, processedAt: null,
     });
     const result = await processWhatsAppInboundMessage(db, { providerMessageId: "wamid.test-1" });
     expect(result).toEqual({ outcome: "opted-out" });
@@ -101,7 +116,7 @@ describe("WhatsApp buyer conversation identity and safety gates", () => {
   it("ignores duplicate inbound processing", async () => {
     const { db } = setup();
     (db.whatsAppInboundMessage.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
-      id: "inbound-1", providerMessageId: "wamid.test-1", processedAt: new Date(),
+      id: "inbound-1", providerMessageId: "wamid.test-1", fromE164: "+254700000001", processedAt: new Date(),
     });
     await expect(processWhatsAppInboundMessage(db, { providerMessageId: "wamid.test-1" }))
       .resolves.toEqual({ outcome: "duplicate" });

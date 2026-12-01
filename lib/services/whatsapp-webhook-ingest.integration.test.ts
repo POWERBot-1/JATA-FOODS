@@ -1,10 +1,12 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
-import { PrismaClient } from "@prisma/client";
+import { createDbClient } from "../db";
 import { ingestVerifiedWhatsAppWebhook } from "./whatsapp-webhook-ingest";
+import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
+
+const db = createDbClient();
 
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1";
-const db = new PrismaClient();
 const secret = "meta-webhook-integration-secret-at-least-32-bytes";
 const phoneNumberId = "123456789012345";
 const rawBody = Buffer.from(JSON.stringify({
@@ -46,6 +48,7 @@ const payloadHash = createHash("sha256").update(rawBody).digest("hex");
 
 describe.skipIf(!enabled)("PostgreSQL Meta WhatsApp webhook ingestion", () => {
   afterAll(async () => {
+    await db.whatsAppConversation.deleteMany({ where: { senderE164: "+254700000001" } });
     await db.whatsAppInboundMessage.deleteMany({ where: { providerMessageId: { in: ["wamid.integration-inbox-1", "wamid.integration-optout-1"] } } });
     await db.messagingConsent.deleteMany({ where: { address: "+254700000001" } });
     await db.buyerContact.deleteMany({ where: { phoneE164: "+254700000001" } });
@@ -122,5 +125,18 @@ describe.skipIf(!enabled)("PostgreSQL Meta WhatsApp webhook ingestion", () => {
     expect(await db.whatsAppDeliveryStatusEvent.count({
       where: { providerMessageId: "wamid.integration-out-1", state: "delivered" },
     })).toBe(1);
+
+    // STOP is persisted before this queued ordinary message is processed.
+    await expect(processWhatsAppInboundMessage(db, {
+      providerMessageId: "wamid.integration-inbox-1",
+    })).resolves.toMatchObject({ outcome: "handoff", reason: "WHATSAPP_CONSENT_NOT_GRANTED_OR_REVOKED" });
+    const conversation = await db.whatsAppConversation.findUnique({
+      where: { senderE164: "+254700000001" },
+      select: { state: true, basket: true },
+    });
+    expect(conversation).toMatchObject({ state: "HUMAN_HANDOFF", basket: [] });
+    await expect(processWhatsAppInboundMessage(db, {
+      providerMessageId: "wamid.integration-optout-1",
+    })).resolves.toMatchObject({ outcome: "opted-out" });
   });
 });

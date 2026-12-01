@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { listMarketplaceProducts } from "./marketplace-catalogue";
 import { persistBuyerQuote } from "./persist-buyer-quote";
 import { convertAcceptedQuoteToOrder } from "./convert-buyer-quote-to-order";
@@ -41,7 +41,7 @@ function makeReference(prefix: string): string {
   return `${prefix}-${Date.now().toString(36).toUpperCase()}-${randomBytes(3).toString("hex").toUpperCase()}`;
 }
 
-async function markProcessed(db: PrismaClient, id: string, now: Date) {
+async function markProcessed(db: Prisma.TransactionClient, id: string, now: Date) {
   await db.whatsAppInboundMessage.updateMany({
     where: { id, processedAt: null },
     data: { processedAt: now, processError: null },
@@ -49,7 +49,7 @@ async function markProcessed(db: PrismaClient, id: string, now: Date) {
 }
 
 async function setHandoff(
-  db: PrismaClient,
+  db: Prisma.TransactionClient,
   input: { senderE164: string; reason: string; inboundAt: Date; now: Date },
 ) {
   await db.whatsAppConversation.upsert({
@@ -80,8 +80,8 @@ export type WhatsAppConversationProcessResult =
  * It stores a response for a future approved sender; it never sends messages.
  * Quote publication and order fulfilment remain staff-controlled.
  */
-export async function processWhatsAppInboundMessage(
-  db: PrismaClient,
+async function processWhatsAppInboundMessageUnlocked(
+  db: Prisma.TransactionClient,
   input: { providerMessageId: string; now?: Date },
 ): Promise<WhatsAppConversationProcessResult> {
   const now = input.now ?? new Date();
@@ -296,4 +296,39 @@ export async function processWhatsAppInboundMessage(
   });
   await markProcessed(db, message.id, now);
   return { outcome: "processed", response };
+}
+
+
+/**
+ * Serialize the complete inbound decision/mutation sequence for one E.164
+ * sender. The transaction-scoped advisory lock and all processor reads/writes
+ * share one PostgreSQL transaction. STOP ingestion acquires the same sender
+ * lock, serializing consent revocation against normal commands. Serializable
+ * conflicts retry the entire unit of work.
+ */
+export async function processWhatsAppInboundMessage(
+  db: PrismaClient,
+  input: { providerMessageId: string; now?: Date },
+): Promise<WhatsAppConversationProcessResult> {
+  const message = await db.whatsAppInboundMessage.findUnique({
+    where: { providerMessageId: input.providerMessageId },
+    select: { fromE164: true },
+  });
+  if (!message) throw new Error("WhatsApp inbound message was not durably ingested");
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await db.$transaction(async (tx) => {
+        await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${message.fromE164}, 0)) IS NULL`);
+        return processWhatsAppInboundMessageUnlocked(tx, input);
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new Error("WhatsApp inbound transaction retry limit exceeded");
 }

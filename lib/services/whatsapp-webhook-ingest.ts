@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import {
   JATA_FOODS_WHATSAPP_NUMBER,
   isExpectedWhatsAppWebhookPhone,
@@ -85,7 +85,13 @@ export async function ingestVerifiedWhatsAppWebhook(
       const optOutSenders = [...new Set(
         events.inbound.filter((event) => event.requestsOptOut).map((event) => event.fromE164),
       )];
+      // Use the same transaction-scoped sender lock as inbound processing.
+      // Sorting provides a stable lock acquisition order for multi-sender payloads.
+      optOutSenders.sort();
       for (const address of optOutSenders) {
+        await tx.$queryRaw(
+          Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${address}, 0)) IS NULL`,
+        );
         const capturedAt = new Date();
         await tx.messagingConsent.updateMany({
           where: { channel: "WHATSAPP", address },

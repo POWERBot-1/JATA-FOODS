@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@/generated/prisma/client";
 import { resolveWhatsAppHandoff, WhatsAppHandoffAuthorizationError } from "./resolve-whatsapp-handoff";
 
 function dbFor(actor: unknown, conversation: unknown) {
