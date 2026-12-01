@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient } from "../db";
 import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
 import { ingestVerifiedWhatsAppWebhook } from "./whatsapp-webhook-ingest";
+import { WHATSAPP_OPT_OUT_SCOPE, whatsAppOptOutKey } from "./whatsapp-consent";
 
 const db = createDbClient();
 
@@ -235,6 +236,8 @@ describe.skipIf(!enabled)("PostgreSQL WhatsApp sender serialization", () => {
       await db.buyerContact.deleteMany({ where: { buyerId: buyer.id } });
       await db.buyer.delete({ where: { id: buyer.id } });
       await db.outboxEvent.deleteMany({ where: { aggregateType: "WHATSAPP_WEBHOOK", aggregateId: payloadHash } });
+      await db.auditEvent.deleteMany({ where: { action: "WHATSAPP_INBOUND_OPT_OUT", entityId: payloadHash } });
+      await db.idempotencyRecord.deleteMany({ where: { scope: WHATSAPP_OPT_OUT_SCOPE, key: whatsAppOptOutKey(raceSender) } });
       await db.whatsAppWebhookReceipt.deleteMany({ where: { payloadHash } });
     }
   });

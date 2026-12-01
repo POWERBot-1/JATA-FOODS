@@ -10,7 +10,7 @@ import {
 import { JATA_FOODS_WHATSAPP_NUMBER, JATA_FOODS_WHATSAPP_PHONE_ID, JATA_FOODS_WHATSAPP_WABA_ID, resolveWhatsAppPhoneNumberId, resolveWhatsAppWabaId } from "../integrations/whatsapp/cloud-api";
 import { isVerifiedWhatsAppOwner, lockWhatsAppOwnerRows } from "./whatsapp-owner-authorization";
 import { hasUnreviewedWhatsAppInbound, lockWhatsAppUnhandledForSend } from "./whatsapp-unhandled-boundary";
-import { lockWhatsAppAddress } from "./whatsapp-consent";
+import { hasWhatsAppAddressOptOut, lockWhatsAppAddress } from "./whatsapp-consent";
 import { lockWhatsAppOutboundForSend, readWhatsAppOutboundControl } from "./whatsapp-outbound-control";
 
 export const WHATSAPP_SEND_AUDIT_ACTION = "WHATSAPP_TEMPLATE_SEND" as const;
@@ -109,11 +109,10 @@ function approvedNumberConfiguration(env: Record<string, string | undefined>): b
 }
 
 async function eligibility(tx: Prisma.TransactionClient, input: SendInput): Promise<RefusalReason | null> {
-  // An inbound STOP remains a durable refusal even if no buyer/contact existed
-  // when it arrived. Re-consent after STOP needs a separately reviewed workflow.
-  if (await tx.whatsAppInboundMessage.findFirst({
-    where: { fromE164: input.to, requestsOptOut: true }, select: { id: true },
-  })) return "CONSENT_NOT_GRANTED";
+  // A STOP, including one with a malformed provider ID or timestamp, remains a
+  // durable refusal even if no buyer existed or a consent row is later changed.
+  // Legacy valid STOP rows are also checked. There is no re-consent workflow.
+  if (await hasWhatsAppAddressOptOut(tx, input.to)) return "CONSENT_NOT_GRANTED";
   const consents = await tx.messagingConsent.findMany({
     where: { channel: "WHATSAPP", address: input.to },
     select: { buyerId: true, status: true },

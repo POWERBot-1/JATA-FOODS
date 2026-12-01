@@ -3,6 +3,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { createDbClient } from "../db";
 import { ingestVerifiedWhatsAppWebhook } from "./whatsapp-webhook-ingest";
 import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
+import { WHATSAPP_OPT_OUT_SCOPE, whatsAppOptOutKey } from "./whatsapp-consent";
 
 const db = createDbClient();
 
@@ -55,6 +56,8 @@ describe.skipIf(!enabled)("PostgreSQL Meta WhatsApp webhook ingestion", () => {
     await db.buyer.deleteMany({ where: { legalName: "WhatsApp Inbox Integration Buyer" } });
     await db.whatsAppDeliveryStatusEvent.deleteMany({ where: { providerMessageId: "wamid.integration-out-1" } });
     await db.outboxEvent.deleteMany({ where: { aggregateType: "WHATSAPP_WEBHOOK", aggregateId: payloadHash } });
+    await db.auditEvent.deleteMany({ where: { action: "WHATSAPP_INBOUND_OPT_OUT", entityId: payloadHash } });
+    await db.idempotencyRecord.deleteMany({ where: { scope: WHATSAPP_OPT_OUT_SCOPE, key: whatsAppOptOutKey("+254700000001") } });
     await db.whatsAppWebhookReceipt.deleteMany({ where: { payloadHash } });
     await db.$disconnect();
   });

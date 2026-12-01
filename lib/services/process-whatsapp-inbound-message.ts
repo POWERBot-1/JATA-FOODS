@@ -1,4 +1,5 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { hasWhatsAppAddressOptOut } from "./whatsapp-consent";
 
 async function markProcessed(db: Prisma.TransactionClient, id: string, now: Date) {
   await db.whatsAppInboundMessage.updateMany({
@@ -85,7 +86,8 @@ async function processWhatsAppInboundMessageUnlocked(
     where: { channel: "WHATSAPP", address: message.fromE164 },
     select: { buyerId: true, status: true },
   });
-  if (consents.some((consent) => consent.status === "REVOKED") ||
+  if (await hasWhatsAppAddressOptOut(db, message.fromE164) ||
+      consents.some((consent) => consent.status === "REVOKED") ||
       !consents.some((consent) => consent.buyerId === contact.buyerId && consent.status === "GRANTED")) {
     const reason = "WHATSAPP_CONSENT_NOT_GRANTED_OR_REVOKED";
     await setHandoff(db, { senderE164: message.fromE164, reason, inboundAt: message.providerTimestamp, now });

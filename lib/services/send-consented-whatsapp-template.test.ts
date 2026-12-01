@@ -182,6 +182,16 @@ describe("owner-authorized WhatsApp outbound template path", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it("honors an address-level opt-out without a valid inbound message row", async () => {
+    const { db, findUnique } = setup(); const fetchImpl = accepted();
+    const original = findUnique.getMockImplementation()!;
+    findUnique.mockImplementation((args) => args.where.scope_key.scope === "whatsapp.consent.address-opt-out.v1"
+      ? Promise.resolve({ id: "durable-stop" }) : original(args));
+    expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl)))
+      .toMatchObject({ state: "REFUSED", reason: "CONSENT_NOT_GRANTED" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("refuses mismatched, inactive or ambiguous buyer contacts", async () => {
     for (const contacts of [[], [{ buyerId: "buyer-2" }], [{ buyerId: "buyer-1" }, { buyerId: "buyer-2" }]]) {
       const { db, audit } = setup({ contacts }); const fetchImpl = accepted();

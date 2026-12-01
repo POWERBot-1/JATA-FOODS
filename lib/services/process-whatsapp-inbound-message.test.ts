@@ -17,6 +17,7 @@ function setup(overrides: Record<string, unknown> = {}) {
   const db = {
     whatsAppInboundMessage: {
       findUnique: vi.fn().mockResolvedValue(message),
+      findFirst: vi.fn().mockResolvedValue(null),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     $transaction: vi.fn(async (callback: (tx: unknown) => unknown) => callback({
@@ -25,6 +26,7 @@ function setup(overrides: Record<string, unknown> = {}) {
     })),
     buyerContact: { findMany: vi.fn().mockResolvedValue([]) },
     messagingConsent: { findMany: vi.fn().mockResolvedValue([]) },
+    idempotencyRecord: { findUnique: vi.fn().mockResolvedValue(null) },
     whatsAppConversation: {
       upsert: vi.fn(),
       update: vi.fn(),
@@ -93,6 +95,16 @@ describe("WhatsApp buyer conversation identity and safety gates", () => {
     });
     const result = await processWhatsAppInboundMessage(db, { providerMessageId: "wamid.test-1" });
     expect(result).toEqual({ outcome: "handoff", reason: "WHATSAPP_CONSENT_NOT_GRANTED_OR_REVOKED" });
+  });
+
+  it("honors an address-level opt-out even when a later buyer consent says granted", async () => {
+    const { db } = setup({
+      buyerContact: { findMany: vi.fn().mockResolvedValue([{ id: "contact-1", buyerId: "buyer-1" }]) },
+      messagingConsent: { findMany: vi.fn().mockResolvedValue([{ buyerId: "buyer-1", status: "GRANTED" }]) },
+      idempotencyRecord: { findUnique: vi.fn().mockResolvedValue({ id: "durable-stop" }) },
+    });
+    await expect(processWhatsAppInboundMessage(db, { providerMessageId: "wamid.test-1" }))
+      .resolves.toEqual({ outcome: "handoff", reason: "WHATSAPP_CONSENT_NOT_GRANTED_OR_REVOKED" });
   });
 
   it("marks an exact opt-out as processed without resolving identity or replying", async () => {

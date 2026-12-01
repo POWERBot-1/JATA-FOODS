@@ -166,11 +166,14 @@ endpoint is publicly reachable or subscribed at Meta.
 - Verified inbound messages and delivery/read/failure statuses are persisted. Duplicate payloads and
   provider event IDs are deduplicated; this is durable replay protection, not a timestamp-freshness
   guarantee. Unknown or unsupported senders with a usable phone are routed to human handoff without
-  creating an order. A known-phone exact STOP, UNSUBSCRIBE, CANCEL, END or QUIT remains a send refusal
-  while its inbound record is retained, even if no buyer existed when it arrived. Other wording, voice
-  notes or attachments are not automatically recognized as opt-outs and do not themselves block sends;
-  handoff depends on the inbound worker and human review. Re-consent after STOP has no implemented
-  override and requires a separately reviewed workflow; retention/deletion must preserve the opt-out boundary.
+  creating an order. An exact STOP, UNSUBSCRIBE, CANCEL, END or QUIT with a usable sender phone creates
+  an indefinite address-level refusal even when the provider ID or timestamp is malformed, or when no
+  buyer exists. Later consent changes do not override it; legacy valid inbound STOP records also refuse
+  sending. The marker is a deterministic hash of a low-entropy phone number and is **pseudonymous,
+  not anonymous**; restrict access and preserve it under any approved retention/backup policy. Other
+  wording, voice notes or attachments are not automatically recognized as opt-outs and do not themselves
+  block sends; handoff depends on the inbound worker and human review. Re-consent after STOP has no
+  implemented override and requires a separately reviewed workflow.
   Meta's [business-scoped user ID guidance](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids/)
   requires BSUID support for direct integrations and partners. If Meta omits a phone, this repository
   retains and flags the signed receipt for owner review without inventing an address, but cannot fully

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Prisma } from "@/generated/prisma/client";
 import { createDbClient } from "../db";
 import { ingestVerifiedWhatsAppWebhook } from "./whatsapp-webhook-ingest";
+import { WHATSAPP_OPT_OUT_SCOPE, whatsAppOptOutKey } from "./whatsapp-consent";
 import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
 import { closeWhatsAppHandoff, getWhatsAppHandoff, listWhatsAppHandoffs } from "./whatsapp-handoff-owner";
 import { acknowledgeUnhandledWhatsAppReceipt, getUnhandledWhatsAppReceipt, listUnhandledWhatsAppReceipts } from "./whatsapp-unhandled-owner";
@@ -167,7 +168,8 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
     if (ownsControlFixture) await db.idempotencyRecord.deleteMany({ where: { scope: WHATSAPP_CONTROL_SCOPE, key: WHATSAPP_CONTROL_KEY } });
     await db.auditEvent.deleteMany({ where: { action: WHATSAPP_SEND_AUDIT_ACTION, entityId: { in: buyerIds } } });
     await db.auditEvent.deleteMany({ where: { action: "WHATSAPP_HANDOFF_CLOSED", entityId: { in: conversationIds } } });
-    await db.auditEvent.deleteMany({ where: { action: { in: ["WHATSAPP_UNHANDLED_WEBHOOK", "WHATSAPP_UNHANDLED_REVIEWED"] }, entityId: { in: receiptHashes } } });
+    await db.auditEvent.deleteMany({ where: { action: { in: ["WHATSAPP_UNHANDLED_WEBHOOK", "WHATSAPP_UNHANDLED_REVIEWED", "WHATSAPP_INBOUND_OPT_OUT"] }, entityId: { in: receiptHashes } } });
+    await db.idempotencyRecord.deleteMany({ where: { scope: WHATSAPP_OPT_OUT_SCOPE, key: { in: addresses.map(whatsAppOptOutKey) } } });
     await db.whatsAppConversation.deleteMany({ where: { senderE164: { in: addresses } } });
     await db.idempotencyRecord.deleteMany({ where: { scope: WHATSAPP_SEND_IDEMPOTENCY_SCOPE,
       key: { in: keys.map((value) => createHash("sha256").update(value).digest("hex")) } } });
@@ -435,6 +437,61 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
     expect(await sendConsentedWhatsAppTemplate(db, input(buyer.id, to), { env: ENV, fetchImpl }))
       .toMatchObject({ state: "REFUSED", reason: "CONSENT_NOT_GRANTED" });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("durably suppresses malformed STOP from an unknown address, including after review and a later mistaken grant", async () => {
+    const to = address();
+    const secret = "synthetic-webhook-secret-at-least-32-bytes";
+    const makeBody = (nonce: string) => Buffer.from(JSON.stringify({ object: "whatsapp_business_account", entry: [{
+      id: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID, changes: [{ field: "messages", value: {
+        metadata: { phone_number_id: ENV.WHATSAPP_PHONE_NUMBER_ID, display_phone_number: "12025550100" },
+        messages: [
+          { id: `wamid.bad-time-${run}`, from: to.slice(1), timestamp: "bad", type: "text", text: { body: "STOP" } },
+          { from: to.slice(1), timestamp: "1795881700", type: "text", text: { body: "unsubscribe" } },
+        ], test_nonce: nonce,
+      } }],
+    }] }));
+    const ingest = (rawBody: Buffer) => {
+      receiptHashes.push(createHash("sha256").update(rawBody).digest("hex"));
+      return ingestVerifiedWhatsAppWebhook(db, { rawBody,
+        signatureHeader: "sha256=" + createHmac("sha256", secret).update(rawBody).digest("hex"),
+        appSecret: secret, businessPhoneE164: "+12025550100", phoneNumberId: ENV.WHATSAPP_PHONE_NUMBER_ID,
+        wabaId: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID });
+    };
+    const body = makeBody("first");
+    const hash = createHash("sha256").update(body).digest("hex");
+    const results = await Promise.all([ingest(body), ingest(body), ingest(body)]);
+    expect(results.filter((result) => result === "accepted")).toHaveLength(1);
+    expect(results.filter((result) => result === "duplicate")).toHaveLength(2);
+    expect(await db.idempotencyRecord.count({ where: { scope: WHATSAPP_OPT_OUT_SCOPE, key: whatsAppOptOutKey(to) } })).toBe(1);
+    expect(await db.whatsAppInboundMessage.count({ where: { providerMessageId: `wamid.bad-time-${run}` } })).toBe(0);
+    const audit = await db.auditEvent.findMany({ where: { action: "WHATSAPP_INBOUND_OPT_OUT", entityId: hash } });
+    expect(audit).toHaveLength(1);
+    expect(audit[0].metadata).toMatchObject({ addressCount: 1, malformedAddressCount: 1 });
+    expect(JSON.stringify(audit)).not.toContain(to);
+
+    // After the owner resolves the unhandled events, a bad later grant still
+    // cannot reactivate this address or authorize an inbound conversation.
+    const buyer = await buyerWith(to, "GRANTED");
+    const principal = { actorStaffUserId: ownerId, staffSessionId: sessionId, mfaVerifiedAt: mfaAt };
+    expect(await acknowledgeUnhandledWhatsAppReceipt(db, principal, hash, true, [to, to])).toMatchObject({ reviewed: true });
+    await db.messagingConsent.updateMany({ where: { buyerId: buyer.id, channel: "WHATSAPP", address: to }, data: { status: "GRANTED" } });
+    const fetchImpl = okFetch();
+    expect(await sendConsentedWhatsAppTemplate(db, input(buyer.id, to), { env: ENV, fetchImpl }))
+      .toMatchObject({ state: "REFUSED", reason: "CONSENT_NOT_GRANTED" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    const normalId = `wamid.after-malformed-stop-${run}`; inboundIds.push(normalId);
+    await db.whatsAppInboundMessage.create({ data: { providerMessageId: normalId, fromE164: to, kind: "text", text: "hello", providerTimestamp: new Date() } });
+    expect(await processWhatsAppInboundMessage(db, { providerMessageId: normalId }))
+      .toMatchObject({ outcome: "handoff", reason: "WHATSAPP_CONSENT_NOT_GRANTED_OR_REVOKED" });
+
+    const retry = makeBody("different-envelope");
+    expect(await ingest(retry)).toBe("accepted");
+    expect(await db.idempotencyRecord.count({ where: { scope: WHATSAPP_OPT_OUT_SCOPE, key: whatsAppOptOutKey(to) } })).toBe(1);
+    expect(await db.messagingConsent.findFirstOrThrow({ where: { buyerId: buyer.id, channel: "WHATSAPP", address: to } }))
+      .toMatchObject({ status: "REVOKED" });
+    const retryHash = createHash("sha256").update(retry).digest("hex");
+    expect(await acknowledgeUnhandledWhatsAppReceipt(db, principal, retryHash, true, [to, to])).toMatchObject({ reviewed: true });
   });
 
   it("retains missing-phone business-scoped identities for owner review without guessing an address", async () => {

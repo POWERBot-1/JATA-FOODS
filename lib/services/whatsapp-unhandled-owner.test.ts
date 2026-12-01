@@ -15,6 +15,7 @@ function setup(role = "OWNER") {
     staffUser: { findUnique: vi.fn().mockResolvedValue({ status: "ACTIVE", role, mfaEnforced: true, mfaCredential: { verifiedAt: now, enabledAt: now } }) },
     auditEvent: { findFirst: auditFind, create: auditCreate }, whatsAppWebhookReceipt: { findUnique: receiptFind },
     messagingConsent: { updateMany: consentUpdate, upsert: vi.fn() }, buyerContact: { findMany: contactsFind },
+    idempotencyRecord: { upsert: vi.fn().mockResolvedValue({}) },
     $queryRaw: queryRaw,
   };
   const db = { ...tx, $transaction: vi.fn(async (cb: (client: unknown) => unknown) => cb(tx)) } as unknown as PrismaClient;

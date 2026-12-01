@@ -112,6 +112,13 @@ export async function ingestVerifiedWhatsAppWebhook(
         await lockWhatsAppAddress(tx, address);
         await revokeWhatsAppAddressConsent(tx, address, "WHATSAPP_INBOUND_OPT_OUT", new Date());
       }
+      if (optOutSenders.length > 0) {
+        // A receipt-correlated audit contains counts only, never addresses or text.
+        await tx.auditEvent.create({ data: {
+          action: "WHATSAPP_INBOUND_OPT_OUT", entityType: "WhatsAppWebhookReceipt", entityId: payloadHash,
+          metadata: { addressCount: optOutSenders.length, malformedAddressCount: events.unhandledOptOutAddresses.length },
+        } });
+      }
 
       if (events.statuses.length > 0) {
         await tx.whatsAppDeliveryStatusEvent.createMany({
