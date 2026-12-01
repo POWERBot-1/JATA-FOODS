@@ -10,6 +10,7 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - Phase 4: `build/phase-4-catalogue-buyer-quotes`
 - Phase 5: `build/phase-5-transactional-quote-persistence`
 - Phase 6: `build/phase-6-authorization-foundation`
+- Phase 7: `build/phase-7-server-session-foundation`
 
 ## Phase 0 — repository and governance
 - [x] Independent JATA FOODS repository established.
@@ -63,6 +64,19 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [ ] Authentication provider, cryptographic server-side sessions and MFA challenge.
 - [ ] Owner-only initial bootstrap; no self-service elevation and no AI owner authority.
 - [ ] API route integration, CSRF/origin controls, request validation, rate limits and route-level authorization tests.
+
+## Phase 7 — server-side session persistence
+- [x] Staff session records with random opaque bearer token digests (SHA-256 only stored).
+- [x] Eight-hour absolute expiry, revocation and active-account checks.
+- [x] Session issuance gated by recent MFA verification and enrolled/verified MFA credential state.
+- [x] Unit tests for token hashing and MFA freshness window.
+- [x] MFA credential storage schema scaffold with explicit encrypted-secret/key-version fields.
+- [ ] Implement password credential verification with a reviewed password-hashing scheme.
+- [ ] Implement TOTP enrolment and challenge verification, backup-code hashing and encryption-key management.
+- [ ] Implement owner-only first-user bootstrap and staff invitation lifecycle.
+- [ ] Integrate Secure/HttpOnly/SameSite cookies, CSRF/origin protection and login/logout routes.
+- [ ] Add PostgreSQL integration tests for session issue, expiry, revocation and staff suspension.
+- [ ] Generate/review versioned schema migration; no persistent DB apply without approval.
 
 ## Remaining product build
 - [ ] Persisted catalogue, buyer profiles, consent, basket and order workflows.

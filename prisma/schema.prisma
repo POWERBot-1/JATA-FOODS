@@ -137,6 +137,34 @@ model StaffUser {
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   auditEvents  AuditEvent[]
+  sessions     StaffSession[]
+  mfaCredential StaffMfaCredential?
+}
+
+model StaffSession {
+  id             String   @id @default(cuid())
+  staffUserId    String
+  tokenHash      String   @unique
+  mfaVerifiedAt  DateTime
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  lastSeenAt     DateTime @default(now())
+  createdAt      DateTime @default(now())
+  staffUser      StaffUser @relation(fields: [staffUserId], references: [id], onDelete: Cascade)
+  @@index([staffUserId, expiresAt])
+  @@index([expiresAt, revokedAt])
+}
+
+model StaffMfaCredential {
+  id                 String   @id @default(cuid())
+  staffUserId        String   @unique
+  encryptedSecret    String
+  encryptionKeyVersion String
+  verifiedAt         DateTime?
+  enabledAt          DateTime?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  staffUser          StaffUser @relation(fields: [staffUserId], references: [id], onDelete: Cascade)
 }
 
 model Buyer {
