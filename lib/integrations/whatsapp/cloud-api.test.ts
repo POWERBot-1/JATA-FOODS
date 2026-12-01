@@ -80,6 +80,16 @@ describe("WhatsApp webhook account and phone routing", () => {
     expect(matches(root([entry(wabaId, [valid, foreign])]))).toBe(false);
   });
 
+  it("rejects Meta dashboard placeholder channel identifiers and numbers", () => {
+    const dashboardSample = root([entry(wabaId, [{
+      field: "messages",
+      value: { metadata: { phone_number_id: "123456123", display_phone_number: "16505551111" }, messages: [] },
+    }])]);
+    expect(matches(dashboardSample)).toBe(false);
+    const exactChannel = root([entry(wabaId, [valid])]);
+    expect(matches(exactChannel)).toBe(true);
+  });
+
   it("rejects empty, malformed and mixed unsupported callbacks", () => {
     expect(matches({})).toBe(false);
     expect(matches(root([]))).toBe(false);
