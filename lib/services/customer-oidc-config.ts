@@ -77,7 +77,7 @@ export function loadCustomerOidcConfig(
   const expectedCallback = new URL("/api/customer/oidc/callback", baseUrl.origin);
   if (callbackUrl.origin !== expectedCallback.origin ||
       callbackUrl.pathname !== expectedCallback.pathname ||
-      callbackUrl.search || callbackUrl.hash || clientId.length > 256 || /\\s/.test(clientId)) {
+      callbackUrl.search || callbackUrl.hash || clientId.length > 256 || /\s/.test(clientId)) {
     throw new CustomerOidcConfigurationError();
   }
 
