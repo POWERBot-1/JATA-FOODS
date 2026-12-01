@@ -146,11 +146,12 @@ describe("customer OIDC client", () => {
 
   it("rejects wrong issuer, missing subject, future issued-at and stale auth_time claims", async () => {
     const discovered = await discoverCustomerOidcClient();
+    const nowSeconds = Math.floor(now.getTime() / 1000);
     const invalidClaims = [
-      { iss: "https://attacker.example", sub: "subject", auth_time: 1_798_820_000, iat: 1_798_820_000 },
-      { iss: issuer, sub: " ", auth_time: 1_798_820_000, iat: 1_798_820_000 },
-      { iss: issuer, sub: "subject", auth_time: 1_798_820_000, iat: 1_798_820_100 },
-      { iss: issuer, sub: "subject", auth_time: 1_798_800_000, iat: 1_798_820_000 },
+      { iss: "https://attacker.example", sub: "subject", auth_time: nowSeconds - 120, iat: nowSeconds - 60 },
+      { iss: issuer, sub: " ", auth_time: nowSeconds - 120, iat: nowSeconds - 60 },
+      { iss: issuer, sub: "subject", auth_time: nowSeconds - 120, iat: nowSeconds + 61 },
+      { iss: issuer, sub: "subject", auth_time: nowSeconds - 601, iat: nowSeconds - 60 },
     ];
     for (const claims of invalidClaims) {
       mocks.authorizationCodeGrant.mockResolvedValueOnce({ claims: () => claims });
