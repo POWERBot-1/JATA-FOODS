@@ -138,6 +138,13 @@ enum SupplierCapability {
   BUSINESS_PROFILE_WRITE
 }
 
+enum SupplierProductProposalStatus {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  WITHDRAWN
+}
+
 enum SupplierReceiptStatus {
   PENDING_REVIEW
   ACCEPTED
@@ -346,6 +353,8 @@ model DeliverySite {
 model Supplier {
   id                     String                    @id @default(cuid())
   legalName              String
+  applicantContactName   String?
+  businessDescription    String?
   tradingName            String?
   supplierType           String
   productCategories      String[]                  @default([])
@@ -376,6 +385,7 @@ model Supplier {
   createdAt              DateTime                  @default(now())
   updatedAt              DateTime                  @updatedAt
   products               SupplierProduct[]
+  productProposals       SupplierProductProposal[]
   purchaseOrders         PurchaseOrder[]
   ownedStockLots         StockLot[] @relation("StockLotOwner")
   custodyLocations       InventoryLocation[] @relation("LocationCustodian")
@@ -397,6 +407,7 @@ model ProductCategory {
   parent    ProductCategory?  @relation("CategoryTree", fields: [parentId], references: [id])
   children  ProductCategory[] @relation("CategoryTree")
   products  Product[]
+  supplierProductProposals SupplierProductProposal[]
 }
 
 model Product {
@@ -455,6 +466,35 @@ model SupplierReferralCode {
   createdBy            StaffUser @relation(fields: [createdByStaffUserId], references: [id])
   suppliers            Supplier[]
   @@index([expiresAt, useCount])
+}
+
+model SupplierProductProposal {
+  id                    String   @id @default(cuid())
+  supplierId            String
+  submittedByPrincipalId String
+  categoryId            String
+  name                  String
+  description           String?
+  baseUnit              String
+  unitWeightKg          Decimal? @db.Decimal(10, 3)
+  packDescription       String?
+  storageType           String
+  requiresColdChain     Boolean  @default(false)
+  proposedUnitPrice     Decimal  @db.Decimal(12, 2)
+  currency              String   @default("KES")
+  minimumOrderQty       Decimal  @default(1) @db.Decimal(12, 3)
+  status                SupplierProductProposalStatus @default(PENDING_REVIEW)
+  reviewNotes           String?
+  reviewedByStaffUserId String?
+  reviewedAt            DateTime?
+  publishedProductId    String?  @unique
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  supplier              Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  submittedBy           CommercePrincipal @relation(fields: [submittedByPrincipalId], references: [id], onDelete: Restrict)
+  category              ProductCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  @@index([supplierId, status, createdAt])
+  @@index([status, createdAt])
 }
 
 model SupplierProduct {
@@ -1214,6 +1254,7 @@ model CommercePrincipal {
   whatsappIdentityLinks CommerceWhatsAppIdentity[]
   whatsappLinkChallenges CommerceWhatsAppLinkChallenge[]
   supplierMemberships SupplierMembership[]
+  supplierProductProposals SupplierProductProposal[]
   supplierStockReceipts SupplierStockReceipt[]
   supplierAuditEvents SupplierAuditEvent[]
   stockReservations StockReservation[]
