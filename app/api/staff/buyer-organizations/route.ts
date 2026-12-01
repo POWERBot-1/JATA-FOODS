@@ -32,7 +32,7 @@ async function staff(request: NextRequest, permission: "buyer:read" | "buyer:wri
 }
 
 export async function GET(request: NextRequest) {
-  const auth = await staff(request, "buyer:read");
+  const auth = await staff(request, "buyer:write");
   if ("response" in auth) return auth.response;
   try {
     const applications = await db.buyerMembership.findMany({
