@@ -38,13 +38,14 @@ export async function requestCustomerEmailChallenge(
 ): Promise<void> {
   const now = input.now ?? new Date();
   const email = normalizeCustomerEmail(input.email);
-  const ratePepper = process.env.AUTH_RATE_LIMIT_PEPPER ?? "";
+  const ratePepper = process.env.CUSTOMER_AUTH_RATE_LIMIT_HMAC_PEPPER ?? "";
+  const ipPepper = process.env.CUSTOMER_AUTH_IP_HMAC_PEPPER ?? "";
   const challengePepper = process.env.EMAIL_CHALLENGE_HMAC_PEPPER ?? "";
-  if (Buffer.byteLength(ratePepper, "utf8") < 32 || Buffer.byteLength(challengePepper, "utf8") < 32) {
+  if (Buffer.byteLength(ratePepper, "utf8") < 32 || Buffer.byteLength(ipPepper, "utf8") < 32 || Buffer.byteLength(challengePepper, "utf8") < 32) {
     throw new Error("Customer authentication is not configured");
   }
   const emailHash = hmac(`customer-email:${email}`, challengePepper);
-  const ipHash = hmac(`customer-ip:${input.clientIp}`, ratePepper);
+  const ipHash = hmac(`customer-ip:${input.clientIp}`, ipPepper);
   const emailLimit = await consumeSupplierIntakeRateLimit(db, { keyHash: hmac(`customer-email-rate:${emailHash}`, ratePepper), now });
   const ipLimit = await consumeSupplierIntakeRateLimit(db, { keyHash: hmac(`customer-ip-rate:${ipHash}`, ratePepper), now });
   if (!emailLimit.allowed || !ipLimit.allowed) throw new Error("Rate limit exceeded");

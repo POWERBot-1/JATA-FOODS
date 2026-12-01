@@ -39,7 +39,7 @@ export async function POST(request: NextRequest) {
     if (typeof body.email !== "string" || typeof body.code !== "string" || body.email.length > 254 || !/^\d{6}$/.test(body.code)) return json({ authenticated: false }, 400);
     const session = await verifyCustomerEmailChallenge(db, { email: body.email, code: body.code });
     const response = json({ authenticated: true, accountStatus: session.principalStatus, expiresAt: session.expiresAt.toISOString() }, 200);
-    response.cookies.set({ name: CUSTOMER_SESSION_COOKIE, value: session.token, httpOnly: true, secure: secureCookie(), sameSite: "lax", path: "/api/customer", expires: session.expiresAt });
+    response.cookies.set({ name: CUSTOMER_SESSION_COOKIE, value: session.token, httpOnly: true, secure: secureCookie(), sameSite: "lax", path: "/", expires: session.expiresAt });
     return response;
   } catch {
     return json({ authenticated: false, message: "Invalid or expired code." }, 401);

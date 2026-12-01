@@ -45,3 +45,26 @@ The companion SQL under `prisma/review-only/` is an additive review artifact, no
 ## Explicit boundaries
 
 Email possession is authentication, not organization authority. WhatsApp possession is channel linking, not organization authority. Buyer membership approval, capability assignment, order acceptance, financial approval and fulfilment remain independent authorization decisions.
+
+
+## Implemented HTTP contract (PR #30 draft)
+
+- `POST /api/customer/auth/request` — JSON `{ "email": "..." }`; generic 202 response; requires exact trusted Origin, signed proxy client-IP assertion and configured email delivery.
+- `POST /api/customer/auth/verify` — JSON `{ "email": "...", "code": "000000" }`; consumes the latest valid challenge atomically and sets `jata_customer_session` as an HttpOnly, Secure-on-HTTPS, SameSite=Lax cookie scoped to `/`.
+- `POST /api/customer/auth/logout` — revokes only the presented session and expires its cookie.
+- `POST /api/customer/whatsapp/link` — authenticated JSON `{ "phoneE164": "+..." }`; returns a ten-minute, single-use `LINK <token>` instruction. Send it from that exact number to the registered JATA FOODS WhatsApp business number.
+- `POST /api/customer/whatsapp/unlink` — revokes all active WhatsApp identity links belonging to the current principal.
+- Verified inbound linking occurs inside the webhook receipt transaction only after Meta HMAC signature validation and configured WABA/phone-number/business-number scoping. Link-command tokens are stored as a redacted inbound-message projection; already-consumed messages are skipped by the ordinary inbound dispatcher.
+
+### Required runtime configuration (set only in the hosting secret manager)
+
+- `RESEND_API_KEY` — Resend API key for transactional email.
+- `CUSTOMER_AUTH_EMAIL_FROM` — verified sender in `Name <address@verified-domain>` format.
+- `EMAIL_CHALLENGE_HMAC_PEPPER` — independent random secret, at least 32 UTF-8 bytes.
+- `CUSTOMER_AUTH_IP_HMAC_PEPPER` — independent random secret, at least 32 UTF-8 bytes.
+- `CUSTOMER_AUTH_RATE_LIMIT_HMAC_PEPPER` — independent random secret, at least 32 UTF-8 bytes.
+- Existing `AUTH_RATE_LIMIT_PEPPER` is deliberately not reused for customer challenge or customer IP/rate-limit digests.
+- Existing `TRUSTED_PROXY_IP_HMAC_SECRET` must be configured at the controlled proxy and the proxy must sign `x-jata-client-ip`, `x-jata-client-ip-timestamp`, and `x-jata-client-ip-signature` exactly as the existing staff-auth boundary requires.
+- Existing `PUBLIC_BASE_URL` must match the browser Origin exactly. Meta webhook secrets and account IDs remain the existing WhatsApp webhook configuration.
+
+No production secret was added, no migration was applied, and no deployment or live customer communication was performed by this implementation.

@@ -11,6 +11,6 @@ export async function POST(request: NextRequest) {
   try { await revokeCommerceSession(db, request.cookies.get(CUSTOMER_SESSION_COOKIE)?.value); }
   catch { return NextResponse.json({ loggedOut: false }, { status: 503, headers: { "Cache-Control": "no-store" } }); }
   const response = NextResponse.json({ loggedOut: true }, { headers: { "Cache-Control": "no-store" } });
-  response.cookies.set({ name: CUSTOMER_SESSION_COOKIE, value: "", httpOnly: true, secure: secureCookie(), sameSite: "lax", path: "/api/customer", expires: new Date(0) });
+  response.cookies.set({ name: CUSTOMER_SESSION_COOKIE, value: "", httpOnly: true, secure: secureCookie(), sameSite: "lax", path: "/", expires: new Date(0) });
   return response;
 }
