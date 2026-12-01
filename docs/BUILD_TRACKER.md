@@ -169,5 +169,18 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [x] Audit enrolment start and successful verification without logging or persisting plaintext secrets/codes.
 - [x] Keep the staff account PENDING; no session issuance or account activation.
 - [x] Add PostgreSQL integration tests for encrypted storage, invalid challenge, concurrent confirmation (one winner) and re-enrolment rejection.
-- [ ] Phase 12 CI pending.
+- [x] Full CI PASS: PostgreSQL service, schema validation, Prisma generation, disposable DB push, TypeScript, lint, tests and production build (run 46156318919).
 - [ ] Secret-manager provisioning, backup-code lifecycle, login route integration, browser delivery of provisioning URI and key rotation/recovery remain separate gates.
+
+
+## Phase 13 — password + TOTP login service
+- [x] Verify the scrypt password hash and enrolled TOTP challenge in one server-only authentication service.
+- [x] Enforce account and client-IP lockout buckets before password verification; count invalid password, account state, MFA and replay attempts.
+- [x] Return one generic authentication failure shape for invalid credentials, pending/suspended users and invalid MFA.
+- [x] Consume the TOTP moving counter atomically before issuing a session; reject replay.
+- [x] Issue opaque random session tokens while persisting only SHA-256 digests.
+- [x] Clear account/IP rate-limit buckets only after successful session issuance.
+- [x] Revalidate current MFA credential state during session issuance and resolution.
+- [x] Add PostgreSQL integration tests for successful two-factor login, session resolution, TOTP replay, generic password failure and pending-account denial.
+- [x] Full CI PASS: PostgreSQL service, schema validation, Prisma generation, disposable DB push, TypeScript, lint, tests and production build (run 46156670138).
+- [ ] HTTP login/logout routes, CSRF/origin validation, trusted proxy/IP handling, Secure/HttpOnly/SameSite cookie delivery, session revocation UX, and key rotation remain gated follow-up work.
