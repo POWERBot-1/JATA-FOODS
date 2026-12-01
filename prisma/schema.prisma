@@ -25,6 +25,7 @@ enum StaffCommerceCapability {
   STOCK_QUALITY
   STOCK_ADJUST
   SUPPLIER_MEMBER_MANAGE
+  BUYER_MEMBER_MANAGE
 }
 enum AccountStatus {
   PENDING
