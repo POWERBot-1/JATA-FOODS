@@ -3,6 +3,7 @@ import { createCommerceSessionToken, hashCommerceSessionToken, isCommerceSession
 import { loadSupplierMembershipContext, type SupplierMembershipCapability, type SupplierMembershipRole } from "./supplier-memberships";
 
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+export const SUPPLIER_SESSION_COOKIE = "jata_supplier_session";
 
 export interface VerifiedSupplierIdentity {
   /** Exact issuer and subject from a cryptographically verified, allow-listed identity assertion. */
