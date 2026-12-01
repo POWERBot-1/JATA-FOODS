@@ -184,3 +184,14 @@ Standalone repository: `POWERBot-1/JATA-FOODS`
 - [x] Add PostgreSQL integration tests for successful two-factor login, session resolution, TOTP replay, generic password failure and pending-account denial.
 - [x] Full CI PASS: PostgreSQL service, schema validation, Prisma generation, disposable DB push, TypeScript, lint, tests and production build (run 46156670138).
 - [ ] HTTP login/logout routes, CSRF/origin validation, trusted proxy/IP handling, Secure/HttpOnly/SameSite cookie delivery, session revocation UX, and key rotation remain gated follow-up work.
+
+
+## Phase 14 — integrated Twiga-style supply + Jumia-style marketplace architecture
+- [x] Define one integrated JATA FOODS platform: customer marketplace and supply/procurement network share one canonical order lifecycle.
+- [x] Specify marketplace discovery, categories, search, product cards, seller offers, buyer basket, checkout, tracking, reorders and verified reviews.
+- [x] Specify supplier onboarding/verification, approved offers, RFQs, landed-cost sourcing, purchase-order approval and inventory traceability.
+- [x] Define actor boundaries, tenant isolation, staff roles, customer consent and human approval gates.
+- [x] Define implementation sequence from secure HTTP auth through marketplace, supplier, procurement, inventory, delivery, WhatsApp and payment sandbox.
+- [ ] Implement and test authenticated marketplace read APIs and buyer-scoped basket/checkout.
+- [ ] Complete HTTP auth boundary and independent security review before exposing internal operations routes.
+- [ ] No production activation, persistent migration, supplier commitment, live payment, WhatsApp send, payout or deployment without explicit owner approval.
