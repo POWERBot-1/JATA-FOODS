@@ -47,13 +47,17 @@ export async function issueSupplierCommerceSession(
         mapping.principal.revokedAt || mapping.principal.suspendedAt) {
       throw new Error("Supplier identity is not eligible for a session");
     }
-    const membership = await tx.supplierMembership.findFirst({
+    const memberships = await tx.supplierMembership.findMany({
       where: { principalId: mapping.principalId, status: "ACTIVE",
         OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
         supplier: { status: "APPROVED" } },
       select: { supplierId: true },
+      take: 2,
     });
-    if (!membership) throw new Error("An active approved supplier membership is required");
+    if (memberships.length !== 1) {
+      throw new Error("Exactly one active approved supplier membership is required");
+    }
+    const membership = memberships[0];
     await tx.commerceSession.create({
       data: { principalId: mapping.principalId, tokenHash: hashCommerceSessionToken(token),
         assurance: identity.assurance, authenticatedAt: identity.verifiedAt, expiresAt },
@@ -94,18 +98,17 @@ export async function resolveSupplierCommerceSession(
       session.authenticatedAt > now || session.principal.kind !== "SUPPLIER" ||
       session.principal.status !== "ACTIVE" || session.principal.revokedAt || session.principal.suspendedAt) return null;
 
-  const membership = await loadSupplierMembershipContext(db, session.principalId, "", now);
-  // The supplier ID is intentionally not sourced from the browser. Resolve the active
-  // membership by principal, then re-check its exact supplier scope and capabilities.
-  const active = membership ?? await db.supplierMembership.findFirst({
+  // No supplier context is accepted from the browser. Until an explicit, audited
+  // context-selection flow exists, fail closed when a principal has multiple memberships.
+  const memberships = await db.supplierMembership.findMany({
     where: { principalId: session.principalId, status: "ACTIVE",
       OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
       supplier: { status: "APPROVED" } },
-    orderBy: { createdAt: "asc" },
-    select: { id: true, supplierId: true, principalId: true, role: true, capabilities: true },
+    select: { supplierId: true },
+    take: 2,
   });
-  if (!active) return null;
-  const scoped = await loadSupplierMembershipContext(db, session.principalId, active.supplierId, now);
+  if (memberships.length !== 1) return null;
+  const scoped = await loadSupplierMembershipContext(db, session.principalId, memberships[0].supplierId, now);
   if (!scoped) return null;
   return { id: session.id, principalId: session.principalId, supplierId: scoped.supplierId,
     expiresAt: session.expiresAt, assurance: session.assurance,
