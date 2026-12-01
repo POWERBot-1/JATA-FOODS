@@ -346,6 +346,8 @@ model DeliverySite {
 model Supplier {
   id                     String                    @id @default(cuid())
   legalName              String
+  applicantContactName   String?
+  businessDescription    String?
   tradingName            String?
   supplierType           String
   productCategories      String[]                  @default([])
