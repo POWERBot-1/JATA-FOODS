@@ -219,8 +219,9 @@ endpoint is publicly reachable or subscribed at Meta.
   recent MFA, the three switches, exact consent, and one unambiguous active buyer contact. It does not
   invent content or consent. The key must be reused for the **same** intent, including HTTP retries.
 - An intent and append-only attempt audit are committed before one Graph API call. Reusing the key
-  returns its prior result and never sends again. A `SENT` result means Meta accepted a message ID,
-  not that delivery occurred; inspect the persisted status callback for delivery/read/failure.
+  returns its prior result and never sends again; owner authorization is rechecked before returning
+  a stored result, including after a concurrent uniqueness conflict. A `SENT` result means Meta
+  accepted a message ID, not that delivery occurred; inspect the persisted status callback for delivery/read/failure.
 - `UNKNOWN` or `IN_PROGRESS_OR_UNKNOWN` means the message may have been accepted. Do **not** retry
   with a new key until the owner reconciles the result with Meta and decides what to do. A 5xx, HTTP
   408, timeout or incomplete 2xx is unknown. HTTP 429 and documented Meta throttling codes 4, 80007,

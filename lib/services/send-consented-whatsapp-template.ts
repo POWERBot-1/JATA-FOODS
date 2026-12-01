@@ -209,7 +209,14 @@ export async function sendConsentedWhatsAppTemplate(
         return { outcome: { state: "REFUSED", reason: "AUTHORIZATION_DENIED", auditEventId: null, replayed: false } as SendOutcome };
       }
       const existing = await tx.idempotencyRecord.findUnique({ where: unique, select: { requestHash: true, response: true } });
-      if (existing) return { outcome: readStored(existing, requestHash) };
+      if (existing) {
+        // Cached provider results can be sensitive. A session may expire while
+        // the idempotency read is in flight, even though revocation is ordered.
+        if (!await isVerifiedWhatsAppOwner(tx, input, clock())) {
+          return { outcome: { state: "REFUSED", reason: "AUTHORIZATION_DENIED", auditEventId: null, replayed: false } as SendOutcome };
+        }
+        return { outcome: readStored(existing, requestHash) };
+      }
       await lockWhatsAppOutboundForSend(tx);
       if (await readWhatsAppOutboundControl(tx) !== "ACTIVE") {
         return { outcome: { state: "DISABLED", reason: "OUTBOUND_PAUSED", auditEventId: null, replayed: false } as SendOutcome };
@@ -238,8 +245,21 @@ export async function sendConsentedWhatsAppTemplate(
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       try {
-        const existing = await db.idempotencyRecord.findUnique({ where: unique, select: { requestHash: true, response: true } });
-        if (existing) return readStored(existing, requestHash);
+        // The conflicting claim transaction has rolled back and released its
+        // owner locks. Reacquire them and reauthorize before exposing any
+        // stored result; a concurrent revocation may have committed meanwhile.
+        const replay = await db.$transaction(async (tx) => {
+          await lockWhatsAppOwnerRows(tx, input);
+          if (!await isVerifiedWhatsAppOwner(tx, input, clock())) {
+            return { state: "REFUSED", reason: "AUTHORIZATION_DENIED", auditEventId: null, replayed: false } as SendOutcome;
+          }
+          const existing = await tx.idempotencyRecord.findUnique({ where: unique, select: { requestHash: true, response: true } });
+          if (!await isVerifiedWhatsAppOwner(tx, input, clock())) {
+            return { state: "REFUSED", reason: "AUTHORIZATION_DENIED", auditEventId: null, replayed: false } as SendOutcome;
+          }
+          return existing ? readStored(existing, requestHash) : null;
+        }, { maxWait: 5000, timeout: 15_000 });
+        if (replay) return replay;
       } catch { /* fail closed */ }
     }
     return { state: "DISABLED", reason: "DATABASE_UNAVAILABLE", auditEventId: null, replayed: false };

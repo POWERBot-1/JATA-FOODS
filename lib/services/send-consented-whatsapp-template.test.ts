@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PrismaClient } from "@/generated/prisma/client";
+import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 import { sendConsentedWhatsAppTemplate, WHATSAPP_SEND_AUDIT_ACTION, type SendInput } from "./send-consented-whatsapp-template";
 
 // Every transport below is a fake; no test can reach Meta or a customer.
@@ -235,6 +235,52 @@ describe("owner-authorized WhatsApp outbound template path", () => {
     expect(await sendConsentedWhatsAppTemplate(db, { ...INPUT, templateName: "different_template" }, dependencies(fetchImpl)))
       .toMatchObject({ state: "REFUSED", reason: "IDEMPOTENCY_CONFLICT", replayed: true });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not expose a cached provider result if authorization expires during its read", async () => {
+    const { db, audit } = setup(); const fetchImpl = accepted();
+    expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl))).toMatchObject({ state: "SENT" });
+    let checks = 0;
+    const replay = await sendConsentedWhatsAppTemplate(db, INPUT, { env: ENV, fetchImpl,
+      now: () => ++checks === 1 ? NOW : new Date(NOW.getTime() + 60_000) });
+    expect(replay).toMatchObject({ state: "REFUSED", reason: "AUTHORIZATION_DENIED", auditEventId: null });
+    expect(replay).not.toHaveProperty("providerMessageId");
+    expect(fetchImpl).toHaveBeenCalledTimes(1); expect(audit).toHaveBeenCalledTimes(2);
+  });
+
+  it("reauthorizes the owner after an idempotency uniqueness conflict before returning a result", async () => {
+    for (const scenario of ["authorized", "revoked", "expired-after-read"] as const) {
+      const { db, session, audit } = setup(); const fetchImpl = accepted();
+      expect(await sendConsentedWhatsAppTemplate(db, INPUT, dependencies(fetchImpl))).toMatchObject({ state: "SENT" });
+      vi.mocked(db.$transaction).mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError("synthetic", { code: "P2002", clientVersion: "test" }));
+      if (scenario === "revoked") session.mockResolvedValue({ staffUserId: "owner-1", mfaVerifiedAt: NOW,
+        expiresAt: new Date(NOW.getTime() + 60_000), revokedAt: NOW });
+      let checks = 0;
+      const result = await sendConsentedWhatsAppTemplate(db, INPUT, { env: ENV, fetchImpl, now: () =>
+        scenario === "expired-after-read" && ++checks > 1 ? new Date(NOW.getTime() + 60_000) : NOW });
+      if (scenario === "authorized") expect(result).toMatchObject({ state: "SENT", replayed: true, providerMessageId: "wamid.synthetic" });
+      else {
+        expect(result).toMatchObject({ state: "REFUSED", reason: "AUTHORIZATION_DENIED", auditEventId: null });
+        expect(result).not.toHaveProperty("providerMessageId");
+      }
+      expect(fetchImpl).toHaveBeenCalledTimes(1); expect(audit).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("fails closed if conflict recovery cannot read the exact intent", async () => {
+    const unique = () => new Prisma.PrismaClientKnownRequestError("synthetic", { code: "P2002", clientVersion: "test" });
+    const missing = setup(); const missingFetch = accepted();
+    vi.mocked(missing.db.$transaction).mockRejectedValueOnce(unique());
+    expect(await sendConsentedWhatsAppTemplate(missing.db, INPUT, dependencies(missingFetch)))
+      .toMatchObject({ state: "DISABLED", reason: "DATABASE_UNAVAILABLE" });
+    expect(missingFetch).not.toHaveBeenCalled();
+
+    const unreadable = setup(); const fetchImpl = accepted();
+    expect(await sendConsentedWhatsAppTemplate(unreadable.db, INPUT, dependencies(fetchImpl))).toMatchObject({ state: "SENT" });
+    vi.mocked(unreadable.db.$transaction).mockRejectedValueOnce(unique()).mockRejectedValueOnce(new Error("synthetic database outage"));
+    const result = await sendConsentedWhatsAppTemplate(unreadable.db, INPUT, dependencies(fetchImpl));
+    expect(result).toMatchObject({ state: "DISABLED", reason: "DATABASE_UNAVAILABLE" });
+    expect(result).not.toHaveProperty("providerMessageId"); expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   it("records rate limits and retry-after but never retries automatically", async () => {

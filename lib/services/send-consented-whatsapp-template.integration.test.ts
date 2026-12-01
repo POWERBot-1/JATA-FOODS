@@ -448,6 +448,61 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it("rechecks session revocation after a real concurrent unique-intent conflict", async () => {
+    const to = address(); const buyer = await buyerWith(to, "GRANTED"); const intentKey = key();
+    const first = await additionalSession("unique-first"); const second = await additionalSession("unique-second");
+    const holderName = `${run}-intent-held-${sequence++}`; const firstName = `${run}-intent-a-${sequence++}`; const secondName = `${run}-intent-b-${sequence++}`;
+    const holderDb = namedDatabase(holderName); const firstDb = namedDatabase(firstName); const secondDb = namedDatabase(secondName);
+    const conflicts: string[] = [];
+    // Inject revocation only after PostgreSQL has actually rolled back the
+    // losing claim, immediately before its uniqueness-conflict recovery.
+    function revokeOnUniqueConflict(client: ReturnType<typeof namedDatabase>, staffSessionId: string) {
+      return new Proxy(client, { get(target, property, receiver) {
+        if (property !== "$transaction") return Reflect.get(target, property, receiver);
+        return async (...args: unknown[]) => {
+          try { return await Reflect.apply(target.$transaction, target, args); }
+          catch (error) {
+            if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+              conflicts.push(staffSessionId);
+              await db.staffSession.update({ where: { id: staffSessionId }, data: { revokedAt: new Date() } });
+            }
+            throw error;
+          }
+        };
+      } });
+    }
+    let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; });
+    let acquired!: () => void; const ready = new Promise<void>((resolve) => { acquired = resolve; });
+    const holding = holderDb.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${to}, 0)) IS NULL`);
+      acquired(); await held;
+    }, { timeout: 10_000 });
+    let sendingA: ReturnType<typeof sendConsentedWhatsAppTemplate> | undefined;
+    let sendingB: ReturnType<typeof sendConsentedWhatsAppTemplate> | undefined;
+    const fetchImpl = okFetch("wamid.synthetic-replay-race");
+    try {
+      expect(await Promise.race([ready.then(() => true), holding.then(() => false, () => false)])).toBe(true);
+      const holderPid = await lockHolder(to, holderName, "ExclusiveLock");
+      sendingA = sendConsentedWhatsAppTemplate(revokeOnUniqueConflict(firstDb, first.staffSessionId),
+        { ...input(buyer.id, to, intentKey), ...first }, { env: ENV, fetchImpl });
+      sendingB = sendConsentedWhatsAppTemplate(revokeOnUniqueConflict(secondDb, second.staffSessionId),
+        { ...input(buyer.id, to, intentKey), ...second }, { env: ENV, fetchImpl });
+      await Promise.all([waitForSpecificAdvisoryWait(to, firstName, holderPid), waitForSpecificAdvisoryWait(to, secondName, holderPid)]);
+      release(); await holding;
+      const results = await Promise.all([sendingA, sendingB]);
+      expect(conflicts).toHaveLength(1);
+      expect(results.filter((result) => result.state === "SENT")).toHaveLength(1);
+      const refused = results.find((result) => result.state === "REFUSED");
+      expect(refused).toMatchObject({ reason: "AUTHORIZATION_DENIED", auditEventId: null });
+      expect(refused).not.toHaveProperty("providerMessageId");
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect((await db.staffSession.findUniqueOrThrow({ where: { id: conflicts[0] } })).revokedAt).toBeInstanceOf(Date);
+    } finally {
+      release(); await Promise.allSettled([holding, ...(sendingA ? [sendingA] : []), ...(sendingB ? [sendingB] : [])]);
+      await Promise.all([holderDb.$disconnect(), firstDb.$disconnect(), secondDb.$disconnect()]);
+    }
+  }, 15_000);
+
   it("keeps an unknown outcome durable and never resends the same intent", async () => {
     const to = address(); const buyer = await buyerWith(to, "GRANTED"); const intent = input(buyer.id, to);
     const fetchImpl = vi.fn().mockRejectedValue(new Error("synthetic network failure"));
