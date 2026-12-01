@@ -284,6 +284,7 @@ model Quote {
   currency       String      @default("KES")
   subtotal       Decimal     @db.Decimal(12, 2)
   deliveryFee    Decimal     @default(0) @db.Decimal(12, 2)
+  discountTotal  Decimal     @default(0) @db.Decimal(12, 2)
   total          Decimal     @db.Decimal(12, 2)
   validUntil     DateTime?
   buyer          Buyer       @relation(fields: [buyerId], references: [id])
