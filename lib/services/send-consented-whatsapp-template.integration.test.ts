@@ -158,13 +158,23 @@ describe.skipIf(!enabled)("owner outbound sends on disposable PostgreSQL", () =>
     await db.$disconnect();
   });
 
-  it("audits owner pause, rejects a non-owner, and prevents new sends and blocks sends", async () => {
+  it("audits owner pause, blocks sends and still persists an inbound STOP", async () => {
     const principal = { actorStaffUserId: ownerId, staffSessionId: sessionId, mfaVerifiedAt: mfaAt };
     try {
       expect(await setWhatsAppOutboundControl(db, principal, { state: "PAUSED", reason: "INCIDENT" })).toMatchObject({ state: "PAUSED", changed: true });
       const to = address(); const buyer = await buyerWith(to, "GRANTED"); const fetchImpl = okFetch();
       expect(await sendConsentedWhatsAppTemplate(db, input(buyer.id, to), { env: ENV, fetchImpl })).toMatchObject({ state: "DISABLED", reason: "OUTBOUND_PAUSED" });
       expect(fetchImpl).not.toHaveBeenCalled();
+      const id = `wamid.synthetic-paused-stop-${run}`; inboundIds.push(id);
+      const rawBody = Buffer.from(JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID,
+        changes: [{ field: "messages", value: { metadata: { phone_number_id: ENV.WHATSAPP_PHONE_NUMBER_ID, display_phone_number: "12025550100" },
+          messages: [{ id, from: to.slice(1), timestamp: "1795881700", type: "text", text: { body: "STOP" } }] } }] }] }));
+      const secret = "synthetic-webhook-secret-at-least-32-bytes";
+      receiptHashes.push(createHash("sha256").update(rawBody).digest("hex"));
+      expect(await ingestVerifiedWhatsAppWebhook(db, { rawBody, signatureHeader: "sha256=" + createHmac("sha256", secret).update(rawBody).digest("hex"),
+        appSecret: secret, businessPhoneE164: "+12025550100", phoneNumberId: ENV.WHATSAPP_PHONE_NUMBER_ID, wabaId: ENV.WHATSAPP_BUSINESS_ACCOUNT_ID })).toBe("accepted");
+      expect(await db.messagingConsent.findFirst({ where: { buyerId: buyer.id, channel: "WHATSAPP", address: to }, select: { status: true } }))
+        .toMatchObject({ status: "REVOKED" });
       await db.staffUser.update({ where: { id: ownerId }, data: { role: "OPERATIONS" } });
       await expect(setWhatsAppOutboundControl(db, principal, { state: "ACTIVE", reason: "OTHER" })).rejects.toThrow("WhatsApp outbound control unavailable");
       await db.staffUser.update({ where: { id: ownerId }, data: { role: "OWNER" } });
