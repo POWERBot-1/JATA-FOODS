@@ -132,6 +132,13 @@ export async function reviewSupplierProductProposal(
     if (!proposal || proposal.status !== "PENDING_REVIEW" || proposal.publishedProductId || !clock?.now) {
       throw new SupplierProductProposalRejectedError("Proposal is no longer pending review");
     }
+    const supplierRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Supplier" WHERE id = ${proposal.supplierId} FOR UPDATE`;
+    const supplier = await tx.supplier.findUnique({ where: { id: proposal.supplierId },
+      select: { id: true, status: true, foodSafetyVerified: true, foodSafetyValidUntil: true } });
+    if (supplierRows.length !== 1 || !supplier || supplier.status !== "APPROVED" ||
+        !supplier.foodSafetyVerified || !supplier.foodSafetyValidUntil || supplier.foodSafetyValidUntil <= clock.now) {
+      throw new SupplierProductProposalRejectedError("Supplier approval or current food-safety evidence is no longer valid");
+    }
     if (input.decision === "REJECT") {
       await tx.supplierProductProposal.update({ where: { id: proposal.id }, data: {
         status: "REJECTED", reviewNotes: input.reviewNotes?.trim() || null,
