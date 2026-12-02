@@ -77,6 +77,21 @@ describe("shared commerce channel policy", () => {
       .rejects.toMatchObject({ code: "WHATSAPP_NOT_LINKED" });
   });
 
+  it("fails closed on multiple eligible tenants before filtering by capability", async () => {
+    process.env.SHARED_COMMERCE_CHANNELS_ENABLED = "true";
+    const findMany = vi.fn().mockResolvedValue([{ tenantId: "tenant-a" }, { tenantId: "tenant-b" }]);
+    const db = {
+      $queryRaw: vi.fn()
+        .mockResolvedValueOnce([{ principalId: "p", revokedAt: null }])
+        .mockResolvedValueOnce([{ transactionId: "123" }]),
+      buyerMembership: { findMany },
+    } as unknown as PrismaClient;
+    await expect(resolveWhatsAppCommerceActor(db, { senderE164: "+254700000001", capability: "ORDER_READ" }))
+      .rejects.toMatchObject({ code: "BUYER_AUTHORITY_UNAVAILABLE" });
+    expect(findMany).toHaveBeenCalledTimes(1);
+    expect(findMany.mock.calls[0][0].where).not.toHaveProperty("capabilities");
+  });
+
   it("rejects revoked WhatsApp links", async () => {
     process.env.SHARED_COMMERCE_CHANNELS_ENABLED = "true";
     const db = {
