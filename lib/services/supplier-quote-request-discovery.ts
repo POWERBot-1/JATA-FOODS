@@ -1,5 +1,7 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import type { ResolvedSupplierSession } from "./supplier-commerce-sessions";
+
+const AVAILABILITY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 import { assertOfferCapacityLedger } from "./supplier-capacity";
 import { supplierCanQuoteRequestedQuantity } from "./supplier-quote-offers";
 
@@ -108,7 +110,9 @@ export async function listSupplierQuoteRequests(
         const offer = offersByProduct.get(line.productId);
         if (!offer || line.product.status !== "ACTIVE" || line.currency !== "KES") continue;
         const remaining = capacityByOffer.get(offer.id);
-        if (!remaining) continue;
+        const availabilityFresh = Boolean(offer.lastAvailabilityConfirmedAt &&
+          offer.lastAvailabilityConfirmedAt.getTime() >= now.getTime() - AVAILABILITY_MAX_AGE_MS);
+        if (!remaining || !availabilityFresh) continue;
         const eligible = supplierCanQuoteRequestedQuantity({
           available: offer.available,
           currency: offer.currency,
