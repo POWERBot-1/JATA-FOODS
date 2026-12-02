@@ -55,6 +55,7 @@ export async function POST(request: NextRequest) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "Invalid cart input" }, 400);
   const input = body as Record<string, unknown>;
   if (typeof input.tenantId !== "string" || typeof input.productId !== "string") return json({ error: "tenantId and productId are required" }, 400);
+  if (!Number.isSafeInteger(input.expectedVersion) || Number(input.expectedVersion) < 0) return json({ error: "A non-negative expectedVersion is required" }, 400);
   try {
     return json(await setBuyerCartLine(db, token, {
       tenantId: input.tenantId,
@@ -76,6 +77,7 @@ export async function DELETE(request: NextRequest) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "Invalid cart input" }, 400);
   const input = body as Record<string, unknown>;
   if (typeof input.tenantId !== "string" || typeof input.lineId !== "string") return json({ error: "tenantId and lineId are required" }, 400);
+  if (!Number.isSafeInteger(input.expectedVersion) || Number(input.expectedVersion) < 0) return json({ error: "A non-negative expectedVersion is required" }, 400);
   try {
     return json(await removeBuyerCartLine(db, token, {
       tenantId: input.tenantId,
