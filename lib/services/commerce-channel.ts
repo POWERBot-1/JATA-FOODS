@@ -105,15 +105,20 @@ export async function resolveWebsiteCommerceActor(
  * one eligible active membership must exist for the linked principal.
  */
 export async function resolveWhatsAppCommerceActor(
-  db: Db,
+  db: Prisma.TransactionClient,
   input: { senderE164: string; capability: BuyerCapability },
 ): Promise<CommerceActor> {
   if (!sharedCommerceChannelsEnabled()) throw new CommerceChannelError("CHANNEL_DISABLED");
   let senderE164: string;
   try { senderE164 = normalizeWhatsAppE164(input.senderE164); } catch { throw new CommerceChannelError("INVALID_CHANNEL_CREDENTIAL"); }
-  const identity = await db.commerceWhatsAppIdentity.findUnique({
-    where: { phoneE164: senderE164 }, select: { principalId: true, revokedAt: true },
-  });
+  // Hold the identity row lock until the enclosing read transaction commits.
+  // Unlink updates this row; FOR SHARE makes a concurrent read serialize
+  // before unlink, or wait and observe the committed revocation.
+  const [identity] = await db.$queryRaw<Array<{ principalId: string; revokedAt: Date | null }>>`
+    SELECT "principalId", "revokedAt"
+    FROM "CommerceWhatsAppIdentity"
+    WHERE "phoneE164" = ${senderE164}
+    FOR SHARE`;
   if (!identity) throw new CommerceChannelError("WHATSAPP_NOT_LINKED");
   if (identity.revokedAt) throw new CommerceChannelError("WHATSAPP_LINK_REVOKED");
   const memberships = await db.buyerMembership.findMany({
@@ -132,7 +137,7 @@ export async function resolveWhatsAppCommerceActor(
     take: 2,
   });
   if (memberships.length !== 1) throw new CommerceChannelError("BUYER_AUTHORITY_UNAVAILABLE");
-  const actor = await resolveLinkedPrincipalActor(db as Prisma.TransactionClient, {
+  const actor = await resolveLinkedPrincipalActor(db, {
     principalId: identity.principalId, tenantId: memberships[0].tenantId, capability: input.capability,
   });
   return { ...actor, whatsappSenderE164: senderE164 };
