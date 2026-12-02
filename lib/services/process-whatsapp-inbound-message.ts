@@ -84,7 +84,7 @@ async function processWhatsAppInboundMessageUnlocked(
   // first, and the shared adapter re-locks the real membership.
   if (process.env.SHARED_COMMERCE_CHANNELS_ENABLED === "true") {
     const { executeWhatsAppSharedCommerceCommand } = await import("./whatsapp-shared-commerce");
-    const shared = await executeWhatsAppSharedCommerceCommand(db as unknown as PrismaClient, {
+    const shared = await executeWhatsAppSharedCommerceCommand(db, {
       senderE164: message.fromE164,
       text: message.text,
     });
