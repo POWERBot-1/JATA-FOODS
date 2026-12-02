@@ -45,11 +45,16 @@ export type CommerceActor = {
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
-/** WhatsApp authority locks are valid only while the same DB transaction remains open. */
-function requireWhatsAppTransaction(db: Db): Prisma.TransactionClient {
-  if (typeof (db as PrismaClient).$transaction === "function") {
-    throw new CommerceChannelError("INVALID_CHANNEL_CREDENTIAL");
-  }
+/** Verify that a row-locking statement has an enclosing transaction still open.
+ * Prisma's interactive transaction proxy may expose client methods that are
+ * absent from the static TransactionClient type, so method-presence checks
+ * are not a reliable discriminator. FOR SHARE assigns a PostgreSQL xid; an
+ * autocommitted root-client statement has no xid by the following query.
+ */
+async function requireWhatsAppTransaction(db: Db): Promise<Prisma.TransactionClient> {
+  const [scope] = await db.$queryRaw<Array<{ transactionId: string | null }>>`
+    SELECT txid_current_if_assigned()::text AS "transactionId"`;
+  if (!scope?.transactionId) throw new CommerceChannelError("INVALID_CHANNEL_CREDENTIAL");
   return db as Prisma.TransactionClient;
 }
 
@@ -127,6 +132,11 @@ export async function resolveWhatsAppCommerceActor(
     FROM "CommerceWhatsAppIdentity"
     WHERE "phoneE164" = ${senderE164}
     FOR SHARE`;
+  // A root-client query would release FOR SHARE at statement end. Require an
+  // assigned transaction id before treating the lock as an authority boundary.
+  const [scope] = await db.$queryRaw<Array<{ transactionId: string | null }>>`
+    SELECT txid_current_if_assigned()::text AS "transactionId"`;
+  if (!scope?.transactionId) throw new CommerceChannelError("INVALID_CHANNEL_CREDENTIAL");
   if (!identity) throw new CommerceChannelError("WHATSAPP_NOT_LINKED");
   if (identity.revokedAt) throw new CommerceChannelError("WHATSAPP_LINK_REVOKED");
   const memberships = await db.buyerMembership.findMany({
@@ -176,7 +186,7 @@ export async function channelCatalogue(
   input: { search?: string; categorySlug?: string; page?: number; pageSize?: number } = {},
 ) {
   requireChannelCapability(actor, "CATALOGUE_READ");
-  const tx = actor.channel === "WHATSAPP" ? requireWhatsAppTransaction(db) : null;
+  const tx = actor.channel === "WHATSAPP" ? await requireWhatsAppTransaction(db) : null;
   if (actor.channel === "WEBSITE") {
     const { listBuyerMarketplaceProducts } = await import("./marketplace-catalogue");
     return listBuyerMarketplaceProducts(db as PrismaClient, {
