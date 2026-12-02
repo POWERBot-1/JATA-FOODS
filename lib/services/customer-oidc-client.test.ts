@@ -47,6 +47,7 @@ const metadata = {
   jwks_uri: jwksUri,
   response_types_supported: ["code"],
   code_challenge_methods_supported: ["S256"],
+  id_token_signing_alg_values_supported: ["RS256"],
 };
 const client = { serverMetadata: () => metadata };
 const state = "s".repeat(43);
@@ -103,6 +104,7 @@ describe("customer OIDC client", () => {
       { jwks_uri: "https://attacker.example/jwks" },
       { response_types_supported: ["token"] },
       { code_challenge_methods_supported: ["plain"] },
+      { id_token_signing_alg_values_supported: ["HS256"] },
     ]) {
       mocks.discovery.mockResolvedValueOnce({ serverMetadata: () => ({ ...metadata, ...change }) });
       await expect(discoverCustomerOidcClient()).rejects.toThrow();
