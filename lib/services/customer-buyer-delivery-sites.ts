@@ -5,15 +5,7 @@ export class BuyerDeliverySiteInputError extends Error {
   constructor(message: string) { super(message); this.name = "BuyerDeliverySiteInputError"; }
 }
 
-export type BuyerDeliverySiteInput = {
-  label: unknown;
-  county: unknown;
-  locality: unknown;
-  addressText: unknown;
-  instructions?: unknown;
-  latitude?: unknown;
-  longitude?: unknown;
-};
+export type BuyerDeliverySiteInput = Record<string, unknown>;
 
 function boundedText(value: unknown, field: string, max: number, required = true): string | null {
   if (value === undefined || value === null || value === "") {
