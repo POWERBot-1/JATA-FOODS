@@ -34,22 +34,23 @@ function hashSnapshot(value: unknown): string {
 }
 
 function normalizeSnapshot(selection: {
-  id: string; requestId: string; offerId: string; tenantId: string; buyerId: string;
+  id: string; requestId: string; offerId: string; tenantId: string; buyerId: string; principalId: string; membershipId: string;
   currency: string; subtotal: Prisma.Decimal; selectedAt: Date;
-  request: { status: string; currency: string; lines: Array<{ productId: string; productName: string; productSku: string; quantity: Prisma.Decimal; currency: string }> };
+  request: { status: string; currency: string; tenantId: string; buyerId: string; principalId: string; membershipId: string; lines: Array<{ productId: string; productName: string; productSku: string; quantity: Prisma.Decimal; currency: string }> };
   offer: { status: string; currency: string; subtotal: Prisma.Decimal; validUntil: Date; supplierId: string;
     supplier: { status: string; foodSafetyVerified: boolean; foodSafetyEvidenceRef: string | null; foodSafetyVerifiedAt: Date | null; foodSafetyValidUntil: Date | null };
     lines: Array<{ productId: string; productName: string; productSku: string; quantity: Prisma.Decimal; unitPrice: Prisma.Decimal; lineTotal: Prisma.Decimal; minimumOrderQty: Prisma.Decimal; availableQuantity: Prisma.Decimal; currency: string; leadTimeHours: number | null;
-      supplierProduct: { available: boolean; availableQuantity: Prisma.Decimal; minimumOrderQty: Prisma.Decimal; currency: string; coldChainCapable: boolean; lastAvailabilityConfirmedAt: Date | null; priceValidUntil: Date | null };
+      supplierProduct: { supplierId: string; productId: string; available: boolean; availableQuantity: Prisma.Decimal; minimumOrderQty: Prisma.Decimal; currency: string; coldChainCapable: boolean; lastAvailabilityConfirmedAt: Date | null; priceValidUntil: Date | null };
       product: { requiresColdChain: boolean; status: string };
     }>;
   };
 }) {
   return {
     selection: { id: selection.id, requestId: selection.requestId, offerId: selection.offerId,
-      tenantId: selection.tenantId, buyerId: selection.buyerId, currency: selection.currency,
+      tenantId: selection.tenantId, buyerId: selection.buyerId, principalId: selection.principalId, membershipId: selection.membershipId, currency: selection.currency,
       subtotal: selection.subtotal.toString(), selectedAt: selection.selectedAt.toISOString() },
-    request: { status: selection.request.status, currency: selection.request.currency,
+    request: { status: selection.request.status, currency: selection.request.currency, tenantId: selection.request.tenantId,
+      buyerId: selection.request.buyerId, principalId: selection.request.principalId, membershipId: selection.request.membershipId,
       lines: selection.request.lines.map((line) => ({ productId: line.productId, productName: line.productName,
         productSku: line.productSku, quantity: line.quantity.toString(), currency: line.currency }))
         .sort((a,b) => a.productId.localeCompare(b.productId)) },
@@ -60,8 +61,8 @@ function normalizeSnapshot(selection: {
         productSku: line.productSku, quantity: line.quantity.toString(), unitPrice: line.unitPrice.toString(),
         lineTotal: line.lineTotal.toString(), minimumOrderQty: line.minimumOrderQty.toString(),
         availableQuantity: line.availableQuantity.toString(), currency: line.currency, leadTimeHours: line.leadTimeHours,
-        supplierProduct: { available: line.supplierProduct.available,
-          availableQuantity: line.supplierProduct.availableQuantity.toString(),
+        supplierProduct: { supplierId: line.supplierProduct.supplierId, productId: line.supplierProduct.productId,
+          available: line.supplierProduct.available, availableQuantity: line.supplierProduct.availableQuantity.toString(),
           minimumOrderQty: line.supplierProduct.minimumOrderQty.toString(),
           currency: line.supplierProduct.currency, coldChainCapable: line.supplierProduct.coldChainCapable,
           lastAvailabilityConfirmedAt: line.supplierProduct.lastAvailabilityConfirmedAt?.toISOString() ?? null,
@@ -113,7 +114,9 @@ export async function decideBuyerQuoteOffer(
       // Keep linkage and pending-state checks common, but apply commercial eligibility
       // gates only to approval so staff can reject expired/non-compliant/incomplete offers.
       if (selection.status !== "PENDING_REVIEW" || selection.requestId !== selection.request.id ||
-          selection.offerId !== selection.offer.id || selection.offer.requestId !== selection.requestId) {
+          selection.offerId !== selection.offer.id || selection.offer.requestId !== selection.requestId ||
+          selection.tenantId !== selection.request.tenantId || selection.buyerId !== selection.request.buyerId ||
+          selection.principalId !== selection.request.principalId || selection.membershipId !== selection.request.membershipId) {
         throw new ProcurementReviewRejectedError("UNAVAILABLE");
       }
 
@@ -147,7 +150,9 @@ export async function decideBuyerQuoteOffer(
         let computedSubtotal = new Prisma.Decimal(0);
         for (const [productId, requestLine] of requested) {
           const line = offered.get(productId);
-          if (!line || requestLine.currency !== "KES" || line.currency !== "KES" || line.supplierProduct.currency !== "KES" ||
+          if (!line || line.supplierProduct.supplierId !== offer.supplierId ||
+              line.supplierProduct.productId !== line.productId ||
+              requestLine.currency !== "KES" || line.currency !== "KES" || line.supplierProduct.currency !== "KES" ||
               line.productName !== requestLine.productName || line.productSku !== requestLine.productSku || line.product.status !== "ACTIVE" ||
               !money(line.quantity).equals(money(requestLine.quantity)) ||
               !money(line.quantity).gte(money(line.minimumOrderQty)) ||
