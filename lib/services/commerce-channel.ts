@@ -45,6 +45,14 @@ export type CommerceActor = {
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
+/** WhatsApp authority locks are valid only while the same DB transaction remains open. */
+function requireWhatsAppTransaction(db: Db): Prisma.TransactionClient {
+  if (typeof (db as PrismaClient).$transaction === "function") {
+    throw new CommerceChannelError("INVALID_CHANNEL_CREDENTIAL");
+  }
+  return db as Prisma.TransactionClient;
+}
+
 async function lockPrincipal(tx: Prisma.TransactionClient, principalId: string, tenantId: string, capability: BuyerCapability) {
   const locked = await lockBuyerPrincipalAuthorization(tx, principalId, tenantId, capability);
   await assertBuyerPrincipalAuthorizationFresh(tx, locked);
@@ -168,6 +176,7 @@ export async function channelCatalogue(
   input: { search?: string; categorySlug?: string; page?: number; pageSize?: number } = {},
 ) {
   requireChannelCapability(actor, "CATALOGUE_READ");
+  const tx = actor.channel === "WHATSAPP" ? requireWhatsAppTransaction(db) : null;
   if (actor.channel === "WEBSITE") {
     const { listBuyerMarketplaceProducts } = await import("./marketplace-catalogue");
     return listBuyerMarketplaceProducts(db as PrismaClient, {
@@ -177,13 +186,14 @@ export async function channelCatalogue(
   const { listBuyerMarketplaceProductsForLockedScope } = await import("./marketplace-catalogue");
   const now = await db.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
   if (!now[0]?.now) throw new CommerceChannelError("BUYER_AUTHORITY_UNAVAILABLE");
-  return listBuyerMarketplaceProductsForLockedScope(db as Prisma.TransactionClient, {
+  return listBuyerMarketplaceProductsForLockedScope(tx!, {
     buyerId: actor.buyerId, now: now[0].now,
   }, input);
 }
 
 export async function channelCart(db: Db, actor: CommerceActor) {
   requireChannelCapability(actor, "CART_READ");
+  const tx = actor.channel === "WHATSAPP" ? requireWhatsAppTransaction(db) : null;
   if (actor.channel === "WEBSITE") {
     const { getBuyerCart } = await import("./customer-buyer-cart");
     return getBuyerCart(db as PrismaClient, actor.websiteSessionToken!, actor.tenantId);
@@ -191,7 +201,7 @@ export async function channelCart(db: Db, actor: CommerceActor) {
   const { getBuyerCartForLockedScope } = await import("./customer-buyer-cart");
   const now = await db.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
   if (!now[0]?.now) throw new CommerceChannelError("BUYER_AUTHORITY_UNAVAILABLE");
-  return getBuyerCartForLockedScope(db as Prisma.TransactionClient, {
+  return getBuyerCartForLockedScope(tx!, {
     tenantId: actor.tenantId, buyerId: actor.buyerId,
     principalId: actor.principalId, membershipId: actor.membershipId, now: now[0].now,
   });
@@ -199,21 +209,23 @@ export async function channelCart(db: Db, actor: CommerceActor) {
 
 export async function channelOrders(db: Db, actor: CommerceActor, orderNumber?: string) {
   requireChannelCapability(actor, "ORDER_READ");
+  const tx = actor.channel === "WHATSAPP" ? requireWhatsAppTransaction(db) : null;
   if (actor.channel === "WEBSITE") {
     const { getBuyerOrders } = await import("./customer-buyer-orders");
     return getBuyerOrders(db as PrismaClient, actor.websiteSessionToken!, actor.tenantId, orderNumber);
   }
   const { getBuyerOrdersForLockedScope } = await import("./customer-buyer-orders");
-  return getBuyerOrdersForLockedScope(db as Prisma.TransactionClient, actor.buyerId, orderNumber);
+  return getBuyerOrdersForLockedScope(tx!, actor.buyerId, orderNumber);
 }
 
 export async function channelQuoteRequests(db: Db, actor: CommerceActor) {
   requireChannelCapability(actor, "ORDER_READ");
+  const tx = actor.channel === "WHATSAPP" ? requireWhatsAppTransaction(db) : null;
   if (actor.channel === "WEBSITE") {
     const { listBuyerQuoteRequests } = await import("./customer-buyer-quote-requests");
     return listBuyerQuoteRequests(db as PrismaClient, actor.websiteSessionToken!, actor.tenantId);
   }
-  const { listBuyerQuoteRequestsForPrincipal } = await import("./customer-buyer-quote-requests");
+  const { listBuyerQuoteRequestsForLockedScope } = await import("./customer-buyer-quote-requests");
   return listBuyerQuoteRequestsForPrincipal(db as PrismaClient, {
     tenantId: actor.tenantId, principalId: actor.principalId,
   });
