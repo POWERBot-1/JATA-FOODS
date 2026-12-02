@@ -1,21 +1,21 @@
 # Phase 26D.1 — customer OIDC runtime boundary
 
-**Status:** implementation added; awaiting exact-head CI and security review.
+**Status:** implementation added; exact-head CI and local cryptographic integration are being verified.
 **Parent:** Phase 26D preflight PR #37.
 **Release state:** OPEN / DRAFT. Provider remains disabled unless explicitly configured. No Cognito user pool, app client, client secret, provider account, callback registration, Railway variable, production migration or deployment has been configured.
 
 ## Implemented
 
 - Exact pinned runtime dependency: `openid-client@6.9.1`; package manifest and npm lockfile are updated together.
-- Server-side OIDC discovery from the configured issuer identifier only.
-- Public-client authentication method `none`, authorization-code flow and PKCE S256.
+- Server-side OIDC discovery from the configured issuer identifier only; the exact issuer must also be present in the existing `CUSTOMER_IDENTITY_TRUSTED_ISSUERS` allow-list.
+- Public-client authentication method `none`, authorization-code flow, PKCE S256 and RS256-only ID-token signing.
 - Discovery issuer, authorization endpoint, token endpoint and JWKS URI must exactly match the deployment's explicit configuration.
 - Provider metadata must advertise authorization-code response and PKCE S256.
 - Authorization requests include exact callback, `openid` scope, random state, random nonce, PKCE S256 and `max_age=600`.
 - Five-minute one-time login transaction. State and browser-binding values are SHA-256 digests only; nonce and PKCE verifier are AES-256-GCM encrypted at rest with a dedicated 32-byte server-only key.
 - OIDC start is limited to five attempts per signed client IP per 15-minute window using a dedicated HMAC pepper; rate-limit storage contains only a keyed digest.
 - Callback atomically consumes the transaction before provider error handling or code exchange. Wrong-browser, expired, replayed and malformed state is rejected.
-- The OIDC client performs authorization-code exchange and ID-token validation. The wrapper requires exact issuer, non-empty subject, valid issued-at and a recent authentication time; if a Cognito `token_use` claim is present it must equal `id`.
+- The OIDC client performs authorization-code exchange and ID-token validation with explicit RS256 ID-token signing and non-repudiation signature checks enabled. The wrapper requires exact issuer, non-empty subject, valid issued-at and a recent authentication time; if a Cognito `token_use` claim is present it must equal `id`.
 - Only an existing immutable `(issuer, subject)` mapping for an ACTIVE CUSTOMER principal can receive a JATA session. No email/phone/profile claim is used for identity matching or linking.
 - Session records persist only the existing opaque-token SHA-256 digest. The raw token is delivered once in the existing HttpOnly/Secure/SameSite=Lax customer session cookie. OIDC sessions use a distinct `OIDC_VERIFIED` assurance value.
 - A review-only SQL file accompanies the additive Prisma model and enum change.
@@ -23,7 +23,8 @@
 ## Required environment configuration — NOT SET
 
 - `CUSTOMER_OIDC_ENABLED=true`
-- `CUSTOMER_OIDC_ISSUER`
+- `CUSTOMER_OIDC_ISSUER` — must exactly match one entry in `CUSTOMER_IDENTITY_TRUSTED_ISSUERS`
+- `CUSTOMER_IDENTITY_TRUSTED_ISSUERS` — existing server-side comma-separated trusted issuer allow-list
 - `CUSTOMER_OIDC_CLIENT_ID` — public client; no client secret is used by this implementation
 - `CUSTOMER_OIDC_AUTHORIZATION_ENDPOINT`
 - `CUSTOMER_OIDC_TOKEN_ENDPOINT`
