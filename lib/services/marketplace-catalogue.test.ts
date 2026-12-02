@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { PrismaClient } from "@/generated/prisma/client";
-import { listMarketplaceCategories, listMarketplaceProducts } from "./marketplace-catalogue";
+const buyerAuthorizationMocks = vi.hoisted(() => ({ lock: vi.fn() }));
+vi.mock("./buyer-authorization-transaction", () => ({ lockBuyerAuthorization: buyerAuthorizationMocks.lock }));
+
+import { listBuyerMarketplaceProducts, listMarketplaceCategories, listMarketplaceProducts } from "./marketplace-catalogue";
 
 const now = new Date("2026-11-28T12:00:00.000Z");
 
@@ -148,4 +151,43 @@ describe("marketplace catalogue read service", () => {
     expect(findMany).toHaveBeenCalledTimes(1);
   });
 
+});
+
+
+describe("authenticated buyer marketplace catalogue", () => {
+  it("uses the authenticated tenant and prefers the buyer-specific KES price", async () => {
+    buyerAuthorizationMocks.lock.mockResolvedValueOnce({
+      tenant: { id: "tenant-1", buyerId: "buyer-1" },
+      checkedAt: now,
+    });
+    const findMany = vi.fn().mockResolvedValue([productRow()]);
+    const db = {
+      $transaction: (callback: (tx: unknown) => unknown) => callback({ product: { findMany } }),
+    } as unknown as PrismaClient;
+    const result = await listBuyerMarketplaceProducts(db, {
+      tenantId: "tenant-1", sessionToken: "opaque-session-token",
+    });
+    expect(buyerAuthorizationMocks.lock).toHaveBeenCalledWith(
+      expect.anything(), "opaque-session-token", "tenant-1", undefined, "CATALOGUE_READ",
+    );
+    expect(findMany.mock.calls[0][0].where.prices.some.OR).toEqual([
+      { buyerId: "buyer-1" }, { buyerId: null },
+    ]);
+    expect(findMany.mock.calls[0][0].where.prices.some.currency).toBe("KES");
+    expect(result.items[0].price).toEqual({
+      unitPrice: "610.00", currency: "KES", minimumQty: "5",
+    });
+  });
+
+  it("fails closed when the current buyer membership cannot be authorized", async () => {
+    buyerAuthorizationMocks.lock.mockRejectedValueOnce(new Error("membership revoked"));
+    const findMany = vi.fn();
+    const db = {
+      $transaction: (callback: (tx: unknown) => unknown) => callback({ product: { findMany } }),
+    } as unknown as PrismaClient;
+    await expect(listBuyerMarketplaceProducts(db, {
+      tenantId: "tenant-1", sessionToken: "opaque-session-token",
+    })).rejects.toThrow("membership revoked");
+    expect(findMany).not.toHaveBeenCalled();
+  });
 });
