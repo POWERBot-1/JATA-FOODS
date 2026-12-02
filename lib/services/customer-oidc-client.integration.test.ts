@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import { generateKeyPairSync, sign as signJwt } from "node:crypto";
+import { generateKeyPairSync, randomBytes, sign as signJwt } from "node:crypto";
 import * as oidc from "openid-client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -53,7 +53,7 @@ async function createLogin(overrides: Record<string, unknown> = {}) {
   const nonce = oidc.randomNonce();
   const codeVerifier = oidc.randomPKCECodeVerifier();
   const codeChallenge = await oidc.calculatePKCECodeChallenge(codeVerifier);
-  expectedCode = `code-${Math.random().toString(36).slice(2)}`;
+  expectedCode = `code-${randomBytes(16).toString("hex")}`;
   expectedCodeVerifier = codeVerifier;
   signatureMode = "valid";
   const now = Math.floor(Date.now() / 1000);
