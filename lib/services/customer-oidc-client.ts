@@ -26,7 +26,12 @@ export async function discoverCustomerOidcClient(): Promise<DiscoveredCustomerOi
     const client = await oidc.discovery(
       new URL(settings.issuer),
       settings.clientId,
-      undefined,
+      {
+        id_token_signed_response_alg: "RS256",
+        token_endpoint_auth_method: "none",
+        response_types: ["code"],
+        require_auth_time: true,
+      },
       oidc.None(),
       { timeout: 10, execute: [oidc.enableNonRepudiationChecks] },
     );
