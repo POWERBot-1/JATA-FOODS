@@ -92,7 +92,7 @@ describe.skipIf(!enabled)("shared website/WhatsApp commerce channel on disposabl
   it("uses the same buyer-scoped catalogue and cart on both channels", async () => {
     process.env.SHARED_COMMERCE_CHANNELS_ENABLED = "true";
     const website = await resolveWebsiteCommerceActor(db, { sessionToken: token, tenantId: ids.tenant, capability: "CATALOGUE_READ" });
-    const whatsapp = await resolveWhatsAppCommerceActor(db, { senderE164: sender, capability: "CATALOGUE_READ" });
+    const whatsapp = await db.$transaction((tx) => resolveWhatsAppCommerceActor(tx, { senderE164: sender, capability: "CATALOGUE_READ" }));
     expect(whatsapp).toMatchObject({ channel: "WHATSAPP", principalId: ids.principal, tenantId: ids.tenant, buyerId: ids.buyer });
     expect(whatsapp.websiteSessionToken).toBeNull();
 
@@ -114,7 +114,7 @@ describe.skipIf(!enabled)("shared website/WhatsApp commerce channel on disposabl
 
   it("serves order tracking from the same buyer scope and rejects unknown orders", async () => {
     process.env.SHARED_COMMERCE_CHANNELS_ENABLED = "true";
-    const actor = await resolveWhatsAppCommerceActor(db, { senderE164: sender, capability: "ORDER_READ" });
+    const actor = await db.$transaction((tx) => resolveWhatsAppCommerceActor(tx, { senderE164: sender, capability: "ORDER_READ" }));
     const orders = await channelOrders(db, actor);
     const list = Array.isArray(orders) ? orders : [orders];
     expect(list).toHaveLength(1);
@@ -126,7 +126,7 @@ describe.skipIf(!enabled)("shared website/WhatsApp commerce channel on disposabl
 
   it("blocks mutations over WhatsApp and never mints authority from the link", async () => {
     process.env.SHARED_COMMERCE_CHANNELS_ENABLED = "true";
-    const actor = await resolveWhatsAppCommerceActor(db, { senderE164: sender, capability: "CART_READ" });
+    const actor = await db.$transaction((tx) => resolveWhatsAppCommerceActor(tx, { senderE164: sender, capability: "CART_READ" }));
     expect(() => requireWebsiteStepUp(actor)).toThrow(CommerceChannelError);
     expect(actor.websiteSessionToken).toBeNull();
     for (const text of ["ADD SKU 1", "QUOTE", "SITES", "ACCEPT JQ-123 1", "CHECKOUT"]) {
