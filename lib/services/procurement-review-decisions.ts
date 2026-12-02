@@ -101,58 +101,63 @@ export async function decideBuyerQuoteOffer(
 
       const existing = await tx.procurementReviewDecision.findUnique({ where: { selectionId: selection.id } });
       if (existing) {
-        if (existing.decision === input.decision && existing.reasonCode === input.reasonCode &&
-            (existing.explanation ?? "") === (input.explanation ?? "")) {
+        const normalizedExplanation = input.explanation?.trim() || null;
+      if (existing.decision === input.decision && existing.reasonCode === input.reasonCode &&
+            (existing.explanation ?? null) === normalizedExplanation) {
           return { decisionId: existing.id, decisionNumber: existing.decisionNumber, decision: existing.decision,
             selectionId: selection.id, decidedAt: existing.decidedAt, snapshotHash: existing.snapshotHash, idempotent: true };
         }
         throw new ProcurementReviewRejectedError("CONFLICT");
       }
+      // Rejection is a control outcome, not an assertion that the offer is eligible.
+      // Keep linkage and pending-state checks common, but apply commercial eligibility
+      // gates only to approval so staff can reject expired/non-compliant/incomplete offers.
       if (selection.status !== "PENDING_REVIEW" || selection.requestId !== selection.request.id ||
-          selection.offerId !== selection.offer.id || selection.offer.requestId !== selection.requestId ||
-          selection.offer.supplier.status !== "APPROVED" || !selection.offer.supplier.foodSafetyVerified ||
-          !selection.offer.supplier.foodSafetyEvidenceRef || !selection.offer.supplier.foodSafetyVerifiedAt || !selection.offer.supplier.foodSafetyValidUntil) {
+          selection.offerId !== selection.offer.id || selection.offer.requestId !== selection.requestId) {
         throw new ProcurementReviewRejectedError("UNAVAILABLE");
       }
 
       const decidedAt = await assertStaffAuthorizationFresh(tx, actor);
       const offer = selection.offer;
       const supplier = offer.supplier;
-      if (offer.status !== "SUBMITTED" || offer.validUntil <= decidedAt ||
-          !supplier.foodSafetyVerifiedAt || !supplier.foodSafetyValidUntil ||
-          supplier.foodSafetyVerifiedAt > decidedAt || supplier.foodSafetyValidUntil <= decidedAt ||
-          offer.currency !== "KES" || selection.currency !== "KES" || selection.request.currency !== "KES" ||
-          selection.request.status === "WITHDRAWN" || selection.request.status === "CLOSED") {
-        throw new ProcurementReviewRejectedError("UNAVAILABLE");
-      }
-
-      const requested = new Map(selection.request.lines.map((line) => [line.productId, line]));
-      const offered = new Map(offer.lines.map((line) => [line.productId, line]));
-      if (requested.size === 0 || requested.size !== offered.size) throw new ProcurementReviewRejectedError("UNAVAILABLE");
-      let computedSubtotal = new Prisma.Decimal(0);
-      for (const [productId, requestLine] of requested) {
-        const line = offered.get(productId);
-        if (!line || requestLine.currency !== "KES" || line.currency !== "KES" || line.supplierProduct.currency !== "KES" ||
-            line.productName !== requestLine.productName || line.productSku !== requestLine.productSku || line.product.status !== "ACTIVE" ||
-            !money(line.quantity).equals(money(requestLine.quantity)) ||
-            !money(line.quantity).gte(money(line.minimumOrderQty)) ||
-            !money(line.quantity).gte(money(line.supplierProduct.minimumOrderQty)) ||
-            !money(line.quantity).lte(money(line.availableQuantity)) ||
-            !line.supplierProduct.available ||
-            !money(line.quantity).lte(money(line.supplierProduct.availableQuantity)) ||
-            !line.supplierProduct.lastAvailabilityConfirmedAt ||
-            line.supplierProduct.lastAvailabilityConfirmedAt > decidedAt ||
-            decidedAt.getTime() - line.supplierProduct.lastAvailabilityConfirmedAt.getTime() > AVAILABILITY_MAX_AGE_MS ||
-            !line.supplierProduct.priceValidUntil || line.supplierProduct.priceValidUntil <= decidedAt ||
-            (line.product.requiresColdChain && !line.supplierProduct.coldChainCapable) ||
-            !money(line.lineTotal).equals(money(line.quantity).mul(money(line.unitPrice)))) {
+      if (input.decision === "APPROVED") {
+        if (offer.status !== "SUBMITTED" || offer.validUntil <= decidedAt ||
+            supplier.status !== "APPROVED" || !supplier.foodSafetyVerified ||
+            !supplier.foodSafetyEvidenceRef || !supplier.foodSafetyVerifiedAt || !supplier.foodSafetyValidUntil ||
+            supplier.foodSafetyVerifiedAt > decidedAt || supplier.foodSafetyValidUntil <= decidedAt ||
+            offer.currency !== "KES" || selection.currency !== "KES" || selection.request.currency !== "KES" ||
+            selection.request.status === "WITHDRAWN" || selection.request.status === "CLOSED") {
           throw new ProcurementReviewRejectedError("UNAVAILABLE");
         }
-        computedSubtotal = computedSubtotal.add(money(line.lineTotal));
-      }
-      if (!computedSubtotal.equals(money(offer.subtotal)) ||
-          !money(offer.subtotal).equals(money(selection.subtotal))) {
-        throw new ProcurementReviewRejectedError("UNAVAILABLE");
+
+        const requested = new Map(selection.request.lines.map((line) => [line.productId, line]));
+        const offered = new Map(offer.lines.map((line) => [line.productId, line]));
+        if (requested.size === 0 || requested.size !== offered.size) throw new ProcurementReviewRejectedError("UNAVAILABLE");
+        let computedSubtotal = new Prisma.Decimal(0);
+        for (const [productId, requestLine] of requested) {
+          const line = offered.get(productId);
+          if (!line || requestLine.currency !== "KES" || line.currency !== "KES" || line.supplierProduct.currency !== "KES" ||
+              line.productName !== requestLine.productName || line.productSku !== requestLine.productSku || line.product.status !== "ACTIVE" ||
+              !money(line.quantity).equals(money(requestLine.quantity)) ||
+              !money(line.quantity).gte(money(line.minimumOrderQty)) ||
+              !money(line.quantity).gte(money(line.supplierProduct.minimumOrderQty)) ||
+              !money(line.quantity).lte(money(line.availableQuantity)) ||
+              !line.supplierProduct.available ||
+              !money(line.quantity).lte(money(line.supplierProduct.availableQuantity)) ||
+              !line.supplierProduct.lastAvailabilityConfirmedAt ||
+              line.supplierProduct.lastAvailabilityConfirmedAt > decidedAt ||
+              decidedAt.getTime() - line.supplierProduct.lastAvailabilityConfirmedAt.getTime() > AVAILABILITY_MAX_AGE_MS ||
+              !line.supplierProduct.priceValidUntil || line.supplierProduct.priceValidUntil <= decidedAt ||
+              (line.product.requiresColdChain && !line.supplierProduct.coldChainCapable) ||
+              !money(line.lineTotal).equals(money(line.quantity).mul(money(line.unitPrice)))) {
+            throw new ProcurementReviewRejectedError("UNAVAILABLE");
+          }
+          computedSubtotal = computedSubtotal.add(money(line.lineTotal));
+        }
+        if (!computedSubtotal.equals(money(offer.subtotal)) ||
+            !money(offer.subtotal).equals(money(selection.subtotal))) {
+          throw new ProcurementReviewRejectedError("UNAVAILABLE");
+        }
       }
 
       // Buyer selections are authored by a buyer CommercePrincipal, not an internal
@@ -162,7 +167,7 @@ export async function decideBuyerQuoteOffer(
       const record = await tx.procurementReviewDecision.create({
         data: { decisionNumber, selectionId: selection.id, requestId: selection.requestId, offerId: selection.offerId,
           reviewerStaffUserId: actor.staffUserId, decision: input.decision, reasonCode: input.reasonCode,
-          explanation: input.explanation?.trim() || null, snapshotHash, policyVersion: PROCUREMENT_REVIEW_POLICY_VERSION,
+          explanation: normalizedExplanation, snapshotHash, policyVersion: PROCUREMENT_REVIEW_POLICY_VERSION,
           reviewerSessionId: actor.sessionId, mfaVerifiedAt: actor.mfaVerifiedAt, decidedAt },
       });
       const changed = await tx.buyerQuoteOfferSelection.updateMany({
