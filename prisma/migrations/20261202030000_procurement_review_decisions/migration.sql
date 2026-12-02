@@ -26,6 +26,8 @@ CREATE UNIQUE INDEX "ProcurementReviewDecision_selectionId_key" ON "ProcurementR
 CREATE INDEX "ProcurementReviewDecision_reviewerStaffUserId_decidedAt_idx" ON "ProcurementReviewDecision"("reviewerStaffUserId", "decidedAt");
 CREATE INDEX "ProcurementReviewDecision_requestId_offerId_idx" ON "ProcurementReviewDecision"("requestId", "offerId");
 CREATE UNIQUE INDEX "BuyerQuoteOfferSelection_id_requestId_offerId_key" ON "BuyerQuoteOfferSelection"("id", "requestId", "offerId");
+CREATE UNIQUE INDEX "ProcurementReviewDecision_selectionId_requestId_offerId_key"
+  ON "ProcurementReviewDecision"("selectionId", "requestId", "offerId");
 ALTER TABLE "ProcurementReviewDecision" ADD CONSTRAINT "ProcurementReviewDecision_selectionId_requestId_offerId_fkey"
   FOREIGN KEY ("selectionId", "requestId", "offerId")
   REFERENCES "BuyerQuoteOfferSelection"("id", "requestId", "offerId")
