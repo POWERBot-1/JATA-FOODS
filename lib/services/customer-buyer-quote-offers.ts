@@ -1,7 +1,6 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import {
   assertBuyerAuthorizationFresh,
-  BuyerAuthorizationRejectedError,
   lockBuyerAuthorization,
 } from "./buyer-authorization-transaction";
 import {
