@@ -29,11 +29,12 @@ export default function PrivacyPolicyPage() {
         <section className="space-y-3">
           <h2 className="text-xl font-semibold">1. Who we are</h2>
           <p className="leading-7">
-            In this policy, “JATA FOODS”, “we”, “us” and “our” refer to the
-            JATA FOODS service operating in Kenya. We act as the data
-            controller for personal information processed to operate our
-            website, communicate with customers, and receive and manage
-            orders.
+            “JATA ATLAS” is the legal entity operating the JATA FOODS
+            service in Kenya. In this policy, “JATA FOODS”, “we”, “us” and
+            “our” refer to JATA ATLAS trading as JATA FOODS. JATA ATLAS is
+            the data controller for personal information processed to
+            operate our website, communicate with customers, and receive
+            and manage orders.
           </p>
           <p className="leading-7">
             For privacy questions or requests, contact us by telephone or
