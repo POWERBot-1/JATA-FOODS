@@ -17,6 +17,7 @@ enum StaffRole {
   AUDITOR
 }
 enum StaffCommerceCapability {
+  PROCUREMENT_REVIEW
   PROCUREMENT_DRAFT
   CAPACITY_MANAGE
   OFFER_WRITE
@@ -25,6 +26,7 @@ enum StaffCommerceCapability {
   STOCK_QUALITY
   STOCK_ADJUST
   SUPPLIER_MEMBER_MANAGE
+  BUYER_MEMBER_MANAGE
 }
 enum AccountStatus {
   PENDING
@@ -136,6 +138,13 @@ enum SupplierCapability {
   ORDER_ACKNOWLEDGE
   BUSINESS_PROFILE_READ
   BUSINESS_PROFILE_WRITE
+}
+
+enum SupplierProductProposalStatus {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  WITHDRAWN
 }
 
 enum SupplierReceiptStatus {
@@ -263,6 +272,7 @@ model StaffUser {
   deliveryPartnerApprovals DeliveryPartner[] @relation("DeliveryPartnerApprover")
   deliveryDriverReviews DeliveryDriver[] @relation("DeliveryDriverReviewer")
   deliveryDriverApprovals DeliveryDriver[] @relation("DeliveryDriverApprover")
+  procurementReviewDecisions ProcurementReviewDecision[]
 }
 
 model StaffSession {
@@ -310,6 +320,8 @@ model Buyer {
   whatsappConversations WhatsAppConversation[]
   commerceTenant CommerceTenant?
   evidenceTenant DeliveryEvidenceTenant?
+  buyerCarts BuyerCart[]
+  buyerQuoteRequests BuyerQuoteRequest[]
 }
 
 model BuyerContact {
@@ -346,6 +358,8 @@ model DeliverySite {
 model Supplier {
   id                     String                    @id @default(cuid())
   legalName              String
+  applicantContactName   String?
+  businessDescription    String?
   tradingName            String?
   supplierType           String
   productCategories      String[]                  @default([])
@@ -376,12 +390,14 @@ model Supplier {
   createdAt              DateTime                  @default(now())
   updatedAt              DateTime                  @updatedAt
   products               SupplierProduct[]
+  productProposals       SupplierProductProposal[]
   purchaseOrders         PurchaseOrder[]
   ownedStockLots         StockLot[] @relation("StockLotOwner")
   custodyLocations       InventoryLocation[] @relation("LocationCustodian")
   memberships            SupplierMembership[]
   stockReceipts           SupplierStockReceipt[]
   supplierAuditEvents     SupplierAuditEvent[]
+  quoteOffers             SupplierQuoteOffer[]
   reviewedBy             StaffUser?                @relation("SupplierReviewer", fields: [reviewedByStaffUserId], references: [id])
   approvedBy             StaffUser?                @relation("SupplierApprover", fields: [approvedByStaffUserId], references: [id])
   @@index([status, county])
@@ -397,6 +413,7 @@ model ProductCategory {
   parent    ProductCategory?  @relation("CategoryTree", fields: [parentId], references: [id])
   children  ProductCategory[] @relation("CategoryTree")
   products  Product[]
+  supplierProductProposals SupplierProductProposal[]
 }
 
 model Product {
@@ -421,6 +438,9 @@ model Product {
   stockLots       StockLot[]
   supplierReceipts SupplierStockReceipt[]
   prices          ProductPrice[]
+  buyerCartLines BuyerCartLine[]
+  buyerQuoteRequestLines BuyerQuoteRequestLine[]
+  supplierQuoteOfferLines SupplierQuoteOfferLine[]
 }
 
 
@@ -457,6 +477,35 @@ model SupplierReferralCode {
   @@index([expiresAt, useCount])
 }
 
+model SupplierProductProposal {
+  id                    String   @id @default(cuid())
+  supplierId            String
+  submittedByPrincipalId String
+  categoryId            String
+  name                  String
+  description           String?
+  baseUnit              String
+  unitWeightKg          Decimal? @db.Decimal(10, 3)
+  packDescription       String?
+  storageType           String
+  requiresColdChain     Boolean  @default(false)
+  proposedUnitPrice     Decimal  @db.Decimal(12, 2)
+  currency              String   @default("KES")
+  minimumOrderQty       Decimal  @default(1) @db.Decimal(12, 3)
+  status                SupplierProductProposalStatus @default(PENDING_REVIEW)
+  reviewNotes           String?
+  reviewedByStaffUserId String?
+  reviewedAt            DateTime?
+  publishedProductId    String?  @unique
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  supplier              Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  submittedBy           CommercePrincipal @relation(fields: [submittedByPrincipalId], references: [id], onDelete: Restrict)
+  category              ProductCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  @@index([supplierId, status, createdAt])
+  @@index([status, createdAt])
+}
+
 model SupplierProduct {
   id                String   @id @default(cuid())
   supplierId        String
@@ -477,9 +526,149 @@ model SupplierProduct {
   product           Product  @relation(fields: [productId], references: [id])
   purchaseOrderLines PurchaseOrderLine[]
   capacityReservations SupplierCapacityReservation[]
+  quoteOfferLines    SupplierQuoteOfferLine[]
   updatedAt         DateTime @updatedAt
   @@unique([supplierId, productId])
   @@index([productId, available])
+}
+
+model BuyerQuoteRequest {
+  id             String                  @id @default(cuid())
+  requestNumber  String                  @unique
+  tenantId       String
+  buyerId        String
+  principalId    String
+  membershipId   String
+  cartId         String
+  cartVersion    Int
+  idempotencyKey String
+  status         BuyerQuoteRequestStatus @default(SUBMITTED)
+  currency       String                  @default("KES")
+  observedSubtotal Decimal               @db.Decimal(12, 2)
+  submittedAt    DateTime                @default(now())
+  reviewedAt     DateTime?
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+  tenant         CommerceTenant          @relation(fields: [tenantId, buyerId], references: [id, buyerId], onDelete: Restrict)
+  buyer          Buyer                   @relation(fields: [buyerId], references: [id], onDelete: Restrict)
+  principal      CommercePrincipal      @relation(fields: [principalId], references: [id], onDelete: Restrict)
+  membership     BuyerMembership        @relation(fields: [membershipId], references: [id], onDelete: Restrict)
+  cart           BuyerCart              @relation(fields: [cartId], references: [id], onDelete: Restrict)
+  lines          BuyerQuoteRequestLine[]
+  supplierOffers SupplierQuoteOffer[]
+  selection     BuyerQuoteOfferSelection?
+  @@unique([tenantId, principalId, idempotencyKey])
+  @@index([buyerId, status, createdAt])
+  @@index([principalId, createdAt])
+  @@index([cartId, cartVersion])
+}
+
+model SupplierQuoteOffer {
+  id            String                     @id @default(cuid())
+  offerNumber   String                     @unique
+  requestId     String
+  supplierId    String
+  status        SupplierQuoteOfferStatus   @default(SUBMITTED)
+  currency      String                     @default("KES")
+  subtotal      Decimal                    @db.Decimal(12, 2)
+  validUntil    DateTime
+  submittedAt   DateTime                   @default(now())
+  createdAt     DateTime                   @default(now())
+  updatedAt     DateTime                   @updatedAt
+  request       BuyerQuoteRequest          @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  supplier      Supplier                   @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  lines         SupplierQuoteOfferLine[]
+  selection     BuyerQuoteOfferSelection?
+  @@unique([requestId, supplierId])
+  @@index([supplierId, status, submittedAt])
+  @@index([requestId, status])
+}
+
+model BuyerQuoteOfferSelection {
+  id              String                           @id @default(cuid())
+  selectionNumber String                           @unique
+  requestId       String                           @unique
+  offerId         String                           @unique
+  principalId     String
+  membershipId    String
+  tenantId        String
+  buyerId         String
+  status          BuyerQuoteOfferSelectionStatus   @default(PENDING_REVIEW)
+  currency        String                           @default("KES")
+  subtotal        Decimal                          @db.Decimal(12, 2)
+  selectedAt      DateTime                         @default(now())
+  createdAt       DateTime                         @default(now())
+  updatedAt       DateTime                         @updatedAt
+  request         BuyerQuoteRequest                @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  offer           SupplierQuoteOffer               @relation(fields: [offerId], references: [id], onDelete: Restrict)
+  @@index([tenantId, buyerId, status, selectedAt])
+  @@index([principalId, selectedAt])
+  reviewDecision ProcurementReviewDecision?
+}
+
+model ProcurementReviewDecision {
+  id                 String                       @id @default(cuid())
+  decisionNumber     String                       @unique
+  selectionId        String                       @unique
+  requestId          String
+  offerId            String
+  reviewerStaffUserId String
+  decision           ProcurementReviewDecisionType
+  reasonCode         String
+  explanation        String?
+  snapshotHash       String
+  policyVersion      String
+  reviewerSessionId  String
+  mfaVerifiedAt      DateTime
+  decidedAt          DateTime
+  createdAt          DateTime                     @default(now())
+  selection          BuyerQuoteOfferSelection     @relation(fields: [selectionId], references: [id], onDelete: Restrict)
+  reviewer           StaffUser                    @relation(fields: [reviewerStaffUserId], references: [id], onDelete: Restrict)
+  @@index([reviewerStaffUserId, decidedAt])
+  @@index([requestId, offerId])
+}
+
+model SupplierQuoteOfferLine {
+  id                 String             @id @default(cuid())
+  offerId            String
+  supplierProductId  String
+  productId          String
+  productName        String
+  productSku         String
+  baseUnit           String
+  quantity           Decimal            @db.Decimal(12, 3)
+  unitPrice          Decimal            @db.Decimal(12, 2)
+  lineTotal          Decimal            @db.Decimal(12, 2)
+  minimumOrderQty    Decimal            @db.Decimal(12, 3)
+  availableQuantity  Decimal            @db.Decimal(12, 3)
+  leadTimeHours      Int?
+  currency           String             @default("KES")
+  createdAt          DateTime           @default(now())
+  offer              SupplierQuoteOffer @relation(fields: [offerId], references: [id], onDelete: Cascade)
+  supplierProduct    SupplierProduct    @relation(fields: [supplierProductId], references: [id], onDelete: Restrict)
+  product            Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  @@unique([offerId, productId])
+  @@index([productId])
+  @@index([supplierProductId])
+}
+
+model BuyerQuoteRequestLine {
+  id                 String            @id @default(cuid())
+  requestId          String
+  productId          String
+  productName        String
+  productSku         String
+  baseUnit           String
+  quantity           Decimal           @db.Decimal(12, 3)
+  observedUnitPrice  Decimal           @db.Decimal(12, 2)
+  observedLineTotal  Decimal           @db.Decimal(12, 2)
+  minimumQty         Decimal           @db.Decimal(12, 3)
+  currency           String            @default("KES")
+  createdAt          DateTime          @default(now())
+  request            BuyerQuoteRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  product            Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  @@index([requestId])
+  @@index([productId])
 }
 
 model Quote {
@@ -1168,6 +1357,7 @@ enum CommerceSessionAssurance {
   PASSWORDLESS_VERIFIED
   MFA_VERIFIED
   PHISHING_RESISTANT
+  OIDC_VERIFIED
 }
 enum BuyerMembershipStatus {
   PENDING
@@ -1197,6 +1387,35 @@ enum BuyerInvitationStatus {
   EXPIRED
   REVOKED
 }
+enum BuyerCartStatus {
+  ACTIVE
+  CHECKED_OUT
+  ABANDONED
+}
+enum BuyerQuoteOfferSelectionStatus {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+}
+
+enum ProcurementReviewDecisionType {
+  APPROVED
+  REJECTED
+}
+
+enum SupplierQuoteOfferStatus {
+  SUBMITTED
+  WITHDRAWN
+  EXPIRED
+}
+
+enum BuyerQuoteRequestStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  QUOTED
+  WITHDRAWN
+  CLOSED
+}
 
 model CommercePrincipal {
   id             String                  @id @default(cuid())
@@ -1211,9 +1430,12 @@ model CommercePrincipal {
   identities     CommerceExternalIdentity[]
   sessions       CommerceSession[]
   buyerMemberships BuyerMembership[]
+  buyerCarts BuyerCart[]
+  buyerQuoteRequests BuyerQuoteRequest[]
   whatsappIdentityLinks CommerceWhatsAppIdentity[]
   whatsappLinkChallenges CommerceWhatsAppLinkChallenge[]
   supplierMemberships SupplierMembership[]
+  supplierProductProposals SupplierProductProposal[]
   supplierStockReceipts SupplierStockReceipt[]
   supplierAuditEvents SupplierAuditEvent[]
   stockReservations StockReservation[]
@@ -1250,6 +1472,17 @@ model CommerceSession {
   @@index([expiresAt, revokedAt])
 }
 
+model CustomerOidcLoginTransaction {
+  id                 String   @id @default(cuid())
+  stateHash          String   @unique
+  browserBindingHash String
+  encryptedSecrets   String
+  expiresAt          DateTime
+  consumedAt         DateTime?
+  createdAt          DateTime @default(now())
+  @@index([expiresAt, consumedAt])
+}
+
 model CommerceTenant {
   id             String   @id @default(cuid())
   buyerId        String   @unique
@@ -1260,6 +1493,8 @@ model CommerceTenant {
   buyer          Buyer    @relation(fields: [buyerId], references: [id], onDelete: Restrict)
   memberships    BuyerMembership[]
   invitations    BuyerInvitation[]
+  buyerCarts BuyerCart[]
+  buyerQuoteRequests BuyerQuoteRequest[]
   stockReservations StockReservation[]
   @@unique([id, buyerId])
 }
@@ -1285,10 +1520,45 @@ model BuyerMembership {
   @@unique([tenantId, buyerId, principalId])
   @@index([principalId, status, expiresAt])
   @@index([tenantId, status, expiresAt])
+  carts BuyerCart[]
+  buyerQuoteRequests BuyerQuoteRequest[]
 }
 
 
 
+
+model BuyerCart {
+  id           String          @id @default(cuid())
+  tenantId     String
+  buyerId      String
+  principalId  String
+  membershipId String
+  status       BuyerCartStatus @default(ACTIVE)
+  version      Int             @default(0)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  tenant       CommerceTenant  @relation(fields: [tenantId, buyerId], references: [id, buyerId], onDelete: Restrict)
+  buyer        Buyer           @relation(fields: [buyerId], references: [id], onDelete: Restrict)
+  principal    CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Restrict)
+  membership   BuyerMembership @relation(fields: [membershipId], references: [id], onDelete: Restrict)
+  lines        BuyerCartLine[]
+  quoteRequests BuyerQuoteRequest[]
+  @@unique([tenantId, principalId, status])
+  @@index([principalId, updatedAt])
+}
+
+model BuyerCartLine {
+  id        String    @id @default(cuid())
+  cartId    String
+  productId String
+  quantity  Decimal   @db.Decimal(12, 3)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  cart      BuyerCart @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product   Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
+  @@unique([cartId, productId])
+  @@index([productId])
+}
 
 model SupplierAuditEvent {
   id          String   @id @default(cuid())

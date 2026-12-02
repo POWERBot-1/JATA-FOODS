@@ -78,6 +78,58 @@ async function processWhatsAppInboundMessageUnlocked(
     return { outcome: "handoff", reason };
   }
 
+  // A verified WhatsApp link is the only path that may serve buyer-scoped
+  // reads. It is evaluated before legacy BuyerContact routing because a
+  // linked principal is not a phone contact. Consent/opt-out checks still run
+  // first, and the shared adapter re-locks the real membership.
+  if (process.env.SHARED_COMMERCE_CHANNELS_ENABLED === "true") {
+    const { executeWhatsAppSharedCommerceCommand } = await import("./whatsapp-shared-commerce");
+    const shared = await executeWhatsAppSharedCommerceCommand(db, {
+      senderE164: message.fromE164,
+      text: message.text,
+    });
+    if (shared.outcome === "processed") {
+      await db.whatsAppConversation.upsert({
+        where: { senderE164: message.fromE164 },
+        create: {
+          senderE164: message.fromE164,
+          state: "AUTOMATED",
+          basket: [],
+          lastResponse: shared.response,
+          lastInboundAt: message.providerTimestamp,
+        },
+        update: { lastResponse: shared.response, lastInboundAt: message.providerTimestamp },
+      });
+      await markProcessed(db, message.id, now);
+      return { outcome: "processed", response: shared.response };
+    }
+    if (shared.outcome === "step-up-required") {
+      await db.whatsAppConversation.upsert({
+        where: { senderE164: message.fromE164 },
+        create: {
+          senderE164: message.fromE164,
+          state: "AUTOMATED",
+          basket: [],
+          lastResponse: shared.message,
+          lastInboundAt: message.providerTimestamp,
+        },
+        update: {
+          state: "AUTOMATED",
+          handoffReason: null,
+          lastResponse: shared.message,
+          lastInboundAt: message.providerTimestamp,
+        },
+      });
+      await markProcessed(db, message.id, now);
+      return { outcome: "processed", response: shared.message };
+    }
+    // Linked-channel failures must not fall back to contact-based handoff
+    // routing, which could misrepresent a verified principal as a contact.
+    await setHandoff(db, { senderE164: message.fromE164, reason: shared.reason, inboundAt: message.providerTimestamp, now });
+    await markProcessed(db, message.id, now);
+    return { outcome: "handoff", reason: shared.reason };
+  }
+
   const contacts = await db.buyerContact.findMany({
     where: {
       phoneE164: message.fromE164,
@@ -136,9 +188,6 @@ async function processWhatsAppInboundMessageUnlocked(
     return { outcome: "handoff", reason: conversation.handoffReason ?? "HUMAN_HANDOFF_ACTIVE" };
   }
 
-  // There is no production buyer authority. A matched phone, consent, or an
-  // approver flag cannot authorize buyer-scoped commands. This unconditional
-  // handoff cannot be enabled by changing a provider or environment flag.
   await db.whatsAppConversation.update({
     where: { senderE164: message.fromE164 },
     data: { state: "HUMAN_HANDOFF", handoffReason: "BUYER_AUTHORITY_UNAVAILABLE", lastResponse: null },

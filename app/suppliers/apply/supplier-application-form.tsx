@@ -6,6 +6,8 @@ import styles from "./supplier-application.module.css";
 
 interface SupplierFormState {
   legalName: string;
+  contactName: string;
+  businessDescription: string;
   tradingName: string;
   supplierType: string;
   productCategories: string;
@@ -17,6 +19,8 @@ interface SupplierFormState {
 
 const emptyForm: SupplierFormState = {
   legalName: "",
+  contactName: "",
+  businessDescription: "",
   tradingName: "",
   supplierType: "",
   productCategories: "",
@@ -98,6 +102,14 @@ export default function SupplierApplicationForm({ referralCode }: { referralCode
           <div className={styles.field}>
             <label htmlFor="legalName" className={styles.label}>Registered / legal business name</label>
             <input id="legalName" required maxLength={160} value={form.legalName} onChange={(e) => update("legalName", e.target.value)} className={styles.input} />
+          </div>
+          <div className={styles.field}>
+            <label htmlFor="contactName" className={styles.label}>Applicant contact name</label>
+            <input id="contactName" required maxLength={120} value={form.contactName} onChange={(e) => update("contactName", e.target.value)} className={styles.input} />
+          </div>
+          <div className={styles.field}>
+            <label htmlFor="businessDescription" className={styles.label}>Tell us about your business (optional)</label>
+            <textarea id="businessDescription" maxLength={2000} rows={4} value={form.businessDescription} onChange={(e) => update("businessDescription", e.target.value)} className={styles.input} />
           </div>
           <div className={styles.field}>
             <label htmlFor="tradingName" className={styles.label}>Trading name (optional)</label>

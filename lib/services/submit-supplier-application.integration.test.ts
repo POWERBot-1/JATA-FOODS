@@ -29,6 +29,8 @@ describe.skipIf(!enabled)("PostgreSQL supplier application intake", () => {
   it("creates an APPLIED supplier and replays the same idempotent submission", async () => {
     const input = {
       legalName: "Kajiado Fresh Produce Cooperative",
+      contactName: "Amina Njeri",
+      businessDescription: "Fresh produce cooperative serving local hospitality businesses.",
       tradingName: "Kajiado Fresh",
       supplierType: "FARM_COOPERATIVE",
       productCategories: ["DAIRY", "FRESH_PRODUCE"],
@@ -53,6 +55,8 @@ describe.skipIf(!enabled)("PostgreSQL supplier application intake", () => {
       where: { id: supplierId },
       select: {
         status: true,
+        applicantContactName: true,
+        businessDescription: true,
         productCategories: true,
         acquisitionSource: true,
         acquisitionRef: true,
@@ -63,6 +67,8 @@ describe.skipIf(!enabled)("PostgreSQL supplier application intake", () => {
     });
     expect(supplier).toMatchObject({
       status: "APPLIED",
+      applicantContactName: "Amina Njeri",
+      businessDescription: "Fresh produce cooperative serving local hospitality businesses.",
       productCategories: ["DAIRY", "FRESH_PRODUCE"],
       acquisitionSource: "WEBSITE",
       acquisitionRef: "website-campaign-kajiado",

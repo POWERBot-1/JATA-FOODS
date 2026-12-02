@@ -12,6 +12,7 @@
     "db:generate": "prisma generate",
     "test": "vitest run",
     "test:watch": "vitest",
+    "postinstall": "patch-package",
     "demo:dual-commerce": "node scripts/ci/dual-commerce-demo.mjs",
     "whatsapp:preflight": "node scripts/whatsapp/preflight.mjs"
   },
@@ -20,6 +21,7 @@
     "@prisma/client": "7.10.1",
     "dotenv": "17.2.3",
     "next": "15.5.29",
+    "openid-client": "6.9.1",
     "pg": "8.16.3",
     "react": "19.1.2",
     "react-dom": "19.1.2"
@@ -32,6 +34,7 @@
     "@types/react-dom": "19.1.9",
     "eslint": "9.36.0",
     "eslint-config-next": "15.5.29",
+    "patch-package": "^8.0.1",
     "playwright-core": "1.65.1",
     "prisma": "7.10.1",
     "typescript": "5.9.2",

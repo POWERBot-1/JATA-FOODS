@@ -127,3 +127,10 @@ h2 > span { color:#96b866; }
 .hero-photo .editorial-label,.journey-image .editorial-label { position:absolute; left:12px; bottom:12px; z-index:1; max-width:calc(100% - 24px); padding:6px 8px; background:#fffdf3; color:#284e37; font-size:10px; line-height:1.4; }
 
 .hero-photo .editorial-label { top:12px; bottom:auto; }
+
+.catalogue-filters { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-top:12px; }
+.catalogue-filters label { margin:0; color:#526653; }
+.catalogue-filters select { min-width:210px; max-width:100%; border:1px solid #cdd9ca; border-radius:2px; background:#fff; color:var(--ink); padding:10px 34px 10px 12px; font-size:12px; }
+.catalogue-filters select:focus-visible { outline:3px solid #c77831; outline-offset:2px; }
+.clear-filters { color:#315d3c; font-size:11px; font-weight:800; text-decoration:underline; text-underline-offset:3px; }
+@media(max-width:640px) { .catalogue-filters { align-items:stretch; }.catalogue-filters select { flex:1; min-width:0; } }
