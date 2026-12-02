@@ -123,6 +123,7 @@ describe("buyer quote offer selection", () => {
       selectionNumber: "JQS-0123456789ABCDEF", offerId: "another-offer",
       status: "PENDING_REVIEW", currency: "KES", subtotal: new Prisma.Decimal("2400.00"),
     });
+    tx.supplierQuoteOffer.findFirst.mockResolvedValueOnce(null);
     await expect(selectBuyerQuoteOffer(db as never, "opaque-session-token", {
       tenantId: "tenant-1", requestNumber: "JQR-1234567890ABCDEF", offerNumber: "JSO-0123456789ABCDEF",
     })).rejects.toMatchObject({ name: "BuyerQuoteOfferSelectionConflictError" });
