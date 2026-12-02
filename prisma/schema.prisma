@@ -554,6 +554,7 @@ model BuyerQuoteRequest {
   cart           BuyerCart              @relation(fields: [cartId], references: [id], onDelete: Restrict)
   lines          BuyerQuoteRequestLine[]
   supplierOffers SupplierQuoteOffer[]
+  selection     BuyerQuoteOfferSelection?
   @@unique([tenantId, principalId, idempotencyKey])
   @@index([buyerId, status, createdAt])
   @@index([principalId, createdAt])
@@ -575,9 +576,31 @@ model SupplierQuoteOffer {
   request       BuyerQuoteRequest          @relation(fields: [requestId], references: [id], onDelete: Restrict)
   supplier      Supplier                   @relation(fields: [supplierId], references: [id], onDelete: Restrict)
   lines         SupplierQuoteOfferLine[]
+  selection     BuyerQuoteOfferSelection?
   @@unique([requestId, supplierId])
   @@index([supplierId, status, submittedAt])
   @@index([requestId, status])
+}
+
+model BuyerQuoteOfferSelection {
+  id              String                           @id @default(cuid())
+  selectionNumber String                           @unique
+  requestId       String                           @unique
+  offerId         String                           @unique
+  principalId     String
+  membershipId    String
+  tenantId        String
+  buyerId         String
+  status          BuyerQuoteOfferSelectionStatus   @default(PENDING_REVIEW)
+  currency        String                           @default("KES")
+  subtotal        Decimal                          @db.Decimal(12, 2)
+  selectedAt      DateTime                         @default(now())
+  createdAt       DateTime                         @default(now())
+  updatedAt       DateTime                         @updatedAt
+  request         BuyerQuoteRequest                @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  offer           SupplierQuoteOffer               @relation(fields: [offerId], references: [id], onDelete: Restrict)
+  @@index([tenantId, buyerId, status, selectedAt])
+  @@index([principalId, selectedAt])
 }
 
 model SupplierQuoteOfferLine {
@@ -1344,6 +1367,10 @@ enum BuyerCartStatus {
   CHECKED_OUT
   ABANDONED
 }
+enum BuyerQuoteOfferSelectionStatus {
+  PENDING_REVIEW
+}
+
 enum SupplierQuoteOfferStatus {
   SUBMITTED
   WITHDRAWN
