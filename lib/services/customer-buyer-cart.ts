@@ -74,6 +74,38 @@ function assertExpectedVersion(actual: number, expected: unknown) {
   if (!Number.isSafeInteger(expected) || expected !== actual) throw new BuyerCartVersionConflictError();
 }
 
+type BuyerCartScope = { tenantId: string; buyerId: string; principalId: string; membershipId: string; now: Date };
+
+export async function getBuyerCartForLockedScope(
+  tx: Prisma.TransactionClient,
+  scope: BuyerCartScope,
+) {
+  const cart = await readCart(tx, scope.tenantId, scope.buyerId, scope.principalId, scope.membershipId);
+  if (!cart) return { cartId: null, version: 0, lines: [] };
+  const lines = await Promise.all(cart.lines.map(async (line) => {
+    const price = line.product.status === "ACTIVE"
+      ? await currentBuyerPrice(tx, scope.buyerId, line.product.id, scope.now)
+      : null;
+    const quantity = Number(line.quantity.toString());
+    const unitPrice = price && price.currency === "KES" ? Number(price.unitPrice.toString()) : null;
+    return {
+      lineId: line.id,
+      productId: line.product.id,
+      sku: line.product.sku,
+      name: line.product.name,
+      baseUnit: line.product.baseUnit,
+      quantity,
+      currency: unitPrice === null ? null : "KES",
+      unitPrice,
+      lineTotal: unitPrice === null ? null : Number((quantity * unitPrice).toFixed(2)),
+      minimumQty: price ? Number(price.minimumQty.toString()) : null,
+      needsReview: unitPrice === null || (price !== null && quantity < Number(price.minimumQty.toString())),
+    };
+  }));
+  return { cartId: cart.id, version: cart.version, lines };
+}
+
+/** Authenticated website buyer cart. */
 export async function getBuyerCart(
   db: PrismaClient,
   sessionToken: string,
@@ -81,32 +113,12 @@ export async function getBuyerCart(
 ) {
   return db.$transaction(async (tx) => {
     const locked = await lockBuyerAuthorization(tx, sessionToken, tenantId, undefined, "CART_READ");
-    const cart = await readCart(tx, locked.tenant.id, locked.tenant.buyerId, locked.principal.id, locked.membership.id);
-    if (!cart) return { cartId: null, version: 0, lines: [] };
-    const lines = await Promise.all(cart.lines.map(async (line) => {
-      const price = line.product.status === "ACTIVE"
-        ? await currentBuyerPrice(tx, locked.tenant.buyerId, line.product.id, locked.checkedAt)
-        : null;
-      const quantity = Number(line.quantity.toString());
-      const unitPrice = price && price.currency === "KES" ? Number(price.unitPrice.toString()) : null;
-      return {
-        lineId: line.id,
-        productId: line.product.id,
-        sku: line.product.sku,
-        name: line.product.name,
-        baseUnit: line.product.baseUnit,
-        quantity,
-        currency: unitPrice === null ? null : "KES",
-        unitPrice,
-        lineTotal: unitPrice === null ? null : Number((quantity * unitPrice).toFixed(2)),
-        minimumQty: price ? Number(price.minimumQty.toString()) : null,
-        needsReview: unitPrice === null || (price !== null && quantity < Number(price.minimumQty.toString())),
-      };
-    }));
-    return { cartId: cart.id, version: cart.version, lines };
+    return getBuyerCartForLockedScope(tx, {
+      tenantId: locked.tenant.id, buyerId: locked.tenant.buyerId,
+      principalId: locked.principal.id, membershipId: locked.membership.id, now: locked.checkedAt,
+    });
   });
 }
-
 export async function setBuyerCartLine(
   db: PrismaClient,
   sessionToken: string,
