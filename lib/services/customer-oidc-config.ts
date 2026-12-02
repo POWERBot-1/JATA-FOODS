@@ -48,6 +48,9 @@ export function loadCustomerOidcConfig(
   if (env.CUSTOMER_OIDC_ENABLED !== "true") return null;
 
   const issuer = required(env.CUSTOMER_OIDC_ISSUER);
+  const trustedIssuers = new Set((env.CUSTOMER_IDENTITY_TRUSTED_ISSUERS ?? "")
+    .split(",").map(value => value.trim()).filter(Boolean));
+  if (!trustedIssuers.has(issuer)) throw new CustomerOidcConfigurationError();
   const clientId = required(env.CUSTOMER_OIDC_CLIENT_ID);
   const authorizationEndpoint = required(env.CUSTOMER_OIDC_AUTHORIZATION_ENDPOINT);
   const tokenEndpoint = required(env.CUSTOMER_OIDC_TOKEN_ENDPOINT);
