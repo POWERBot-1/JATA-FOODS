@@ -18,11 +18,11 @@ const input = {
   now,
 };
 
-function database(overrides: { session?: Record<string, unknown>; owner?: Record<string, unknown>;
+function database(overrides: { session?: Record<string, unknown> | null; owner?: Record<string, unknown> | null;
   credential?: Record<string, unknown> | null; target?: Record<string, unknown> } = {}) {
   const rows = {
-    session: { id: "session-owner", staffUserId: "owner-1", mfaVerifiedAt, expiresAt: new Date(now.getTime() + 60_000), revokedAt: null, ...overrides.session },
-    owner: { id: "owner-1", status: "ACTIVE", role: "OWNER", commerceVersion: 4, mfaEnforced: true, ...overrides.owner },
+    session: overrides.session === null ? null : { id: "session-owner", staffUserId: "owner-1", mfaVerifiedAt, expiresAt: new Date(now.getTime() + 60_000), revokedAt: null, ...overrides.session },
+    owner: overrides.owner === null ? null : { id: "owner-1", status: "ACTIVE", role: "OWNER", commerceVersion: 4, mfaEnforced: true, ...overrides.owner },
     credential: overrides.credential === null ? null : { verifiedAt: new Date(now.getTime() - 60_000), enabledAt: new Date(now.getTime() - 60_000), ...overrides.credential },
     target: { id: "procurement-1", role: "PROCUREMENT", status: "ACTIVE", commerceVersion: 7, mfaEnforced: true, capabilities: ["PROCUREMENT_DRAFT"], ...overrides.target },
   };
