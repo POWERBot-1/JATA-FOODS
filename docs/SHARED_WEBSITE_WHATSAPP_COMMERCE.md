@@ -1,6 +1,6 @@
 # Shared website and WhatsApp commerce channel
 
-**Status: draft implementation and disposable-database validation only; default OFF; not deployed.**
+**Status: draft implementation; feature flag default OFF; not deployed. CI and independent security review are release gates.**
 
 ## Purpose
 
@@ -48,9 +48,20 @@ Deterministic, bounded commands only:
 
 No schema change, migration, new role, RLS policy, HTTP route, provider activation, or outbound send is part of this increment.
 
-## Validation
+## Validation and evidence requirements
 
-On disposable PostgreSQL 16, with the shared flag explicitly enabled only in tests:
+The GitHub Actions `CI` workflow is the authoritative automated gate for this branch. It must complete successfully against the exact PR head SHA, not merely a parent commit or the original source branch. The workflow includes:
+
+1. Dependency installation and the high/critical npm audit gate.
+2. Prisma schema validation and client generation.
+3. Disposable PostgreSQL database setup and schema push.
+4. TypeScript typecheck and lint.
+5. Full Vitest suite, including disposable PostgreSQL integration tests and configured concurrency/replay stress repetitions.
+6. Build and marketplace smoke test against disposable data.
+
+A green check on a different SHA does not satisfy this gate. Record the exact tested SHA and workflow URL in the PR. If GitHub reports no run for the current head, validation is **NOT VERIFIED**; do not infer that tests passed from source inspection or a prior branch run.
+
+With the shared flag explicitly enabled only in synthetic tests, integration coverage must establish:
 
 - Website and WhatsApp resolve the same buyer-scoped catalogue and cart.
 - Website and WhatsApp return the same order tracking data.
@@ -59,8 +70,8 @@ On disposable PostgreSQL 16, with the shared flag explicitly enabled only in tes
 - `ADD`, `SITES`, `QUOTE`, `ACCEPT`, and `CHECKOUT` do not create carts, quote requests, orders, stock movements, reservations, or payments.
 - Existing WhatsApp acceptance, webhook, serialization, and default-off handoff tests continue to pass.
 
-The full repository suite and typecheck are run separately; see the PR for exact results. These tests use synthetic data only and do not establish Meta ownership, real customer identity, production database privileges, or deployment readiness.
+These tests use synthetic data only. They do not establish Meta ownership, real customer identity, production database privileges, or deployment readiness.
 
 ## Remaining gates
 
-Independent security review; production migration/RLS/role design; customer provisioning and recovery; consent and retention operations; real Meta test-recipient validation; outbound transport and templates; owner approval; deployment and monitoring. Keep all live providers, payment, reservation, procurement, and dispatch disabled.
+Exact-head CI pass; independent security review; production migration/RLS/role design; customer provisioning and recovery; consent and retention operations; real Meta test-recipient validation; outbound transport and templates; explicit owner approval; deployment and monitoring. Keep all live providers, payment, reservation, procurement, and dispatch disabled.
