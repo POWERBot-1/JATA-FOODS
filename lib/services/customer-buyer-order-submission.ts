@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { Prisma, PrismaClient, type OrderStatus } from "@/generated/prisma/client";
 import { assertBuyerAuthorizationFresh, lockBuyerAuthorization } from "./buyer-authorization-transaction";
 import { listBuyerMarketplaceProductsForLockedScope } from "./marketplace-catalogue";
 import { listActiveBuyerDeliverySitesForLockedScope } from "./customer-buyer-delivery-sites";
@@ -45,7 +45,7 @@ export type OrderReview = {
 };
 
 export type SubmittedOrder = {
-  orderId: string; orderNumber: string; status: "PENDING_APPROVAL"; currency: "KES"; total: string; replayed: boolean;
+  orderId: string; orderNumber: string; status: OrderStatus; currency: "KES"; total: string; replayed: boolean;
 };
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
