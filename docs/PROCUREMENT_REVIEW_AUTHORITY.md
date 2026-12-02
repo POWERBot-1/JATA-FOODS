@@ -1,6 +1,6 @@
 # Procurement review authority and decision workflow
 
-**Status:** Phase 27A and initial Phase 27B implementation passed CI at commit `b4a52d8`; a post-CI correctness fix is now on the branch and awaits its own exact-head CI run.  
+**Status:** Phase 27A and Phase 27B implementation passed exact-head CI at commit `0a6b8e45` (workflow run #1203, including tests, build, and marketplace smoke test). Independent security review has been requested; findings are pending.  
 **Scope:** Review of a buyer-selected supplier quote before any purchase-order creation or inventory/capacity commitment.  
 **Release posture:** Sandbox and synthetic data only. No supplier communication, commercial commitment, purchase order, stock/capacity reservation, payment, dispatch, production migration, or deployment.
 
