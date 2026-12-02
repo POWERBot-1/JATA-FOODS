@@ -319,6 +319,7 @@ model Buyer {
   commerceTenant CommerceTenant?
   evidenceTenant DeliveryEvidenceTenant?
   buyerCarts BuyerCart[]
+  buyerQuoteRequests BuyerQuoteRequest[]
 }
 
 model BuyerContact {
@@ -435,6 +436,7 @@ model Product {
   supplierReceipts SupplierStockReceipt[]
   prices          ProductPrice[]
   buyerCartLines BuyerCartLine[]
+  buyerQuoteRequestLines BuyerQuoteRequestLine[]
 }
 
 
@@ -523,6 +525,54 @@ model SupplierProduct {
   updatedAt         DateTime @updatedAt
   @@unique([supplierId, productId])
   @@index([productId, available])
+}
+
+model BuyerQuoteRequest {
+  id             String                  @id @default(cuid())
+  requestNumber  String                  @unique
+  tenantId       String
+  buyerId        String
+  principalId    String
+  membershipId   String
+  cartId         String
+  cartVersion    Int
+  idempotencyKey String
+  status         BuyerQuoteRequestStatus @default(SUBMITTED)
+  currency       String                  @default("KES")
+  observedSubtotal Decimal               @db.Decimal(12, 2)
+  submittedAt    DateTime                @default(now())
+  reviewedAt     DateTime?
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+  tenant         CommerceTenant          @relation(fields: [tenantId, buyerId], references: [id, buyerId], onDelete: Restrict)
+  buyer          Buyer                   @relation(fields: [buyerId], references: [id], onDelete: Restrict)
+  principal      CommercePrincipal      @relation(fields: [principalId], references: [id], onDelete: Restrict)
+  membership     BuyerMembership        @relation(fields: [membershipId], references: [id], onDelete: Restrict)
+  cart           BuyerCart              @relation(fields: [cartId], references: [id], onDelete: Restrict)
+  lines          BuyerQuoteRequestLine[]
+  @@unique([tenantId, principalId, idempotencyKey])
+  @@index([buyerId, status, createdAt])
+  @@index([principalId, createdAt])
+  @@index([cartId, cartVersion])
+}
+
+model BuyerQuoteRequestLine {
+  id                 String            @id @default(cuid())
+  requestId          String
+  productId          String
+  productName        String
+  productSku         String
+  baseUnit           String
+  quantity           Decimal           @db.Decimal(12, 3)
+  observedUnitPrice  Decimal           @db.Decimal(12, 2)
+  observedLineTotal  Decimal           @db.Decimal(12, 2)
+  minimumQty         Decimal           @db.Decimal(12, 3)
+  currency           String            @default("KES")
+  createdAt          DateTime          @default(now())
+  request            BuyerQuoteRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  product            Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  @@index([requestId])
+  @@index([productId])
 }
 
 model Quote {
@@ -1246,6 +1296,13 @@ enum BuyerCartStatus {
   CHECKED_OUT
   ABANDONED
 }
+enum BuyerQuoteRequestStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  QUOTED
+  WITHDRAWN
+  CLOSED
+}
 
 model CommercePrincipal {
   id             String                  @id @default(cuid())
@@ -1261,6 +1318,7 @@ model CommercePrincipal {
   sessions       CommerceSession[]
   buyerMemberships BuyerMembership[]
   buyerCarts BuyerCart[]
+  buyerQuoteRequests BuyerQuoteRequest[]
   whatsappIdentityLinks CommerceWhatsAppIdentity[]
   whatsappLinkChallenges CommerceWhatsAppLinkChallenge[]
   supplierMemberships SupplierMembership[]
@@ -1323,6 +1381,7 @@ model CommerceTenant {
   memberships    BuyerMembership[]
   invitations    BuyerInvitation[]
   buyerCarts BuyerCart[]
+  buyerQuoteRequests BuyerQuoteRequest[]
   stockReservations StockReservation[]
   @@unique([id, buyerId])
 }
@@ -1349,6 +1408,7 @@ model BuyerMembership {
   @@index([principalId, status, expiresAt])
   @@index([tenantId, status, expiresAt])
   carts BuyerCart[]
+  buyerQuoteRequests BuyerQuoteRequest[]
 }
 
 
@@ -1369,6 +1429,7 @@ model BuyerCart {
   principal    CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Restrict)
   membership   BuyerMembership @relation(fields: [membershipId], references: [id], onDelete: Restrict)
   lines        BuyerCartLine[]
+  quoteRequests BuyerQuoteRequest[]
   @@unique([tenantId, principalId, status])
   @@index([principalId, updatedAt])
 }

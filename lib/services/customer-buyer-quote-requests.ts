@@ -1,0 +1,215 @@
+import { randomUUID } from "node:crypto";
+import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { BuyerAuthorizationRejectedError, lockBuyerAuthorization } from "./buyer-authorization-transaction";
+
+export class BuyerQuoteRequestInputError extends Error {
+  constructor(message: string) { super(message); this.name = "BuyerQuoteRequestInputError"; }
+}
+export class BuyerQuoteRequestVersionConflictError extends Error {
+  constructor() { super("The cart changed; refresh it before requesting a quote"); this.name = "BuyerQuoteRequestVersionConflictError"; }
+}
+export class BuyerQuoteRequestCartUnavailableError extends Error {
+  constructor() { super("An active non-empty buyer cart is required"); this.name = "BuyerQuoteRequestCartUnavailableError"; }
+}
+export class BuyerQuoteRequestPriceUnavailableError extends Error {
+  constructor() { super("A cart product no longer has a valid KES buyer price or minimum quantity"); this.name = "BuyerQuoteRequestPriceUnavailableError"; }
+}
+export class BuyerQuoteRequestIdempotencyConflictError extends Error {
+  constructor() { super("This idempotency key was already used for a different cart version"); this.name = "BuyerQuoteRequestIdempotencyConflictError"; }
+}
+
+export function validateQuoteRequestIdempotencyKey(value: unknown): string {
+  if (typeof value !== "string" || value.length < 8 || value.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(value)) {
+    throw new BuyerQuoteRequestInputError("A valid 8–128 character idempotency key is required");
+  }
+  return value;
+}
+
+function assertVersion(value: unknown): asserts value is number {
+  if (!Number.isSafeInteger(value) || Number(value) < 0) {
+    throw new BuyerQuoteRequestInputError("A non-negative expectedVersion is required");
+  }
+}
+
+async function currentPrice(tx: Prisma.TransactionClient, buyerId: string, productId: string, now: Date) {
+  const validity = {
+    productId,
+    isActive: true,
+    validFrom: { lte: now },
+    OR: [{ validUntil: null }, { validUntil: { gt: now } }],
+  };
+  const specific = await tx.productPrice.findFirst({
+    where: { ...validity, buyerId },
+    orderBy: { validFrom: "desc" },
+    select: { id: true, unitPrice: true, currency: true, minimumQty: true },
+  });
+  if (specific) return specific;
+  return tx.productPrice.findFirst({
+    where: { ...validity, buyerId: null },
+    orderBy: { validFrom: "desc" },
+    select: { id: true, unitPrice: true, currency: true, minimumQty: true },
+  });
+}
+
+export async function createBuyerQuoteRequest(
+  db: PrismaClient,
+  sessionToken: string,
+  input: { tenantId: string; expectedVersion: unknown; idempotencyKey: unknown },
+) {
+  assertVersion(input.expectedVersion);
+  const idempotencyKey = validateQuoteRequestIdempotencyKey(input.idempotencyKey);
+  if (!input.tenantId || input.tenantId.length > 128) throw new BuyerQuoteRequestInputError("A valid tenantId is required");
+
+  return db.$transaction(async (tx) => {
+    const authorization = await lockBuyerAuthorization(tx, sessionToken, input.tenantId, undefined, "QUOTE_REQUEST");
+    const candidate = await tx.buyerCart.findFirst({
+      where: {
+        tenantId: authorization.tenant.id,
+        buyerId: authorization.tenant.buyerId,
+        principalId: authorization.principal.id,
+        membershipId: authorization.membership.id,
+        status: "ACTIVE",
+      },
+      select: { id: true },
+    });
+    if (!candidate) throw new BuyerQuoteRequestCartUnavailableError();
+
+    const [lockedCart] = await tx.$queryRaw<Array<{ id: string; version: number }>>`
+      SELECT id, version FROM "BuyerCart"
+      WHERE id = ${candidate.id} AND "tenantId" = ${authorization.tenant.id}
+        AND "buyerId" = ${authorization.tenant.buyerId}
+        AND "principalId" = ${authorization.principal.id}
+        AND "membershipId" = ${authorization.membership.id}
+        AND status = 'ACTIVE'::"BuyerCartStatus"
+      FOR UPDATE`;
+    if (!lockedCart) throw new BuyerQuoteRequestCartUnavailableError();
+
+    const existing = await tx.buyerQuoteRequest.findUnique({
+      where: {
+        tenantId_principalId_idempotencyKey: {
+          tenantId: authorization.tenant.id,
+          principalId: authorization.principal.id,
+          idempotencyKey,
+        },
+      },
+      select: { id: true, requestNumber: true, cartId: true, cartVersion: true, status: true, observedSubtotal: true, currency: true },
+    });
+    if (existing) {
+      if (existing.cartId !== lockedCart.id || existing.cartVersion !== input.expectedVersion) {
+        throw new BuyerQuoteRequestIdempotencyConflictError();
+      }
+      return {
+        requestNumber: existing.requestNumber,
+        status: existing.status,
+        currency: existing.currency,
+        observedSubtotal: existing.observedSubtotal.toFixed(2),
+        replayed: true,
+      };
+    }
+
+    if (lockedCart.version !== input.expectedVersion) throw new BuyerQuoteRequestVersionConflictError();
+    const cart = await tx.buyerCart.findUnique({
+      where: { id: lockedCart.id },
+      include: {
+        lines: {
+          orderBy: { createdAt: "asc" },
+          include: { product: { select: { id: true, name: true, sku: true, baseUnit: true, status: true } } },
+        },
+      },
+    });
+    if (!cart || cart.status !== "ACTIVE" || cart.lines.length === 0) throw new BuyerQuoteRequestCartUnavailableError();
+
+    const lineSnapshots: Array<{
+      productId: string; productName: string; productSku: string; baseUnit: string;
+      quantity: Prisma.Decimal; observedUnitPrice: Prisma.Decimal;
+      observedLineTotal: Prisma.Decimal; minimumQty: Prisma.Decimal; currency: string;
+    }> = [];
+    let subtotal = new Prisma.Decimal(0);
+    for (const line of cart.lines) {
+      if (line.product.status !== "ACTIVE") throw new BuyerQuoteRequestPriceUnavailableError();
+      const price = await currentPrice(tx, authorization.tenant.buyerId, line.product.id, authorization.checkedAt);
+      if (!price || price.currency !== "KES" || line.quantity.lt(price.minimumQty) || !price.unitPrice.gt(0)) {
+        throw new BuyerQuoteRequestPriceUnavailableError();
+      }
+      const lineTotal = line.quantity.mul(price.unitPrice).toDecimalPlaces(2);
+      subtotal = subtotal.add(lineTotal);
+      lineSnapshots.push({
+        productId: line.product.id,
+        productName: line.product.name,
+        productSku: line.product.sku,
+        baseUnit: line.product.baseUnit,
+        quantity: line.quantity,
+        observedUnitPrice: price.unitPrice,
+        observedLineTotal: lineTotal,
+        minimumQty: price.minimumQty,
+        currency: "KES",
+      });
+    }
+    if (subtotal.gt("9999999999.99")) throw new BuyerQuoteRequestInputError("Cart value exceeds the supported quote request limit");
+
+    const request = await tx.buyerQuoteRequest.create({
+      data: {
+        requestNumber: `JQR-${randomUUID().replace(/-/g, "").slice(0, 16).toUpperCase()}`,
+        tenantId: authorization.tenant.id,
+        buyerId: authorization.tenant.buyerId,
+        principalId: authorization.principal.id,
+        membershipId: authorization.membership.id,
+        cartId: cart.id,
+        cartVersion: cart.version,
+        idempotencyKey,
+        status: "SUBMITTED",
+        currency: "KES",
+        observedSubtotal: subtotal,
+        lines: { create: lineSnapshots },
+      },
+      select: { requestNumber: true, status: true, currency: true, observedSubtotal: true },
+    });
+    return {
+      requestNumber: request.requestNumber,
+      status: request.status,
+      currency: request.currency,
+      observedSubtotal: request.observedSubtotal.toFixed(2),
+      replayed: false,
+    };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+}
+
+export async function listBuyerQuoteRequests(
+  db: PrismaClient,
+  sessionToken: string,
+  tenantId: string,
+) {
+  if (!tenantId || tenantId.length > 128) throw new BuyerQuoteRequestInputError("A valid tenantId is required");
+  return db.$transaction(async (tx) => {
+    const authorization = await lockBuyerAuthorization(tx, sessionToken, tenantId, undefined, "QUOTE_REQUEST");
+    const requests = await tx.buyerQuoteRequest.findMany({
+      where: {
+        tenantId: authorization.tenant.id,
+        buyerId: authorization.tenant.buyerId,
+        principalId: authorization.principal.id,
+        membershipId: authorization.membership.id,
+      },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+      select: {
+        requestNumber: true,
+        status: true,
+        currency: true,
+        observedSubtotal: true,
+        submittedAt: true,
+        reviewedAt: true,
+        lines: { select: { productName: true, productSku: true, baseUnit: true, quantity: true, observedUnitPrice: true, observedLineTotal: true } },
+      },
+    });
+    return requests.map((request) => ({
+      ...request,
+      observedSubtotal: request.observedSubtotal.toFixed(2),
+      lines: request.lines.map((line) => ({
+        ...line,
+        quantity: line.quantity.toString(),
+        observedUnitPrice: line.observedUnitPrice.toFixed(2),
+        observedLineTotal: line.observedLineTotal.toFixed(2),
+      })),
+    }));
+  });
+}
