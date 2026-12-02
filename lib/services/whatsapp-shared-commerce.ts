@@ -167,7 +167,7 @@ async function executeOrderCommand(
       channel: "WHATSAPP", requestKey: providerMessageId, siteNumber: command.siteNumber, confirmationCode: command.code,
     });
     return { outcome: "processed", response:
-      `${order.replayed ? "Order already received" : "Order received"}: ${order.orderNumber}. Status: PENDING APPROVAL (awaiting JATA review). ` +
+      `${order.replayed ? "Order already received" : "Order received"}: ${order.orderNumber}. Status: ${order.status.replaceAll("_", " ")}. ` +
       `Total KES ${order.total}. No payment has been taken.` };
   } catch (error) {
     if (error instanceof BuyerOrderSubmissionError) {
