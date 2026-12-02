@@ -33,6 +33,16 @@ export async function respondToDeliveryAssignment(
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       return await db.$transaction(async (tx) => {
+        // Resolve lock keys first, then lock shared rows in the same order as offer creation.
+        // Re-read the complete assignment only after both locks are held.
+        const lockKeys = await tx.deliveryAssignment.findUnique({
+          where: { id: input.assignmentId },
+          select: { deliveryId: true, driverId: true },
+        });
+        if (!lockKeys) throw new DeliveryAssignmentResponseRejectedError();
+        await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT "id" FROM "Delivery" WHERE "id" = ${lockKeys.deliveryId} FOR UPDATE`);
+        await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT "id" FROM "DeliveryDriver" WHERE "id" = ${lockKeys.driverId} FOR UPDATE`);
+
         const assignment = await tx.deliveryAssignment.findUnique({
           where: { id: input.assignmentId },
           select: {
