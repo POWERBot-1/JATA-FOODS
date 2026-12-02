@@ -62,7 +62,7 @@ export async function changeProcurementReviewCapability(
         WHERE "tokenHash" = ${hashSessionToken(input.sessionToken)}
         FOR SHARE
       `;
-      const [clock] = await tx.$queryRaw<Array<{ now: Date }>>\`SELECT clock_timestamp() AS "now"\`;
+      const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
       const now = clock?.now;
       if (!now || !(now instanceof Date) || !Number.isFinite(now.getTime()) ||
           !session || session.id !== input.sessionId || session.staffUserId !== input.actorStaffUserId ||
