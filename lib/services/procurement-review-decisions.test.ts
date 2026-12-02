@@ -18,7 +18,9 @@ function candidate() {
     principalId: "buyer-principal-1", membershipId: "membership-1", tenantId: "tenant-1", buyerId: "buyer-1",
     status: "PENDING_REVIEW", currency: "KES", subtotal: dec("100.00"), selectedAt: new Date("2026-12-02T07:00:00.000Z"),
     request: { id: "request-1", status: "SUBMITTED", currency: "KES", tenantId: "tenant-1", buyerId: "buyer-1",
-      principalId: "buyer-principal-1", membershipId: "membership-1", lines: [
+      principalId: "buyer-principal-1", membershipId: "membership-1", cartId: "cart-1",
+      membership: { id: "membership-1", tenantId: "tenant-1", buyerId: "buyer-1", principalId: "buyer-principal-1" },
+      cart: { id: "cart-1", tenantId: "tenant-1", buyerId: "buyer-1", principalId: "buyer-principal-1", membershipId: "membership-1" }, lines: [
       { productId: "product-1", productName: "Tomatoes", productSku: "TOM-1", quantity: dec("10"), currency: "KES" },
     ] },
     offer: { id: "offer-1", requestId: "request-1", status: "SUBMITTED", currency: "KES",
@@ -145,6 +147,25 @@ describe("procurement review decisions", () => {
     expect(mocks.decisionCreate).not.toHaveBeenCalled();
     expect(mocks.update).not.toHaveBeenCalled();
     expect(mocks.audit).not.toHaveBeenCalled();
+  });
+
+  it("rejects requests whose linked buyer membership or cart belongs to another identity", async () => {
+    const mismatched = candidate();
+    mismatched.request.membership.buyerId = "buyer-other";
+    mocks.selection.mockResolvedValue(mismatched);
+    const db = { $transaction: mocks.transaction } as never;
+    await expect(decideBuyerQuoteOffer(db, { authorization, selectionId: "selection-1",
+      decision: "REJECTED", reasonCode: "OTHER" })).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(mocks.decisionCreate).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.audit).not.toHaveBeenCalled();
+
+    mismatched.request.membership.buyerId = "buyer-1";
+    mismatched.request.cart.membershipId = "membership-other";
+    mocks.selection.mockResolvedValue(mismatched);
+    await expect(decideBuyerQuoteOffer(db, { authorization, selectionId: "selection-1",
+      decision: "REJECTED", reasonCode: "OTHER" })).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(mocks.decisionCreate).not.toHaveBeenCalled();
   });
 
   it("rolls back through the transaction when the audit write fails", async () => {
