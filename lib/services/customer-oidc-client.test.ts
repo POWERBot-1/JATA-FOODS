@@ -84,7 +84,12 @@ describe("customer OIDC client", () => {
     expect(result.settings.issuer).toBe(issuer);
     expect(result.client).toBe(client);
     expect(mocks.discovery).toHaveBeenCalledWith(
-      new URL(issuer), "public-client-id", undefined, "public-client-auth", {
+      new URL(issuer), "public-client-id", {
+        id_token_signed_response_alg: "RS256",
+        token_endpoint_auth_method: "none",
+        response_types: ["code"],
+        require_auth_time: true,
+      }, "public-client-auth", {
         timeout: 10, execute: [mocks.enableNonRepudiationChecks],
       },
     );
