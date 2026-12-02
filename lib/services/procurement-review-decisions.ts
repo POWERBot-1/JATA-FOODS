@@ -38,10 +38,10 @@ function normalizeSnapshot(selection: {
   currency: string; subtotal: Prisma.Decimal; selectedAt: Date;
   request: { status: string; currency: string; lines: Array<{ productId: string; productName: string; productSku: string; quantity: Prisma.Decimal; currency: string }> };
   offer: { status: string; currency: string; subtotal: Prisma.Decimal; validUntil: Date; supplierId: string;
-    supplier: { status: string; foodSafetyVerified: boolean; foodSafetyVerifiedAt: Date | null; foodSafetyValidUntil: Date | null };
+    supplier: { status: string; foodSafetyVerified: boolean; foodSafetyEvidenceRef: string | null; foodSafetyVerifiedAt: Date | null; foodSafetyValidUntil: Date | null };
     lines: Array<{ productId: string; productName: string; productSku: string; quantity: Prisma.Decimal; unitPrice: Prisma.Decimal; lineTotal: Prisma.Decimal; minimumOrderQty: Prisma.Decimal; availableQuantity: Prisma.Decimal; currency: string; leadTimeHours: number | null;
       supplierProduct: { available: boolean; availableQuantity: Prisma.Decimal; minimumOrderQty: Prisma.Decimal; currency: string; coldChainCapable: boolean; lastAvailabilityConfirmedAt: Date | null; priceValidUntil: Date | null };
-      product: { requiresColdChain: boolean };
+      product: { requiresColdChain: boolean; status: string };
     }>;
   };
 }) {
@@ -111,7 +111,7 @@ export async function decideBuyerQuoteOffer(
       if (selection.status !== "PENDING_REVIEW" || selection.requestId !== selection.request.id ||
           selection.offerId !== selection.offer.id || selection.offer.requestId !== selection.requestId ||
           selection.offer.supplier.status !== "APPROVED" || !selection.offer.supplier.foodSafetyVerified ||
-          !selection.offer.supplier.foodSafetyVerifiedAt || !selection.offer.supplier.foodSafetyValidUntil) {
+          !selection.offer.supplier.foodSafetyEvidenceRef || !selection.offer.supplier.foodSafetyVerifiedAt || !selection.offer.supplier.foodSafetyValidUntil) {
         throw new ProcurementReviewRejectedError("UNAVAILABLE");
       }
 
@@ -131,7 +131,8 @@ export async function decideBuyerQuoteOffer(
       let computedSubtotal = new Prisma.Decimal(0);
       for (const [productId, requestLine] of requested) {
         const line = offered.get(productId);
-        if (!line || line.currency !== "KES" || line.supplierProduct.currency !== "KES" ||
+        if (!line || requestLine.currency !== "KES" || line.currency !== "KES" || line.supplierProduct.currency !== "KES" ||
+            line.productName !== requestLine.productName || line.productSku !== requestLine.productSku || line.product.status !== "ACTIVE" ||
             !money(line.quantity).equals(money(requestLine.quantity)) ||
             !money(line.quantity).gte(money(line.minimumOrderQty)) ||
             !money(line.quantity).gte(money(line.supplierProduct.minimumOrderQty)) ||
@@ -139,6 +140,7 @@ export async function decideBuyerQuoteOffer(
             !line.supplierProduct.available ||
             !money(line.quantity).lte(money(line.supplierProduct.availableQuantity)) ||
             !line.supplierProduct.lastAvailabilityConfirmedAt ||
+            line.supplierProduct.lastAvailabilityConfirmedAt > decidedAt ||
             decidedAt.getTime() - line.supplierProduct.lastAvailabilityConfirmedAt.getTime() > AVAILABILITY_MAX_AGE_MS ||
             !line.supplierProduct.priceValidUntil || line.supplierProduct.priceValidUntil <= decidedAt ||
             (line.product.requiresColdChain && !line.supplierProduct.coldChainCapable) ||
