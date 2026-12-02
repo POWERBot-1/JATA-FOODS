@@ -25,5 +25,9 @@ CREATE UNIQUE INDEX "ProcurementReviewDecision_decisionNumber_key" ON "Procureme
 CREATE UNIQUE INDEX "ProcurementReviewDecision_selectionId_key" ON "ProcurementReviewDecision"("selectionId");
 CREATE INDEX "ProcurementReviewDecision_reviewerStaffUserId_decidedAt_idx" ON "ProcurementReviewDecision"("reviewerStaffUserId", "decidedAt");
 CREATE INDEX "ProcurementReviewDecision_requestId_offerId_idx" ON "ProcurementReviewDecision"("requestId", "offerId");
-ALTER TABLE "ProcurementReviewDecision" ADD CONSTRAINT "ProcurementReviewDecision_selectionId_fkey" FOREIGN KEY ("selectionId") REFERENCES "BuyerQuoteOfferSelection"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+CREATE UNIQUE INDEX "BuyerQuoteOfferSelection_id_requestId_offerId_key" ON "BuyerQuoteOfferSelection"("id", "requestId", "offerId");
+ALTER TABLE "ProcurementReviewDecision" ADD CONSTRAINT "ProcurementReviewDecision_selectionId_requestId_offerId_fkey"
+  FOREIGN KEY ("selectionId", "requestId", "offerId")
+  REFERENCES "BuyerQuoteOfferSelection"("id", "requestId", "offerId")
+  ON DELETE RESTRICT ON UPDATE CASCADE;
 ALTER TABLE "ProcurementReviewDecision" ADD CONSTRAINT "ProcurementReviewDecision_reviewerStaffUserId_fkey" FOREIGN KEY ("reviewerStaffUserId") REFERENCES "StaffUser"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
