@@ -99,6 +99,26 @@ describe("procurement review decisions", () => {
     expect(mocks.update).not.toHaveBeenCalled();
   });
 
+  it("blocks approval when buyer authority is revoked or current supplier capacity is insufficient", async () => {
+    const suspended = candidate();
+    suspended.request.membership.status = "SUSPENDED";
+    mocks.selection.mockResolvedValue(suspended);
+    const db = { $transaction: mocks.transaction } as never;
+    await expect(decideBuyerQuoteOffer(db, { authorization, selectionId: "selection-1",
+      decision: "APPROVED", reasonCode: "OTHER" })).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(mocks.decisionCreate).not.toHaveBeenCalled();
+
+    mocks.selection.mockResolvedValue(candidate());
+    mocks.capacity.mockResolvedValue({ remaining: dec("9.999"), issues: [] });
+    await expect(decideBuyerQuoteOffer(db, { authorization, selectionId: "selection-1",
+      decision: "APPROVED", reasonCode: "OTHER" })).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(mocks.lockOffers).toHaveBeenCalledWith(tx, ["supplier-product-1"]);
+    expect(mocks.capacity).toHaveBeenCalledWith(tx, "supplier-product-1");
+    expect(mocks.decisionCreate).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.audit).not.toHaveBeenCalled();
+  });
+
   it("blocks approval of expired offers but permits a reasoned rejection", async () => {
     const expired = candidate();
     expired.offer.validUntil = new Date("2026-12-01T00:00:00.000Z");
