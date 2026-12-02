@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   calculatePKCECodeChallenge: vi.fn(),
   buildAuthorizationUrl: vi.fn(),
   authorizationCodeGrant: vi.fn(),
+  enableNonRepudiationChecks: vi.fn(() => "signature-verification"),
 }));
 
 vi.mock("openid-client", () => ({
@@ -14,6 +15,7 @@ vi.mock("openid-client", () => ({
   calculatePKCECodeChallenge: mocks.calculatePKCECodeChallenge,
   buildAuthorizationUrl: mocks.buildAuthorizationUrl,
   authorizationCodeGrant: mocks.authorizationCodeGrant,
+  enableNonRepudiationChecks: mocks.enableNonRepudiationChecks,
 }));
 
 import {
@@ -81,7 +83,9 @@ describe("customer OIDC client", () => {
     expect(result.settings.issuer).toBe(issuer);
     expect(result.client).toBe(client);
     expect(mocks.discovery).toHaveBeenCalledWith(
-      new URL(issuer), "public-client-id", undefined, "public-client-auth", { timeout: 10 },
+      new URL(issuer), "public-client-id", undefined, "public-client-auth", {
+        timeout: 10, execute: ["signature-verification"],
+      },
     );
   });
 
