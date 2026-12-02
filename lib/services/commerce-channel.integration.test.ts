@@ -228,6 +228,20 @@ describe.skipIf(!enabled)("shared website/WhatsApp commerce channel on disposabl
   });
 
 
+  it("rejects root Prisma clients for WhatsApp channel reads", async () => {
+    process.env.SHARED_COMMERCE_CHANNELS_ENABLED = "true";
+    const actor = await db.$transaction((tx) =>
+      resolveWhatsAppCommerceActor(tx, { senderE164: sender, capability: "CATALOGUE_READ" }),
+    );
+    await expect(channelCatalogue(db, actor, { search: "rice" })).rejects.toMatchObject({
+      code: "INVALID_CHANNEL_CREDENTIAL",
+    });
+    await expect(channelCart(db, { ...actor, context: { ...actor.context, capabilities: ["CART_READ"] } }))
+      .rejects.toMatchObject({ code: "INVALID_CHANNEL_CREDENTIAL" });
+    await expect(channelOrders(db, { ...actor, context: { ...actor.context, capabilities: ["ORDER_READ"] } }))
+      .rejects.toMatchObject({ code: "INVALID_CHANNEL_CREDENTIAL" });
+  });
+
   it("serializes a protected WhatsApp read before a concurrent identity unlink", async () => {
     process.env.SHARED_COMMERCE_CHANNELS_ENABLED = "true";
     let signalLocked!: () => void;
