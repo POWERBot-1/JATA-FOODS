@@ -185,6 +185,34 @@ export async function createBuyerQuoteRequest(
   }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 }
 
+function mapBuyerQuoteRequestSummaries(requests: Array<{
+  requestNumber: string; status: string; currency: string; observedSubtotal: Prisma.Decimal;
+  submittedAt: Date; reviewedAt: Date | null;
+  lines: Array<{ productName: string; productSku: string; baseUnit: string; quantity: Prisma.Decimal; observedUnitPrice: Prisma.Decimal; observedLineTotal: Prisma.Decimal }>;
+}>) {
+  return requests.map((request) => ({
+    ...request,
+    observedSubtotal: request.observedSubtotal.toFixed(2),
+    lines: request.lines.map((line) => ({
+      ...line,
+      quantity: line.quantity.toString(),
+      observedUnitPrice: line.observedUnitPrice.toFixed(2),
+      observedLineTotal: line.observedLineTotal.toFixed(2),
+    })),
+  }));
+}
+
+const quoteRequestSummarySelect = {
+  requestNumber: true,
+  status: true,
+  currency: true,
+  observedSubtotal: true,
+  submittedAt: true,
+  reviewedAt: true,
+  lines: { select: { productName: true, productSku: true, baseUnit: true, quantity: true, observedUnitPrice: true, observedLineTotal: true } },
+} as const;
+
+/** Authenticated website buyer quote-request list. */
 export async function listBuyerQuoteRequests(
   db: PrismaClient,
   sessionToken: string,
@@ -202,30 +230,12 @@ export async function listBuyerQuoteRequests(
       },
       orderBy: { createdAt: "desc" },
       take: 50,
-      select: {
-        requestNumber: true,
-        status: true,
-        currency: true,
-        observedSubtotal: true,
-        submittedAt: true,
-        reviewedAt: true,
-        lines: { select: { productName: true, productSku: true, baseUnit: true, quantity: true, observedUnitPrice: true, observedLineTotal: true } },
-      },
+      select: quoteRequestSummarySelect,
     });
     await assertBuyerAuthorizationFresh(tx, authorization);
-    return requests.map((request) => ({
-      ...request,
-      observedSubtotal: request.observedSubtotal.toFixed(2),
-      lines: request.lines.map((line) => ({
-        ...line,
-        quantity: line.quantity.toString(),
-        observedUnitPrice: line.observedUnitPrice.toFixed(2),
-        observedLineTotal: line.observedLineTotal.toFixed(2),
-      })),
-    }));
+    return mapBuyerQuoteRequestSummaries(requests);
   });
 }
-
 export async function getBuyerQuoteRequest(
   db: PrismaClient,
   sessionToken: string,
@@ -282,4 +292,62 @@ export async function getBuyerQuoteRequest(
       })),
     };
   });
+}
+
+/** Verified non-session channel quote-request list (e.g. WhatsApp linked principal). */
+export async function listBuyerQuoteRequestsForPrincipal(
+  db: PrismaClient,
+  input: { tenantId: string; principalId: string },
+) {
+  if (!input.tenantId?.trim() || input.tenantId.length > 128) throw new BuyerQuoteRequestInputError("A valid tenantId is required");
+  if (!input.principalId?.trim() || input.principalId.length > 128) throw new BuyerQuoteRequestInputError("A valid principal is required");
+  const { lockBuyerPrincipalAuthorization, assertBuyerPrincipalAuthorizationFresh } = await import("./buyer-authorization-transaction");
+  return db.$transaction(async (tx) => {
+    const authorization = await lockBuyerPrincipalAuthorization(tx, input.principalId, input.tenantId, "ORDER_READ");
+    const requests = await tx.buyerQuoteRequest.findMany({
+      where: {
+        tenantId: authorization.tenant.id,
+        buyerId: authorization.tenant.buyerId,
+        principalId: authorization.principal.id,
+        membershipId: authorization.membership.id,
+      },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+      select: quoteRequestSummarySelect,
+    });
+    await assertBuyerPrincipalAuthorizationFresh(tx, authorization);
+    return mapBuyerQuoteRequestSummaries(requests);
+  });
+}
+
+
+/** WhatsApp quote-request read that retains the caller's identity and membership locks. */
+export async function listBuyerQuoteRequestsForLockedScope(
+  tx: Prisma.TransactionClient,
+  input: { tenantId: string; buyerId: string; principalId: string; membershipId: string },
+) {
+  if (!input.tenantId?.trim() || input.tenantId.length > 128 ||
+      !input.buyerId?.trim() || input.buyerId.length > 128 ||
+      !input.principalId?.trim() || input.principalId.length > 128 ||
+      !input.membershipId?.trim() || input.membershipId.length > 128) {
+    throw new BuyerQuoteRequestInputError("A valid locked buyer scope is required");
+  }
+  const { lockBuyerPrincipalAuthorization, assertBuyerPrincipalAuthorizationFresh } = await import("./buyer-authorization-transaction");
+  const authorization = await lockBuyerPrincipalAuthorization(tx, input.principalId, input.tenantId, "ORDER_READ");
+  if (authorization.tenant.buyerId !== input.buyerId || authorization.membership.id !== input.membershipId) {
+    throw new BuyerAuthorizationRejectedError();
+  }
+  const requests = await tx.buyerQuoteRequest.findMany({
+    where: {
+      tenantId: authorization.tenant.id,
+      buyerId: authorization.tenant.buyerId,
+      principalId: authorization.principal.id,
+      membershipId: authorization.membership.id,
+    },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+    select: quoteRequestSummarySelect,
+  });
+  await assertBuyerPrincipalAuthorizationFresh(tx, authorization);
+  return mapBuyerQuoteRequestSummaries(requests);
 }
