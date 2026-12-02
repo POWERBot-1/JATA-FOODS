@@ -84,7 +84,7 @@ describe("procurement review decisions", () => {
     expect(mocks.update).not.toHaveBeenCalled();
   });
 
-  it("fails closed for expired offers and invalid supplier eligibility", async () => {
+  it("blocks approval of expired offers but permits a reasoned rejection", async () => {
     const expired = candidate();
     expired.offer.validUntil = new Date("2026-12-01T00:00:00.000Z");
     mocks.selection.mockResolvedValue(expired);
@@ -93,6 +93,12 @@ describe("procurement review decisions", () => {
       decision: "APPROVED", reasonCode: "OTHER" })).rejects.toBeInstanceOf(ProcurementReviewRejectedError);
     expect(mocks.decisionCreate).not.toHaveBeenCalled();
     expect(mocks.audit).not.toHaveBeenCalled();
+
+    const rejected = await decideBuyerQuoteOffer(db, { authorization, selectionId: "selection-1",
+      decision: "REJECTED", reasonCode: "SUPPLIER_COMPLIANCE_FAILURE", explanation: "Offer expired" });
+    expect(rejected).toMatchObject({ decision: "REJECTED", selectionId: "selection-1", idempotent: false });
+    expect(mocks.decisionCreate).toHaveBeenCalledOnce();
+    expect(mocks.audit).toHaveBeenCalledOnce();
   });
 
   it("rolls back through the transaction when the audit write fails", async () => {
