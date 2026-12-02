@@ -70,6 +70,9 @@ describe("procurement review decisions", () => {
     expect(result).toMatchObject({ decision: "APPROVED", selectionId: "selection-1", idempotent: false });
     expect(result.snapshotHash).toMatch(/^[a-f0-9]{64}$/);
     expect(mocks.lock).toHaveBeenCalledWith(tx, authorization, "PROCUREMENT_REVIEW");
+    expect(mocks.decisionCreate).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+      selectionId: "selection-1", requestId: "request-1", offerId: "offer-1",
+    }) }));
     expect(mocks.update).toHaveBeenCalledWith({ where: { id: "selection-1", status: "PENDING_REVIEW" }, data: { status: "APPROVED" } });
     expect(mocks.audit).toHaveBeenCalledOnce();
     expect(mocks.audit.mock.calls[0][0].data.metadata.effects).toContain("NO_PURCHASE_ORDER");
