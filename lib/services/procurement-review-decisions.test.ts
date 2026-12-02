@@ -17,7 +17,8 @@ function candidate() {
     id: "selection-1", selectionNumber: "SEL-1", requestId: "request-1", offerId: "offer-1",
     principalId: "buyer-principal-1", membershipId: "membership-1", tenantId: "tenant-1", buyerId: "buyer-1",
     status: "PENDING_REVIEW", currency: "KES", subtotal: dec("100.00"), selectedAt: new Date("2026-12-02T07:00:00.000Z"),
-    request: { id: "request-1", status: "SUBMITTED", currency: "KES", lines: [
+    request: { id: "request-1", status: "SUBMITTED", currency: "KES", tenantId: "tenant-1", buyerId: "buyer-1",
+      principalId: "buyer-principal-1", membershipId: "membership-1", lines: [
       { productId: "product-1", productName: "Tomatoes", productSku: "TOM-1", quantity: dec("10"), currency: "KES" },
     ] },
     offer: { id: "offer-1", requestId: "request-1", status: "SUBMITTED", currency: "KES",
@@ -27,7 +28,7 @@ function candidate() {
       lines: [{ productId: "product-1", productName: "Tomatoes", productSku: "TOM-1",
         quantity: dec("10"), unitPrice: dec("10"), lineTotal: dec("100"), minimumOrderQty: dec("1"),
         availableQuantity: dec("20"), currency: "KES", leadTimeHours: 24,
-        supplierProduct: { available: true, availableQuantity: dec("20"), minimumOrderQty: dec("1"),
+        supplierProduct: { supplierId: "supplier-1", productId: "product-1", available: true, availableQuantity: dec("20"), minimumOrderQty: dec("1"),
           currency: "KES", coldChainCapable: true, lastAvailabilityConfirmedAt: new Date("2026-12-02T07:00:00.000Z"),
           priceValidUntil: new Date("2026-12-04T08:00:00.000Z") },
         product: { requiresColdChain: false, status: "ACTIVE" },
@@ -110,6 +111,37 @@ describe("procurement review decisions", () => {
     await expect(decideBuyerQuoteOffer(db, {
       authorization, selectionId: "selection-1", decision: "APPROVED", reasonCode: "OTHER",
     })).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(mocks.decisionCreate).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.audit).not.toHaveBeenCalled();
+  });
+
+  it("rejects approval when supplier-product ownership or product linkage does not match the offer", async () => {
+    const mismatched = candidate();
+    mismatched.offer.lines[0].supplierProduct.supplierId = "supplier-else";
+    mocks.selection.mockResolvedValue(mismatched);
+    const db = { $transaction: mocks.transaction } as never;
+    await expect(decideBuyerQuoteOffer(db, { authorization, selectionId: "selection-1",
+      decision: "APPROVED", reasonCode: "OTHER" })).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(mocks.decisionCreate).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.audit).not.toHaveBeenCalled();
+
+    mismatched.offer.lines[0].supplierProduct.supplierId = "supplier-1";
+    mismatched.offer.lines[0].supplierProduct.productId = "different-product";
+    mocks.selection.mockResolvedValue(mismatched);
+    await expect(decideBuyerQuoteOffer(db, { authorization, selectionId: "selection-1",
+      decision: "APPROVED", reasonCode: "OTHER" })).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(mocks.decisionCreate).not.toHaveBeenCalled();
+  });
+
+  it("rejects selections whose tenant, buyer, principal or membership does not match the request", async () => {
+    const mismatched = candidate();
+    mismatched.request.tenantId = "tenant-other";
+    mocks.selection.mockResolvedValue(mismatched);
+    const db = { $transaction: mocks.transaction } as never;
+    await expect(decideBuyerQuoteOffer(db, { authorization, selectionId: "selection-1",
+      decision: "REJECTED", reasonCode: "OTHER" })).rejects.toMatchObject({ code: "UNAVAILABLE" });
     expect(mocks.decisionCreate).not.toHaveBeenCalled();
     expect(mocks.update).not.toHaveBeenCalled();
     expect(mocks.audit).not.toHaveBeenCalled();
