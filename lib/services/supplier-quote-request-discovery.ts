@@ -3,8 +3,6 @@ import type { ResolvedSupplierSession } from "./supplier-commerce-sessions";
 import { assertOfferCapacityLedger } from "./supplier-capacity";
 import { supplierCanQuoteRequestedQuantity } from "./supplier-quote-offers";
 
-const AVAILABILITY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-
 export class SupplierQuoteRequestDiscoveryRejectedError extends Error {
   constructor(message = "Supplier quote request discovery is not authorized") {
     super(message);
