@@ -4,6 +4,8 @@ import { Prisma, PrismaClient, type SupplierAcquisitionSource } from "@/generate
 
 export interface SubmitSupplierApplicationInput {
   legalName: string;
+  contactName?: string;
+  businessDescription?: string;
   tradingName?: string;
   supplierType: string;
   productCategories: string[];
@@ -65,6 +67,11 @@ export async function submitSupplierApplication(
   if (!Number.isFinite(now.getTime())) throw new SupplierApplicationValidationError("Valid submission timestamp is required");
 
   const legalName = cleanRequired(input.legalName, "legalName", 160);
+  const applicantContactName = input.contactName ? cleanRequired(input.contactName, "contactName", 120) : null;
+  const businessDescription = input.businessDescription?.trim().replace(/\s+/g, " ") || null;
+  if (businessDescription && businessDescription.length > 2000) {
+    throw new SupplierApplicationValidationError("businessDescription must be at most 2000 characters");
+  }
   const tradingName = input.tradingName ? cleanRequired(input.tradingName, "tradingName", 160) : null;
   const supplierType = cleanRequired(input.supplierType, "supplierType", 64);
   if (!Array.isArray(input.productCategories) || input.productCategories.length === 0 || input.productCategories.length > 20) {
@@ -97,7 +104,7 @@ export async function submitSupplierApplication(
   }
 
   const canonical = {
-    legalName, tradingName, supplierType, productCategories, phoneE164, email, county, locality,
+    legalName, applicantContactName, businessDescription, tradingName, supplierType, productCategories, phoneE164, email, county, locality,
     acquisitionSource: input.acquisitionSource, acquisitionRef, referralCodeId: input.referralCodeId ?? null,
   };
   const requestHash = createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
@@ -141,6 +148,8 @@ export async function submitSupplierApplication(
         const supplier = await tx.supplier.create({
           data: {
             legalName,
+            applicantContactName,
+            businessDescription,
             tradingName,
             supplierType,
             productCategories,

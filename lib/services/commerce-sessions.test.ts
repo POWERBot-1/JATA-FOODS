@@ -49,6 +49,31 @@ describe("commerce session lifecycle", () => {
     expect(data.tokenHash).not.toBe(issued.token);
   });
 
+  it("stores OIDC assurance and the provider auth_time separately from server verification time", async () => {
+    const { db, tx } = mockDb();
+    const authenticatedAt = new Date(now.getTime() - 2 * 60 * 1000);
+    await issueCommerceSession(db as never, {
+      ...identity,
+      verifiedAt: now,
+      authenticatedAt,
+      assurance: "OIDC_VERIFIED",
+    }, now);
+    const data = tx.commerceSession.create.mock.calls[0][0].data;
+    expect(data.assurance).toBe("OIDC_VERIFIED");
+    expect(data.authenticatedAt).toEqual(authenticatedAt);
+  });
+
+  it("rejects an OIDC authentication time older than the required ten-minute window", async () => {
+    const { db, tx } = mockDb();
+    await expect(issueCommerceSession(db as never, {
+      ...identity,
+      verifiedAt: now,
+      authenticatedAt: new Date(now.getTime() - 10 * 60 * 1000 - 1),
+      assurance: "OIDC_VERIFIED",
+    }, now)).rejects.toThrow();
+    expect(tx.commerceSession.create).not.toHaveBeenCalled();
+  });
+
   it("fails closed for missing, inactive, non-customer or unverified identity mappings", async () => {
     for (const mapping of [
       null,

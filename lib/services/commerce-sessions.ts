@@ -12,7 +12,9 @@ export interface VerifiedCommerceIdentity {
   issuer: string;
   subject: string;
   verifiedAt: Date;
-  assurance: "PASSWORDLESS_VERIFIED" | "MFA_VERIFIED" | "PHISHING_RESISTANT";
+  assurance: "PASSWORDLESS_VERIFIED" | "MFA_VERIFIED" | "PHISHING_RESISTANT" | "OIDC_VERIFIED";
+  /** Actual provider authentication time; verifiedAt remains the server verification time. */
+  authenticatedAt?: Date;
 }
 
 export interface IssuedCommerceSession {
@@ -35,7 +37,10 @@ export async function issueCommerceSession(
   now = new Date(),
 ): Promise<IssuedCommerceSession> {
   if (!identity.issuer.trim() || !identity.subject.trim() ||
-      !Number.isFinite(identity.verifiedAt.getTime()) || identity.verifiedAt > now) {
+      !Number.isFinite(identity.verifiedAt.getTime()) || identity.verifiedAt > now ||
+      (identity.authenticatedAt !== undefined &&
+        (!Number.isFinite(identity.authenticatedAt.getTime()) || identity.authenticatedAt > now ||
+          now.getTime() - identity.authenticatedAt.getTime() > 10 * 60 * 1000))) {
     throw new Error("A valid verified identity assertion is required");
   }
 
@@ -63,7 +68,7 @@ export async function issueCommerceSession(
         principalId: mapping.principalId,
         tokenHash: hashCommerceSessionToken(token),
         assurance: identity.assurance,
-        authenticatedAt: identity.verifiedAt,
+        authenticatedAt: identity.authenticatedAt ?? identity.verifiedAt,
         expiresAt,
       },
       select: { principalId: true },
@@ -77,7 +82,7 @@ export interface ResolvedCommerceSession {
   id: string;
   principalId: string;
   expiresAt: Date;
-  assurance: "PASSWORDLESS_VERIFIED" | "MFA_VERIFIED" | "PHISHING_RESISTANT";
+  assurance: "PASSWORDLESS_VERIFIED" | "MFA_VERIFIED" | "PHISHING_RESISTANT" | "OIDC_VERIFIED";
 }
 
 /** Resolve a bearer token server-side; callers must read it from a secure HttpOnly cookie. */

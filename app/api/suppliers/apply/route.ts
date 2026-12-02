@@ -118,6 +118,8 @@ export async function POST(request: NextRequest) {
   try {
     const result = await submitSupplierApplication(db, {
       legalName: readString(data, "legalName") ?? "",
+      contactName: readString(data, "contactName"),
+      businessDescription: readString(data, "businessDescription"),
       tradingName: readString(data, "tradingName"),
       supplierType: readString(data, "supplierType") ?? "",
       productCategories: (readString(data, "productCategories") ?? "").split(",").map((value) => value.trim()).filter(Boolean),

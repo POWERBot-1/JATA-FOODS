@@ -11,8 +11,8 @@ export interface StaffAuthorization {
   staffUserId: string;
   staffVersion: number;
 }
-export type StaffCommercePermission = "PROCUREMENT_DRAFT" | "CAPACITY_MANAGE" | "OFFER_WRITE" |
-  "RECEIPT_REVIEW" | "STOCK_OWNERSHIP" | "STOCK_QUALITY" | "STOCK_ADJUST" | "SUPPLIER_MEMBER_MANAGE";
+export type StaffCommercePermission = "PROCUREMENT_REVIEW" | "PROCUREMENT_DRAFT" | "CAPACITY_MANAGE" | "OFFER_WRITE" |
+  "RECEIPT_REVIEW" | "STOCK_OWNERSHIP" | "STOCK_QUALITY" | "STOCK_ADJUST" | "SUPPLIER_MEMBER_MANAGE" | "BUYER_MEMBER_MANAGE";
 export interface LockedStaff {
   sessionId: string;
   sessionExpiresAt: Date;
@@ -37,7 +37,7 @@ export async function databaseClock(tx: Prisma.TransactionClient): Promise<Date>
 export async function lockStaffAuthorization(tx: Prisma.TransactionClient, authorization: StaffAuthorization,
   permission: StaffCommercePermission): Promise<LockedStaff> {
   if (!authorization || !/^[A-Za-z0-9_-]{43}$/.test(authorization.sessionToken ?? "") ||
-      !["PROCUREMENT_DRAFT", "CAPACITY_MANAGE", "OFFER_WRITE", "RECEIPT_REVIEW", "STOCK_OWNERSHIP", "STOCK_QUALITY", "STOCK_ADJUST", "SUPPLIER_MEMBER_MANAGE"].includes(permission)) {
+      !["PROCUREMENT_REVIEW", "PROCUREMENT_DRAFT", "CAPACITY_MANAGE", "OFFER_WRITE", "RECEIPT_REVIEW", "STOCK_OWNERSHIP", "STOCK_QUALITY", "STOCK_ADJUST", "SUPPLIER_MEMBER_MANAGE", "BUYER_MEMBER_MANAGE"].includes(permission)) {
     throw new StaffAuthorizationRejectedError();
   }
   const [session] = await tx.$queryRaw<Array<{ id: string; staffUserId: string; mfaVerifiedAt: Date; expiresAt: Date;
@@ -52,8 +52,15 @@ export async function lockStaffAuthorization(tx: Prisma.TransactionClient, autho
     FROM "StaffUser" WHERE id = ${session.staffUserId} FOR SHARE`;
   const [credential] = await tx.$queryRaw<Array<{ verifiedAt: Date | null; enabledAt: Date | null }>>`
     SELECT "verifiedAt", "enabledAt" FROM "StaffMfaCredential" WHERE "staffUserId" = ${session.staffUserId} FOR SHARE`;
+  const [owner] = permission === "PROCUREMENT_REVIEW"
+    ? await tx.$queryRaw<Array<{ ownerUserId: string }>>`
+        SELECT "ownerUserId" FROM "OwnerBootstrapState" WHERE id = 'initial-owner' FOR SHARE`
+    : [];
+  const ownerReviewAuthority = permission === "PROCUREMENT_REVIEW" &&
+    owner?.ownerUserId === staff?.id && staff?.role === "OWNER";
   const now = await databaseClock(tx);
-  if (!staff || staff.status !== "ACTIVE" || !staff.mfaEnforced || !staff.capabilities.includes(permission) ||
+  if (!staff || staff.status !== "ACTIVE" || !staff.mfaEnforced ||
+      (!staff.capabilities.includes(permission) && !ownerReviewAuthority) ||
       !credential?.verifiedAt || !credential.enabledAt || session.revokedAt || session.expiresAt <= now ||
       !isRecentMfaVerification(session.mfaVerifiedAt, now) || session.mfaVerifiedAt < credential.verifiedAt ||
       session.mfaVerifiedAt < credential.enabledAt || authorization.sessionId !== session.id ||
