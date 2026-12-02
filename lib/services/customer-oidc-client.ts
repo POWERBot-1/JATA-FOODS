@@ -28,7 +28,7 @@ export async function discoverCustomerOidcClient(): Promise<DiscoveredCustomerOi
       settings.clientId,
       undefined,
       oidc.None(),
-      { timeout: 10 },
+      { timeout: 10, execute: [oidc.enableNonRepudiationChecks] },
     );
     const metadata = client.serverMetadata();
     if (metadata.issuer !== settings.issuer ||
