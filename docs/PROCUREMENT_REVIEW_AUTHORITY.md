@@ -1,6 +1,6 @@
 # Procurement review authority and decision workflow
 
-**Status:** Engineering design gate; implementation not yet authorized by this document alone.  
+**Status:** Phase 27A implementation in progress; review decision workflow remains a separate acceptance gate.  
 **Scope:** Review of a buyer-selected supplier quote before any purchase-order creation or inventory/capacity commitment.  
 **Release posture:** Sandbox and synthetic data only. No supplier communication, commercial commitment, purchase order, stock/capacity reservation, payment, dispatch, production migration, or deployment.
 
@@ -21,7 +21,7 @@ The capability is an explicit per-user grant, not an automatic consequence of a 
 - AI, service bots, suppliers, and buyers cannot receive or exercise this authority.
 - No self-service elevation, role mutation, or implicit default grant is introduced.
 
-The exact grant-management route and owner-bootstrap path must be verified against the canonical implementation before coding. Never create a second, parallel RBAC implementation.
+The Phase 27A implementation uses the existing `StaffUser.commerceCapabilities`, `commerceVersion`, `StaffSession`, `StaffMfaCredential`, `OwnerBootstrapState`, and `AuditEvent` records. The initial owner is identified by the immutable one-time bootstrap record; a role label alone is insufficient. The dedicated capability is owner-granted only to an active, MFA-enforced `PROCUREMENT` staff account. The route and transaction are being validated by CI before any review-decision workflow is added. Never create a second, parallel RBAC implementation.
 
 ## 3. Separation of duties
 
