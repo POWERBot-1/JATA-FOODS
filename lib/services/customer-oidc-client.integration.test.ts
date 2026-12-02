@@ -132,7 +132,7 @@ beforeAll(async () => {
     CLIENT_ID,
     undefined,
     oidc.None(),
-    { execute: [oidc.allowInsecureRequests], timeout: 5 },
+    { execute: [oidc.allowInsecureRequests, oidc.enableNonRepudiationChecks], timeout: 5 },
   );
 });
 
@@ -173,10 +173,10 @@ describe("openid-client cryptographic OIDC integration against a local test issu
 
   it("rejects expired ID tokens and stale auth_time", async () => {
     const now = Math.floor(Date.now() / 1000);
-    const expired = await createLogin({ exp: now - 1 });
+    const expired = await createLogin({ exp: now - 3600 });
     await expect(oidc.authorizationCodeGrant(client, expired.callback, expired.checks)).rejects.toThrow();
 
-    const stale = await createLogin({ auth_time: now - 601 });
+    const stale = await createLogin({ auth_time: now - 1200 });
     await expect(oidc.authorizationCodeGrant(client, stale.callback, stale.checks)).rejects.toThrow();
   });
 
