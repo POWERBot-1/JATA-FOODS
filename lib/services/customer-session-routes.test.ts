@@ -50,12 +50,13 @@ describe("customer session HTTP lifecycle", () => {
     });
     const response = await GET(request);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
+    const body = await response.json();
+    expect(body).toEqual({
       authenticated: true,
       expiresAt: "2026-12-02T10:00:00.000Z",
       assurance: "OIDC_VERIFIED",
     });
-    expect(JSON.stringify(await response.clone().json())).not.toContain("principalId");
+    expect(JSON.stringify(body)).not.toContain("principalId");
   });
 
   it("fails closed when session storage is unavailable", async () => {
