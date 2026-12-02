@@ -1,6 +1,6 @@
 # Procurement review authority and decision workflow
 
-**Status:** Phase 27A implementation in progress; review decision workflow remains a separate acceptance gate.  
+**Status:** Phase 27A authority foundation and Phase 27B review-decision implementation are present on the draft PR; exact-head CI acceptance remains pending.  
 **Scope:** Review of a buyer-selected supplier quote before any purchase-order creation or inventory/capacity commitment.  
 **Release posture:** Sandbox and synthetic data only. No supplier communication, commercial commitment, purchase order, stock/capacity reservation, payment, dispatch, production migration, or deployment.
 
@@ -21,11 +21,11 @@ The capability is an explicit per-user grant, not an automatic consequence of a 
 - AI, service bots, suppliers, and buyers cannot receive or exercise this authority.
 - No self-service elevation, role mutation, or implicit default grant is introduced.
 
-The Phase 27A implementation uses the existing `StaffUser.commerceCapabilities`, `commerceVersion`, `StaffSession`, `StaffMfaCredential`, `OwnerBootstrapState`, and `AuditEvent` records. The initial owner is identified by the immutable one-time bootstrap record; a role label alone is insufficient. The dedicated capability is owner-granted only to an active, MFA-enforced `PROCUREMENT` staff account. The route and transaction are being validated by CI before any review-decision workflow is added. Never create a second, parallel RBAC implementation.
+The Phase 27A implementation uses the existing `StaffUser.commerceCapabilities`, `commerceVersion`, `StaffSession`, `StaffMfaCredential`, `OwnerBootstrapState`, and `AuditEvent` records. The initial owner is identified by the immutable one-time bootstrap record; a role label alone is insufficient. The dedicated capability is owner-granted only to an active, MFA-enforced `PROCUREMENT` staff account. Phase 27B uses the same canonical `lockStaffAuthorization` transaction gate and does not introduce a parallel RBAC implementation.
 
 ## 3. Separation of duties
 
-A staff member who prepared or materially changed the procurement draft must not approve that same draft. The service must compare immutable staff principal IDs, not display names or email strings. If the creator identity is absent or cannot be proven, review is blocked.
+A staff member who prepared or materially changed the procurement draft must not approve that same draft. The current review candidate is `BuyerQuoteOfferSelection`, created from a buyer `CommercePrincipal`; it is not a staff-authored procurement draft and the schema has no internal staff creator field. Buyer identity is not staff review authority. Therefore there is no internal draft creator to compare for this current candidate type. Any future staff-authored or staff-materially-edited draft MUST persist immutable creator staff-user identity and enforce reviewer != creator before it can enter this workflow. Do not infer creator identity from display names, email, or buyer principal IDs.
 
 A reviewer may:
 - approve the selected offer for the next controlled procurement step; or
@@ -39,11 +39,11 @@ The review candidate must be derived server-side from the buyer's persisted sele
 - tenant, buyer, request, selected offer, and supplier linkage;
 - buyer selection is still pending review and has not already been decided;
 - the selected offer remains submitted and unexpired;
-- supplier remains approved and current food-safety evidence is valid;
+- supplier remains `APPROVED`, food-safety verification is true, evidence reference exists, and verification validity bounds include the database decision time;
 - every requested product and quantity is fully covered;
 - KES currency and arithmetic reconcile from immutable line snapshots;
-- supplier product availability evidence remains within the configured freshness window;
-- cold-chain, minimum-order, lead-time, and price-validity constraints remain satisfied;
+- live supplier-product availability is true, current available quantity covers the requested quantity, and the last availability confirmation is no older than 24 hours (and is not future-dated);
+- product remains active, supplier product currency is KES, line snapshot product identity and arithmetic reconcile, minimum order is met, cold-chain capability is present when required, and supplier-product price validity has not expired;
 - the request and offer have not been withdrawn, superseded, or otherwise made ineligible.
 
 If any check cannot be completed, do not approve. Return a non-disclosing conflict or unavailable result and retain the candidate for authorized investigation.
@@ -106,6 +106,6 @@ Before implementing this workflow, inspect and reuse the repository's canonical:
 
 If any canonical component cannot be located or its guarantees cannot be demonstrated, stop and report the exact blocker rather than introducing a parallel security boundary.
 
-## 10. Explicitly out of scope
+## 10. Implemented Phase 27B guardrails\n\n- `BuyerQuoteOfferSelectionStatus` now supports terminal `APPROVED` and `REJECTED` states.\n- `ProcurementReviewDecision` stores a unique decision per selection, immutable reviewer/session/MFA metadata, reason, explanation, policy version, decision time, and SHA-256 snapshot hash.\n- Queue and decision API use the verified staff cookie, trusted-origin checks, strict request fields, bounded body size, and canonical `PROCUREMENT_REVIEW` authorization.\n- Decision transaction locks the selection, rechecks supplier and offer eligibility, verifies product/quantity coverage and arithmetic, rechecks current availability and price validity, and writes the state transition, decision, and audit event atomically.\n- The current buyer-created selection has no staff creator identity; any future staff-authored draft is blocked from this workflow until immutable creator identity and reviewer separation checks are implemented.\n- This implementation has not been accepted until exact-head CI passes. The SQL migration is source-only; no persistent database was migrated.\n\n## 11. Explicitly out of scope
 
 Purchase-order creation or approval, supplier contract acceptance, supplier notifications, capacity or stock reservation, inventory ownership changes, customer order conversion, payments/refunds/payouts, delivery booking, production migrations, provider activation, and production deployment.
