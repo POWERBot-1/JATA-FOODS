@@ -119,6 +119,7 @@ export async function decideBuyerQuoteOffer(
       const offer = selection.offer;
       const supplier = offer.supplier;
       if (offer.status !== "SUBMITTED" || offer.validUntil <= decidedAt ||
+          !supplier.foodSafetyVerifiedAt || !supplier.foodSafetyValidUntil ||
           supplier.foodSafetyVerifiedAt > decidedAt || supplier.foodSafetyValidUntil <= decidedAt ||
           offer.currency !== "KES" || selection.currency !== "KES" || selection.request.currency !== "KES" ||
           selection.request.status === "WITHDRAWN" || selection.request.status === "CLOSED") {
