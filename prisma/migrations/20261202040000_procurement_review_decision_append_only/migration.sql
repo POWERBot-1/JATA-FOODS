@@ -1,4 +1,5 @@
--- Review-only CI fixture. Apply only to the exact disposable GitHub Actions database.
+-- Phase 27C: database-level append-only guard for procurement review decisions.
+-- CI applies this migration source only to its exact disposable PostgreSQL database.
 CREATE OR REPLACE FUNCTION public.reject_procurement_review_decision_mutation()
 RETURNS trigger
 LANGUAGE plpgsql
