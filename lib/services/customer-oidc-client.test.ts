@@ -84,7 +84,7 @@ describe("customer OIDC client", () => {
     expect(result.client).toBe(client);
     expect(mocks.discovery).toHaveBeenCalledWith(
       new URL(issuer), "public-client-id", undefined, "public-client-auth", {
-        timeout: 10, execute: ["signature-verification"],
+        timeout: 10, execute: [mocks.enableNonRepudiationChecks],
       },
     );
   });
