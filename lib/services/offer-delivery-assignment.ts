@@ -66,6 +66,11 @@ export async function offerDeliveryAssignment(
           throw new DeliveryAssignmentRejectedError();
         }
 
+        // Serialize competing offers on both shared authority rows before checking active assignments.
+        // Every offer/response transaction acquires these locks in delivery-then-driver order.
+        await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT "id" FROM "Delivery" WHERE "id" = ${input.deliveryId} FOR UPDATE`);
+        await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT "id" FROM "DeliveryDriver" WHERE "id" = ${input.driverId} FOR UPDATE`);
+
         const delivery = await tx.delivery.findUnique({
           where: { id: input.deliveryId },
           select: {
