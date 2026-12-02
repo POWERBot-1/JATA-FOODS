@@ -318,6 +318,7 @@ model Buyer {
   whatsappConversations WhatsAppConversation[]
   commerceTenant CommerceTenant?
   evidenceTenant DeliveryEvidenceTenant?
+  buyerCarts BuyerCart[]
 }
 
 model BuyerContact {
@@ -433,6 +434,7 @@ model Product {
   stockLots       StockLot[]
   supplierReceipts SupplierStockReceipt[]
   prices          ProductPrice[]
+  buyerCartLines BuyerCartLine[]
 }
 
 
@@ -1239,6 +1241,11 @@ enum BuyerInvitationStatus {
   EXPIRED
   REVOKED
 }
+enum BuyerCartStatus {
+  ACTIVE
+  CHECKED_OUT
+  ABANDONED
+}
 
 model CommercePrincipal {
   id             String                  @id @default(cuid())
@@ -1253,6 +1260,7 @@ model CommercePrincipal {
   identities     CommerceExternalIdentity[]
   sessions       CommerceSession[]
   buyerMemberships BuyerMembership[]
+  buyerCarts BuyerCart[]
   whatsappIdentityLinks CommerceWhatsAppIdentity[]
   whatsappLinkChallenges CommerceWhatsAppLinkChallenge[]
   supplierMemberships SupplierMembership[]
@@ -1314,6 +1322,7 @@ model CommerceTenant {
   buyer          Buyer    @relation(fields: [buyerId], references: [id], onDelete: Restrict)
   memberships    BuyerMembership[]
   invitations    BuyerInvitation[]
+  buyerCarts BuyerCart[]
   stockReservations StockReservation[]
   @@unique([id, buyerId])
 }
@@ -1339,10 +1348,43 @@ model BuyerMembership {
   @@unique([tenantId, buyerId, principalId])
   @@index([principalId, status, expiresAt])
   @@index([tenantId, status, expiresAt])
+  carts BuyerCart[]
 }
 
 
 
+
+model BuyerCart {
+  id           String          @id @default(cuid())
+  tenantId     String
+  buyerId      String
+  principalId  String
+  membershipId String
+  status       BuyerCartStatus @default(ACTIVE)
+  version      Int             @default(0)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  tenant       CommerceTenant  @relation(fields: [tenantId, buyerId], references: [id, buyerId], onDelete: Restrict)
+  buyer        Buyer           @relation(fields: [buyerId], references: [id], onDelete: Restrict)
+  principal    CommercePrincipal @relation(fields: [principalId], references: [id], onDelete: Restrict)
+  membership   BuyerMembership @relation(fields: [membershipId], references: [id], onDelete: Restrict)
+  lines        BuyerCartLine[]
+  @@unique([tenantId, principalId, status])
+  @@index([principalId, updatedAt])
+}
+
+model BuyerCartLine {
+  id        String    @id @default(cuid())
+  cartId    String
+  productId String
+  quantity  Decimal   @db.Decimal(12, 3)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  cart      BuyerCart @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product   Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
+  @@unique([cartId, productId])
+  @@index([productId])
+}
 
 model SupplierAuditEvent {
   id          String   @id @default(cuid())
