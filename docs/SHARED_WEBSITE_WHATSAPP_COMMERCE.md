@@ -23,7 +23,8 @@ The website and official WhatsApp channel must use the same catalogue, cart, quo
 | `CATALOGUE_READ` | Allowed with membership | Allowed with membership + consent |
 | `CART_READ` | Allowed with membership | Allowed with membership + consent |
 | `ORDER_READ` | Allowed with membership | Allowed with membership + consent |
-| `CART_CHANGE`, `QUOTE_REQUEST`, `ORDER_SUBMIT`, `SITE_MANAGE`, `PURCHASE_APPROVE`, `BUYER_MEMBER_MANAGE` | Existing website route/service rules | **Blocked — secure website step-up required** |
+| `ORDER_SUBMIT` | Existing website route/service rules | Allowed only with `WHATSAPP_ORDER_SUBMISSION_ENABLED` + membership + consent; see `WHATSAPP_BUYER_ORDER_SUBMISSION.md` |
+| `CART_CHANGE`, `QUOTE_REQUEST`, `SITE_MANAGE`, `PURCHASE_APPROVE`, `BUYER_MEMBER_MANAGE` | Existing website route/service rules | **Blocked — secure website step-up required** |
 
 Consent is checked inside the same transaction as the read. Address-level opt-out always wins. Any `REVOKED` WhatsApp consent for the address, or missing `GRANTED` consent for the resolved buyer, fails closed. No outbound WhatsApp message is sent by these services.
 
@@ -35,8 +36,9 @@ Deterministic, bounded commands only:
 - `CART`
 - `ORDERS`
 - `ORDER <order-number>`
+- `CHECKOUT [site#]` / `CONFIRM [site#] <code>` (second flag only; see `WHATSAPP_BUYER_ORDER_SUBMISSION.md`)
 
-`ADD`, `SITES`, `QUOTE`, `ACCEPT ...`, and `CHECKOUT` return a step-up instruction and never mutate state. Unsupported or ambiguous text is not interpreted as authority.
+`ADD`, `SITES`, and `QUOTE`, `ACCEPT ...` (and `CHECKOUT`/`CONFIRM` while the order flag is off) return a step-up instruction and never mutate state. Unsupported or ambiguous text is not interpreted as authority.
 
 ## Shared code paths
 

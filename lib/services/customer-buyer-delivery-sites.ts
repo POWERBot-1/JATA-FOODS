@@ -1,4 +1,4 @@
-import { PrismaClient } from "@/generated/prisma/client";
+import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { assertBuyerAuthorizationFresh, lockBuyerAuthorization } from "./buyer-authorization-transaction";
 
 export class BuyerDeliverySiteInputError extends Error {
@@ -47,6 +47,16 @@ const siteSelect = {
   id: true, label: true, county: true, locality: true, addressText: true,
   instructions: true, latitude: true, longitude: true, isActive: true,
 } as const;
+
+/** Active sites in a stable order; the 1-based position is the deterministic site number. */
+export async function listActiveBuyerDeliverySitesForLockedScope(tx: Prisma.TransactionClient, buyerId: string) {
+  return tx.deliverySite.findMany({
+    where: { buyerId, isActive: true },
+    orderBy: [{ label: "asc" }, { id: "asc" }],
+    take: 20,
+    select: { id: true, label: true, county: true, locality: true },
+  });
+}
 
 export async function listBuyerDeliverySites(db: PrismaClient, sessionToken: string, tenantId: string) {
   return db.$transaction(async (tx) => {

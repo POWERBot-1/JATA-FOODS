@@ -9,6 +9,13 @@ import { normalizeWhatsAppE164 } from "../integrations/whatsapp/cloud-api";
 
 export const SHARED_COMMERCE_CHANNELS_ENV = "SHARED_COMMERCE_CHANNELS_ENABLED";
 
+export const WHATSAPP_ORDER_SUBMISSION_ENV = "WHATSAPP_ORDER_SUBMISSION_ENABLED";
+
+/** Second default-OFF switch; WhatsApp order submission also requires the shared-channel switch. */
+export function whatsappOrderSubmissionEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return sharedCommerceChannelsEnabled(env) && env[WHATSAPP_ORDER_SUBMISSION_ENV] === "true";
+}
+
 export type CommerceChannel = "WEBSITE" | "WHATSAPP";
 export type CommerceChannelFailure =
   | "CHANNEL_DISABLED"
@@ -112,10 +119,13 @@ export async function resolveWhatsAppCommerceActor(
   let senderE164: string;
   try { senderE164 = normalizeWhatsAppE164(input.senderE164); } catch { throw new CommerceChannelError("INVALID_CHANNEL_CREDENTIAL"); }
   const identity = await db.commerceWhatsAppIdentity.findUnique({
-    where: { phoneE164: senderE164 }, select: { principalId: true, revokedAt: true },
+    where: { phoneE164: senderE164 }, select: { principalId: true, revokedAt: true, verifiedAt: true },
   });
   if (!identity) throw new CommerceChannelError("WHATSAPP_NOT_LINKED");
   if (identity.revokedAt) throw new CommerceChannelError("WHATSAPP_LINK_REVOKED");
+  if (identity.verifiedAt.getTime() > Date.now()) throw new CommerceChannelError("WHATSAPP_NOT_LINKED");
+  // Count every eligible membership regardless of capability: more than one is ambiguous and
+  // fails closed, and the single remaining membership must itself grant the capability.
   const memberships = await db.buyerMembership.findMany({
     where: {
       principalId: identity.principalId,
@@ -125,7 +135,6 @@ export async function resolveWhatsAppCommerceActor(
       revokedAt: null,
       suspendedAt: null,
       OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-      capabilities: { has: input.capability },
       tenant: { status: "ACTIVE", buyer: { status: "ACTIVE" } },
     },
     select: { tenantId: true },
@@ -152,8 +161,10 @@ export function requireWebsiteStepUp(actor: CommerceActor): asserts actor is Com
 /** Read-only WhatsApp access is allowed only for explicit read capabilities. */
 export function requireChannelCapability(actor: CommerceActor, capability: BuyerCapability): void {
   if (!actor.context.capabilities.includes(capability)) throw new CommerceChannelError("CAPABILITY_NOT_GRANTED");
-  if (actor.channel === "WHATSAPP" && !["CATALOGUE_READ", "CART_READ", "ORDER_READ"].includes(capability)) {
-    throw new CommerceChannelError("STEP_UP_REQUIRED");
+  if (actor.channel === "WHATSAPP") {
+    const allowed = ["CATALOGUE_READ", "CART_READ", "ORDER_READ"].includes(capability) ||
+      (capability === "ORDER_SUBMIT" && whatsappOrderSubmissionEnabled());
+    if (!allowed) throw new CommerceChannelError("STEP_UP_REQUIRED");
   }
 }
 
@@ -217,6 +228,7 @@ export async function channelQuoteRequests(db: Db, actor: CommerceActor) {
 export const sharedCommerceChannelPolicy = {
   defaultEnabled: false,
   whatsappReadCapabilities: ["CATALOGUE_READ", "CART_READ", "ORDER_READ"],
-  whatsappMutationCapabilities: [],
-  websiteStepUpRequiredFor: ["CART_CHANGE", "QUOTE_REQUEST", "ORDER_SUBMIT", "SITE_MANAGE", "PURCHASE_APPROVE"],
+  /** Only when WHATSAPP_ORDER_SUBMISSION_ENABLED is also "true"; creates PENDING_APPROVAL orders only. */
+  whatsappMutationCapabilities: ["ORDER_SUBMIT"],
+  websiteStepUpRequiredFor: ["CART_CHANGE", "QUOTE_REQUEST", "SITE_MANAGE", "PURCHASE_APPROVE", "BUYER_MEMBER_MANAGE"],
 } as const;

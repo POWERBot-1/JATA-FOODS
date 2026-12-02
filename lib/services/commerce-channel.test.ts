@@ -33,10 +33,19 @@ const actor: CommerceActor = {
 };
 
 describe("shared commerce channel policy", () => {
-  it("is default-off and never permits WhatsApp mutations", () => {
+  it("is default-off; WhatsApp may only submit orders and only behind the second flag", () => {
     expect(sharedCommerceChannelPolicy.defaultEnabled).toBe(false);
-    expect(sharedCommerceChannelPolicy.whatsappMutationCapabilities).toEqual([]);
-    for (const capability of ["CART_CHANGE", "QUOTE_REQUEST", "ORDER_SUBMIT", "SITE_MANAGE", "PURCHASE_APPROVE"] as const) {
+    expect(sharedCommerceChannelPolicy.whatsappMutationCapabilities).toEqual(["ORDER_SUBMIT"]);
+    const submit = { ...actor, context: { ...context, capabilities: ["ORDER_SUBMIT"] } };
+    delete process.env.WHATSAPP_ORDER_SUBMISSION_ENABLED;
+    expect(() => requireChannelCapability(submit, "ORDER_SUBMIT")).toThrow(CommerceChannelError);
+    process.env.SHARED_COMMERCE_CHANNELS_ENABLED = "true";
+    process.env.WHATSAPP_ORDER_SUBMISSION_ENABLED = "true";
+    expect(() => requireChannelCapability(submit, "ORDER_SUBMIT")).not.toThrow();
+    process.env.SHARED_COMMERCE_CHANNELS_ENABLED = "false";
+    expect(() => requireChannelCapability(submit, "ORDER_SUBMIT")).toThrow(CommerceChannelError);
+    delete process.env.WHATSAPP_ORDER_SUBMISSION_ENABLED;
+    for (const capability of ["CART_CHANGE", "QUOTE_REQUEST", "SITE_MANAGE", "PURCHASE_APPROVE", "BUYER_MEMBER_MANAGE"] as const) {
       expect(() => requireChannelCapability({ ...actor, context: { ...context, capabilities: [capability] } }, capability))
         .toThrow(CommerceChannelError);
     }
@@ -94,9 +103,25 @@ describe("WhatsApp command parsing", () => {
   });
 
   it("never parses mutations as executable commands", () => {
-    for (const text of ["ADD SKU-1 2", "SITES", "QUOTE", "ACCEPT JQ-123 1", "CHECKOUT"]) {
+    for (const text of ["ADD SKU-1 2", "SITES", "QUOTE", "ACCEPT JQ-123 1"]) {
       expect(parseWhatsAppCommerceCommand(text)).toEqual({ type: "STEP_UP_REQUIRED", command: expect.any(String) });
     }
     expect(parseWhatsAppCommerceCommand("please add 2kg tomatoes")).toEqual({ type: "UNSUPPORTED" });
+  });
+});
+
+describe("WhatsApp order command parser", () => {
+  it("parses only deterministic CHECKOUT / CONFIRM forms", () => {
+    expect(parseWhatsAppCommerceCommand("checkout")).toEqual({ type: "CHECKOUT", siteNumber: null });
+    expect(parseWhatsAppCommerceCommand("CHECKOUT 2")).toEqual({ type: "CHECKOUT", siteNumber: 2 });
+    expect(parseWhatsAppCommerceCommand("confirm 1 abcdef12")).toEqual({ type: "CONFIRM", siteNumber: 1, code: "ABCDEF12" });
+    expect(parseWhatsAppCommerceCommand("CONFIRM ABCDEF12")).toEqual({ type: "CONFIRM", siteNumber: null, code: "ABCDEF12" });
+  });
+
+  it("never reads price, total, buyer, tenant, product or role from message text", () => {
+    for (const text of ["CONFIRM 1 ABCDEF12 TOTAL 1", "CONFIRM 1 ABCDEF12 PRICE=1", "CHECKOUT 1 BUYER x", "CHECKOUT total=1",
+      "CONFIRM 1 ABCDEF12 ROLE ADMIN", "CONFIRM 1 ABCDEF1", "CONFIRM 100 ABCDEF12", "ORDER SUBMIT 1", "APPROVE JAT-W-1234", "DISPATCH X", "RESERVE X"]) {
+      expect(parseWhatsAppCommerceCommand(text).type, text).toBe("UNSUPPORTED");
+    }
   });
 });
