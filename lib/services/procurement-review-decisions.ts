@@ -130,9 +130,20 @@ export async function decideBuyerQuoteOffer(
           throw new ProcurementReviewRejectedError("UNAVAILABLE");
         }
 
+        const requestedProductIds = selection.request.lines.map((line) => line.productId);
+        const offeredProductIds = offer.lines.map((line) => line.productId);
+        // The offer schema enforces one line per product, but request lines do not.
+        // Never collapse duplicate buyer lines into a Map: doing so could validate
+        // only one quantity while silently ignoring another requested quantity.
+        if (requestedProductIds.length === 0 ||
+            new Set(requestedProductIds).size !== requestedProductIds.length ||
+            new Set(offeredProductIds).size !== offeredProductIds.length ||
+            requestedProductIds.length !== offeredProductIds.length) {
+          throw new ProcurementReviewRejectedError("UNAVAILABLE");
+        }
         const requested = new Map(selection.request.lines.map((line) => [line.productId, line]));
         const offered = new Map(offer.lines.map((line) => [line.productId, line]));
-        if (requested.size === 0 || requested.size !== offered.size) throw new ProcurementReviewRejectedError("UNAVAILABLE");
+        if (requested.size !== offered.size) throw new ProcurementReviewRejectedError("UNAVAILABLE");
         let computedSubtotal = new Prisma.Decimal(0);
         for (const [productId, requestLine] of requested) {
           const line = offered.get(productId);
