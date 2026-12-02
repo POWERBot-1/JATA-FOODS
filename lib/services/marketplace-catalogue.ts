@@ -294,9 +294,12 @@ function validateBuyerCatalogueFilters(input: { search?: string; categorySlug?: 
 export async function listBuyerMarketplaceProductsForLockedScope(
   tx: Prisma.TransactionClient,
   scope: BuyerCatalogueScope,
-  input: { search?: string; categorySlug?: string; page?: number; pageSize?: number },
+  input: { search?: string; categorySlug?: string; page?: number; pageSize?: number; productIds?: string[] },
 ): Promise<MarketplaceCatalogueResult> {
   const { search, categorySlug, page, pageSize } = validateBuyerCatalogueFilters(input);
+  if (input.productIds && (input.productIds.length > 40 || input.productIds.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)))) {
+    throw new Error("Invalid product filter");
+  }
   const now = scope.now;
   const validPrice = {
     isActive: true,
@@ -308,6 +311,7 @@ export async function listBuyerMarketplaceProductsForLockedScope(
   const rows = await tx.product.findMany({
     where: {
       status: "ACTIVE",
+      ...(input.productIds ? { id: { in: input.productIds } } : {}),
       prices: { some: { ...validPrice, OR: buyerPriceScope } },
       OR: [
         {

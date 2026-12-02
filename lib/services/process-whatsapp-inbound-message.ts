@@ -87,6 +87,7 @@ async function processWhatsAppInboundMessageUnlocked(
     const shared = await executeWhatsAppSharedCommerceCommand(db as unknown as PrismaClient, {
       senderE164: message.fromE164,
       text: message.text,
+      providerMessageId: message.providerMessageId,
     });
     if (shared.outcome === "processed") {
       await db.whatsAppConversation.upsert({
@@ -222,7 +223,10 @@ export async function processWhatsAppInboundMessage(
         return processWhatsAppInboundMessageUnlocked(tx, input);
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && attempt < 2) {
+      // Raw FOR SHARE/UPDATE locks surface a serialization failure as P2010 with SQLSTATE 40001.
+      const retryable = error instanceof Prisma.PrismaClientKnownRequestError &&
+        (error.code === "P2034" || (error.code === "P2010" && JSON.stringify(error.meta ?? {}).includes("40001")));
+      if (retryable && attempt < 2) {
         await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
         continue;
       }

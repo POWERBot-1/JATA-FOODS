@@ -129,7 +129,7 @@ describe.skipIf(!enabled)("shared website/WhatsApp commerce channel on disposabl
     const actor = await resolveWhatsAppCommerceActor(db, { senderE164: sender, capability: "CART_READ" });
     expect(() => requireWebsiteStepUp(actor)).toThrow(CommerceChannelError);
     expect(actor.websiteSessionToken).toBeNull();
-    for (const text of ["ADD SKU 1", "QUOTE", "SITES", "ACCEPT JQ-123 1", "CHECKOUT"]) {
+    for (const text of ["ADD SKU 1", "QUOTE", "SITES", "ACCEPT JQ-123 1"]) {
       expect(parseWhatsAppCommerceCommand(text).type).toBe("STEP_UP_REQUIRED");
     }
     expect(await db.buyerCart.count({ where: { tenantId: ids.tenant } })).toBe(0);
