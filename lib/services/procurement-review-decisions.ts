@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { assertStaffAuthorizationFresh, lockStaffAuthorization, StaffAuthorization } from "./staff-authorization-transaction";
+import { assertOfferCapacityLedger, lockOffers } from "./supplier-capacity";
 
 export type ProcurementReviewDecision = "APPROVED" | "REJECTED";
 export const PROCUREMENT_REVIEW_POLICY_VERSION = "2026-12-02.1";
@@ -95,7 +96,7 @@ export async function decideBuyerQuoteOffer(
       const selection = await tx.buyerQuoteOfferSelection.findUnique({
         where: { id: input.selectionId },
         include: {
-          request: { include: { lines: true, membership: true, cart: true } },
+          request: { include: { lines: true, membership: true, cart: true, buyer: true, tenant: true, principal: true } },
           offer: { include: { supplier: true, lines: { include: { supplierProduct: true, product: true } } } },
         },
       });
@@ -138,8 +139,25 @@ export async function decideBuyerQuoteOffer(
             !supplier.foodSafetyEvidenceRef || !supplier.foodSafetyVerifiedAt || !supplier.foodSafetyValidUntil ||
             supplier.foodSafetyVerifiedAt > decidedAt || supplier.foodSafetyValidUntil <= decidedAt ||
             offer.currency !== "KES" || selection.currency !== "KES" || selection.request.currency !== "KES" ||
-            selection.request.status === "WITHDRAWN" || selection.request.status === "CLOSED") {
+            selection.request.status === "WITHDRAWN" || selection.request.status === "CLOSED" ||
+            selection.request.membership.status !== "ACTIVE" || selection.request.membership.suspendedAt ||
+            selection.request.membership.revokedAt ||
+            (selection.request.membership.expiresAt && selection.request.membership.expiresAt <= decidedAt) ||
+            !selection.request.membership.approvedAt || selection.request.membership.approvedAt > decidedAt ||
+            selection.request.tenant.status !== "ACTIVE" || selection.request.buyer.status !== "ACTIVE" ||
+            selection.request.principal.kind !== "CUSTOMER" || selection.request.principal.status !== "ACTIVE" ||
+            selection.request.principal.suspendedAt || selection.request.principal.revokedAt) {
           throw new ProcurementReviewRejectedError("UNAVAILABLE");
+        }
+
+        // Approval is conditional on the current, locked capacity ledger, not the
+        // supplier's stale offer-time quantity snapshot.
+        const supplierProductIds = offer.lines.map((line) => line.supplierProduct.id);
+        await lockOffers(tx, supplierProductIds);
+        const capacityBySupplierProduct = new Map<string, Prisma.Decimal>();
+        for (const supplierProductId of [...new Set(supplierProductIds)].sort()) {
+          const capacity = await assertOfferCapacityLedger(tx, supplierProductId);
+          capacityBySupplierProduct.set(supplierProductId, capacity.remaining);
         }
 
         const requestedProductIds = selection.request.lines.map((line) => line.productId);
@@ -167,6 +185,7 @@ export async function decideBuyerQuoteOffer(
               !money(line.quantity).gte(money(line.minimumOrderQty)) ||
               !money(line.quantity).gte(money(line.supplierProduct.minimumOrderQty)) ||
               !money(line.quantity).lte(money(line.availableQuantity)) ||
+              !(capacityBySupplierProduct.get(line.supplierProduct.id)?.greaterThanOrEqualTo(line.quantity) ?? false) ||
               !line.supplierProduct.available ||
               !money(line.quantity).lte(money(line.supplierProduct.availableQuantity)) ||
               !line.supplierProduct.lastAvailabilityConfirmedAt ||
