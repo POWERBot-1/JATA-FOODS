@@ -1,4 +1,5 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { lockBuyerAuthorization } from "./buyer-authorization-transaction";
 
 export interface MarketplaceCatalogueInput {
   buyerId?: string | null;
@@ -260,4 +261,150 @@ export async function listMarketplaceProducts(
   });
 
   return { items, page, pageSize, hasMore };
+}
+
+
+export interface BuyerMarketplaceCatalogueInput {
+  tenantId: string;
+  sessionToken: string;
+  search?: string;
+  categorySlug?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export async function listBuyerMarketplaceProducts(
+  db: PrismaClient,
+  input: BuyerMarketplaceCatalogueInput,
+): Promise<MarketplaceCatalogueResult> {
+  const search = input.search?.trim() ?? "";
+  const categorySlug = input.categorySlug?.trim() ?? "";
+  const page = input.page ?? 1;
+  const pageSize = input.pageSize ?? 20;
+  if (search.length > 100) throw new Error("Search query is too long");
+  if (categorySlug.length > 80) throw new Error("Category filter is too long");
+  if (!Number.isSafeInteger(page) || page < 1 || page > 10000) throw new Error("Invalid catalogue page");
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 40) throw new Error("Invalid catalogue page size");
+
+  return db.$transaction(async (tx) => {
+    const authorization = await lockBuyerAuthorization(
+      tx, input.sessionToken, input.tenantId, undefined, "CATALOGUE_READ",
+    );
+    const now = authorization.checkedAt;
+    const validPrice = {
+      isActive: true,
+      currency: "KES",
+      validFrom: { lte: now },
+      AND: [{ OR: [{ validUntil: null }, { validUntil: { gt: now } }] }],
+    };
+    const buyerPriceScope = [{ buyerId: authorization.tenant.buyerId }, { buyerId: null }];
+    const rows = await tx.product.findMany({
+      where: {
+        status: "ACTIVE",
+        prices: { some: { ...validPrice, OR: buyerPriceScope } },
+        OR: [
+          {
+            supplierOffers: {
+              some: {
+                available: true,
+                supplier: { status: "APPROVED" },
+                AND: [{ OR: [{ priceValidUntil: null }, { priceValidUntil: { gt: now } }] }],
+              },
+            },
+          },
+          {
+            stockLots: {
+              some: {
+                stockOwnerType: "JATA",
+                status: "AVAILABLE",
+                quantityAvailable: { gt: 0 },
+                location: { isActive: true },
+                OR: [{ expiryAt: null }, { expiryAt: { gt: now } }],
+              },
+            },
+          },
+        ],
+        ...(categorySlug ? { category: { slug: categorySlug } } : {}),
+        ...(search ? { AND: [{ OR: [
+          { name: { contains: search, mode: "insensitive" } },
+          { sku: { contains: search, mode: "insensitive" } },
+          { description: { contains: search, mode: "insensitive" } },
+        ] }] } : {}),
+      },
+      include: {
+        category: { select: { name: true, slug: true } },
+        prices: {
+          where: { ...validPrice, OR: buyerPriceScope },
+          select: { buyerId: true, unitPrice: true, currency: true, minimumQty: true, validFrom: true },
+          orderBy: { validFrom: "desc" },
+        },
+        supplierOffers: {
+          where: {
+            available: true,
+            supplier: { status: "APPROVED" },
+            AND: [{ OR: [{ priceValidUntil: null }, { priceValidUntil: { gt: now } }] }],
+          },
+          select: {
+            minimumOrderQty: true,
+            leadTimeHours: true,
+            supplier: { select: { tradingName: true, legalName: true, county: true, locality: true } },
+          },
+        },
+        stockLots: {
+          where: {
+            stockOwnerType: "JATA",
+            status: "AVAILABLE",
+            quantityAvailable: { gt: 0 },
+            location: { isActive: true },
+            OR: [{ expiryAt: null }, { expiryAt: { gt: now } }],
+          },
+          select: { id: true },
+          take: 1,
+        },
+      },
+      orderBy: [{ name: "asc" }, { sku: "asc" }],
+      skip: (page - 1) * pageSize,
+      take: pageSize + 1,
+    });
+    const hasMore = rows.length > pageSize;
+    const items = rows.slice(0, pageSize).map((product) => {
+      const prices = [...product.prices].sort((a, b) => {
+        const aSpecific = a.buyerId === authorization.tenant.buyerId ? 1 : 0;
+        const bSpecific = b.buyerId === authorization.tenant.buyerId ? 1 : 0;
+        return bSpecific - aSpecific || b.validFrom.getTime() - a.validFrom.getTime();
+      });
+      const selectedPrice = prices[0];
+      if (!selectedPrice) throw new Error("Buyer catalogue query returned a product without a valid price");
+      const fulfilmentSources: MarketplaceProductCard["fulfilmentSources"] = [];
+      if (product.stockLots.length > 0) fulfilmentSources.push({ type: "JATA_STOCK" });
+      for (const offer of product.supplierOffers) {
+        fulfilmentSources.push({
+          type: "APPROVED_SUPPLIER",
+          supplierName: offer.supplier.tradingName || offer.supplier.legalName,
+          county: offer.supplier.county,
+          locality: offer.supplier.locality,
+          minimumOrderQty: offer.minimumOrderQty.toString(),
+          leadTimeHours: offer.leadTimeHours,
+        });
+      }
+      return {
+        id: product.id,
+        sku: product.sku,
+        name: product.name,
+        description: product.description,
+        category: product.category,
+        baseUnit: product.baseUnit,
+        packDescription: product.packDescription,
+        storageType: product.storageType,
+        requiresColdChain: product.requiresColdChain,
+        price: {
+          unitPrice: selectedPrice.unitPrice.toString(),
+          currency: selectedPrice.currency,
+          minimumQty: selectedPrice.minimumQty.toString(),
+        },
+        fulfilmentSources,
+      };
+    });
+    return { items, page, pageSize, hasMore };
+  });
 }
