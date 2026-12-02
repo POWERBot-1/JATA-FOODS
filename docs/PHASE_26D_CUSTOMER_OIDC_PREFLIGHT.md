@@ -50,9 +50,8 @@ Do not configure these values until the provider, app client, exact issuer, call
 ## Verification still required
 
 1. Exact-head GitHub Actions CI: Prisma validate/generate, disposable database push, typecheck, lint, full tests, build and marketplace/browser smoke tests.
-2. Add/execute a real local OIDC test-provider integration proving forged signatures, wrong issuer, wrong audience, wrong nonce, expired tokens, stale `auth_time`, wrong PKCE verifier, wrong state, replay and browser-binding rejection.
-3. Review the `openid-client` version's transitive dependency audit and pinning.
-4. Confirm provider-specific discovery metadata and public-client token endpoint behavior using an approved non-production Cognito pool.
-5. Apply the additive SQL only to a disposable staging database after review. Production migration requires separate explicit owner approval.
+2. Exact-head CI includes a local loopback OIDC provider with a generated RSA signing key. It exercises valid RS256 verification and rejection of forged signatures, unknown `kid`, wrong issuer, wrong audience, wrong nonce, expired ID tokens, stale `auth_time`, mismatched state, wrong PKCE verifier and authorization-code replay.
+3. Confirm provider-specific discovery metadata and public-client token endpoint behavior using an approved non-production Cognito pool; this remains NOT TESTED because no pool/client has been approved or configured.
+4. Apply the additive SQL only to a disposable staging database after review. Production migration requires separate explicit owner approval.
 
 CI tests that mock `openid-client` prove the application passes the required validation parameters; they do not replace the real cryptographic integration test or prove a live provider is configured.
