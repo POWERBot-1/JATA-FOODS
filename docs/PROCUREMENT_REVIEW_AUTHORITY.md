@@ -1,6 +1,6 @@
 # Procurement review authority and decision workflow
 
-**Status:** Phase 27A authority foundation and Phase 27B review-decision implementation are present on the draft PR; exact-head CI acceptance remains pending.  
+**Status:** Phase 27A and initial Phase 27B implementation passed CI at commit `b4a52d8`; a post-CI correctness fix is now on the branch and awaits its own exact-head CI run.  
 **Scope:** Review of a buyer-selected supplier quote before any purchase-order creation or inventory/capacity commitment.  
 **Release posture:** Sandbox and synthetic data only. No supplier communication, commercial commitment, purchase order, stock/capacity reservation, payment, dispatch, production migration, or deployment.
 
@@ -35,7 +35,7 @@ A reviewer may not silently edit the selected offer, change quantities/prices, s
 
 ## 4. Reviewable snapshot and eligibility
 
-The review candidate must be derived server-side from the buyer's persisted selection and its exact submitted offer. Before presenting or deciding it, revalidate:
+The review candidate must be derived server-side from the buyer's persisted selection and its exact linked offer. Before approval, revalidate:
 - tenant, buyer, request, selected offer, and supplier linkage;
 - buyer selection is still pending review and has not already been decided;
 - the selected offer remains submitted and unexpired;
@@ -46,7 +46,7 @@ The review candidate must be derived server-side from the buyer's persisted sele
 - product remains active, supplier product currency is KES, line snapshot product identity and arithmetic reconcile, minimum order is met, cold-chain capability is present when required, and supplier-product price validity has not expired;
 - the request and offer have not been withdrawn, superseded, or otherwise made ineligible.
 
-If any check cannot be completed, do not approve. Return a non-disclosing conflict or unavailable result and retain the candidate for authorized investigation.
+If any approval check cannot be completed, do not approve. A rejection is a negative control decision and must remain available for expired, non-compliant, incomplete, or otherwise ineligible offers, provided the pending selection and its request/offer linkage are intact. Record the current linked snapshot and the reviewer's reason. Return a non-disclosing conflict or unavailable result when the selection/linkage itself cannot be verified.
 
 ## 5. Decision record and concurrency
 
@@ -106,6 +106,17 @@ Before implementing this workflow, inspect and reuse the repository's canonical:
 
 If any canonical component cannot be located or its guarantees cannot be demonstrated, stop and report the exact blocker rather than introducing a parallel security boundary.
 
-## 10. Implemented Phase 27B guardrails\n\n- `BuyerQuoteOfferSelectionStatus` now supports terminal `APPROVED` and `REJECTED` states.\n- `ProcurementReviewDecision` stores a unique decision per selection, immutable reviewer/session/MFA metadata, reason, explanation, policy version, decision time, and SHA-256 snapshot hash.\n- Queue and decision API use the verified staff cookie, trusted-origin checks, strict request fields, bounded body size, and canonical `PROCUREMENT_REVIEW` authorization.\n- Decision transaction locks the selection, rechecks supplier and offer eligibility, verifies product/quantity coverage and arithmetic, rechecks current availability and price validity, and writes the state transition, decision, and audit event atomically.\n- The current buyer-created selection has no staff creator identity; any future staff-authored draft is blocked from this workflow until immutable creator identity and reviewer separation checks are implemented.\n- This implementation has not been accepted until exact-head CI passes. The SQL migration is source-only; no persistent database was migrated.\n\n## 11. Explicitly out of scope
+## 10. Implemented Phase 27B guardrails
+
+- `BuyerQuoteOfferSelectionStatus` supports terminal `APPROVED` and `REJECTED` states.
+- `ProcurementReviewDecision` stores a unique decision per selection, reviewer/session/MFA metadata, reason, explanation, policy version, decision time, and SHA-256 snapshot hash.
+- Queue and decision API use the verified staff cookie, trusted-origin checks, strict request fields, bounded body size, and canonical `PROCUREMENT_REVIEW` authorization.
+- Decision transaction locks the selection and writes the state transition, decision, and audit event atomically.
+- Approval revalidates supplier and offer eligibility, product/quantity coverage, arithmetic, current availability, price validity, and cold-chain requirements.
+- Rejection does not require positive eligibility; it remains possible for an expired or non-compliant offer so a reviewer can record a negative decision.
+- The current buyer-created selection has no staff creator identity; any future staff-authored draft is blocked from this workflow until immutable creator identity and reviewer separation checks are implemented.
+- The SQL migrations remain source-only; no persistent database was migrated.
+
+## 11. Explicitly out of scope
 
 Purchase-order creation or approval, supplier contract acceptance, supplier notifications, capacity or stock reservation, inventory ownership changes, customer order conversion, payments/refunds/payouts, delivery booking, production migrations, provider activation, and production deployment.
