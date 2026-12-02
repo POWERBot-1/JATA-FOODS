@@ -319,3 +319,35 @@ export async function listBuyerQuoteRequestsForPrincipal(
     return mapBuyerQuoteRequestSummaries(requests);
   });
 }
+
+
+/** WhatsApp quote-request read that retains the caller's identity and membership locks. */
+export async function listBuyerQuoteRequestsForLockedScope(
+  tx: Prisma.TransactionClient,
+  input: { tenantId: string; buyerId: string; principalId: string; membershipId: string },
+) {
+  if (!input.tenantId?.trim() || input.tenantId.length > 128 ||
+      !input.buyerId?.trim() || input.buyerId.length > 128 ||
+      !input.principalId?.trim() || input.principalId.length > 128 ||
+      !input.membershipId?.trim() || input.membershipId.length > 128) {
+    throw new BuyerQuoteRequestInputError("A valid locked buyer scope is required");
+  }
+  const { lockBuyerPrincipalAuthorization, assertBuyerPrincipalAuthorizationFresh } = await import("./buyer-authorization-transaction");
+  const authorization = await lockBuyerPrincipalAuthorization(tx, input.principalId, input.tenantId, "ORDER_READ");
+  if (authorization.tenant.buyerId !== input.buyerId || authorization.membership.id !== input.membershipId) {
+    throw new BuyerAuthorizationRejectedError("Buyer scope changed");
+  }
+  const requests = await tx.buyerQuoteRequest.findMany({
+    where: {
+      tenantId: authorization.tenant.id,
+      buyerId: authorization.tenant.buyerId,
+      principalId: authorization.principal.id,
+      membershipId: authorization.membership.id,
+    },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+    select: quoteRequestSummarySelect,
+  });
+  await assertBuyerPrincipalAuthorizationFresh(tx, authorization);
+  return mapBuyerQuoteRequestSummaries(requests);
+}
