@@ -21,6 +21,8 @@ vi.mock("@/lib/services/buyer-authorization-transaction", () => ({
 }));
 vi.mock("@/lib/services/customer-http-auth", () => ({
   CUSTOMER_SESSION_COOKIE: "jata_customer_session",
+  hasCustomerJsonContentType: () => true,
+  readCustomerJson: async (request: Request) => await request.json(),
   hasTrustedCustomerOrigin: mocks.trusted,
 }));
 import { DELETE, GET, POST } from "@/app/api/customer/cart/route";
