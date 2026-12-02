@@ -16,7 +16,7 @@ vi.mock("@/lib/services/staff-http-auth", () => ({ hasTrustedRequestOrigin: mock
 import { POST } from "@/app/api/supplier/workspace/quote-requests/[requestNumber]/offers/route";
 
 const params = { params: Promise.resolve({ requestNumber: "JQR-1234567890ABCDEF" }) };
-const request = (body = JSON.stringify({ validUntil: "2026-12-10T12:00:00.000Z" }) =>
+const request = (body = JSON.stringify({ validUntil: "2026-12-10T12:00:00.000Z" })) =>
   new NextRequest("https://foods.example/api/supplier/workspace/quote-requests/JQR-1234567890ABCDEF/offers", {
     method: "POST",
     headers: { origin: "https://foods.example", cookie: "jata_supplier_session=opaque-token", "content-type": "application/json" },
