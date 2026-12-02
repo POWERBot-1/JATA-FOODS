@@ -19,13 +19,14 @@ function database() {
   const tx = {
     buyerQuoteRequest: { findFirst: vi.fn().mockResolvedValue({
       id: "request-id", requestNumber: "JQR-1234567890ABCDEF", status: "SUBMITTED", currency: "KES",
+      lines: [{ productId: "product-1", quantity: { equals: () => true } }],
     }) },
     supplierQuoteOffer: { findMany: vi.fn().mockResolvedValue([{
       offerNumber: "JSO-0123456789ABCDEF", currency: "KES", subtotal: { toFixed: () => "2400.00" },
       submittedAt: now, validUntil: new Date("2026-12-10T00:00:00Z"),
       supplier: { legalName: "Supplier Legal Ltd", tradingName: "Fresh Farms", county: "Kiambu", locality: "Ruiru" },
-      lines: [{ productName: "Tomatoes", productSku: "TOM-1", baseUnit: "KG",
-        quantity: { toString: () => "20" }, unitPrice: { toFixed: () => "120.00" },
+      lines: [{ productId: "product-1", productName: "Tomatoes", productSku: "TOM-1", baseUnit: "KG",
+        quantity: { equals: () => true, toString: () => "20" }, unitPrice: { toFixed: () => "120.00" },
         lineTotal: { toFixed: () => "2400.00" }, minimumOrderQty: { toString: () => "5" },
         availableQuantity: { toString: () => "100" }, leadTimeHours: 12, currency: "KES" }],
     }]) },
