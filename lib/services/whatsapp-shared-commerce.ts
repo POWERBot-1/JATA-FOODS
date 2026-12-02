@@ -1,4 +1,4 @@
-import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { Prisma } from "@/generated/prisma/client";
 import {
   channelCart,
   channelCatalogue,
@@ -73,8 +73,8 @@ function formatOrders(result: Awaited<ReturnType<typeof channelOrders>>): string
  * always wins. This runs inside the caller's transaction, after the real
  * tenant/membership has been locked, so a link alone cannot bypass it.
  */
-async function assertWhatsAppChannelConsent(db: PrismaClient | Prisma.TransactionClient, actor: CommerceActor, senderE164: string) {
-  if (await hasWhatsAppAddressOptOut(db as Prisma.TransactionClient, senderE164)) {
+async function assertWhatsAppChannelConsent(db: Prisma.TransactionClient, actor: CommerceActor, senderE164: string) {
+  if (await hasWhatsAppAddressOptOut(db, senderE164)) {
     throw new CommerceChannelError("BUYER_AUTHORITY_UNAVAILABLE");
   }
   const consents = await db.messagingConsent.findMany({
@@ -93,7 +93,7 @@ async function assertWhatsAppChannelConsent(db: PrismaClient | Prisma.Transactio
  * website secure-session step-up and are never executed from inbound text.
  */
 export async function executeWhatsAppSharedCommerceCommand(
-  db: PrismaClient,
+  db: Prisma.TransactionClient,
   input: { senderE164: string; text: string },
 ): Promise<WhatsAppCommerceResult> {
   if (!sharedCommerceChannelsEnabled()) return { outcome: "handoff", reason: "BUYER_AUTHORITY_UNAVAILABLE" };
