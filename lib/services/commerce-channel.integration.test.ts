@@ -244,9 +244,12 @@ describe.skipIf(!enabled)("shared website/WhatsApp commerce channel on disposabl
 
     await identityLocked;
     const unlink = unlinkCustomerWhatsApp(db, token);
-    // Give the unlink transaction time to reach its identity UPDATE. It must
-    // wait on the FOR SHARE lock held by the in-flight commerce transaction.
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // It must not finish while the commerce transaction retains FOR SHARE.
+    const unlinkedBeforeReadCommitted = await Promise.race([
+      unlink.then(() => true, () => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 50)),
+    ]);
+    expect(unlinkedBeforeReadCommitted).toBe(false);
     releaseRead();
 
     const catalogue = await read;
