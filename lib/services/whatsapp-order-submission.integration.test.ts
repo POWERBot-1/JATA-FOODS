@@ -142,10 +142,14 @@ describe.skipIf(!enabled)("WhatsApp buyer order submission on disposable Postgre
     expect(responseOf(first)).toContain("Order received");
     // Same provider message re-delivered: processor reports duplicate.
     await expect(processWhatsAppInboundMessage(db, { providerMessageId: first.id })).resolves.toEqual({ outcome: "duplicate" });
-    // Crash-replay: processed marker lost but idempotency record committed -> same order, no second one.
+    // Advance the order after submission, then simulate a crash replay. The response
+    // must reflect the persisted lifecycle state rather than the original submit state.
+    const originalOrder = await db.customerOrder.findFirstOrThrow({ where: { buyerId: f.buyer } });
+    await db.customerOrder.update({ where: { id: originalOrder.id }, data: { status: "CONFIRMED" } });
     await db.whatsAppInboundMessage.update({ where: { providerMessageId: first.id }, data: { processedAt: null } });
     const replay = await processWhatsAppInboundMessage(db, { providerMessageId: first.id });
     expect(replay.outcome === "processed" && replay.response).toContain("Order already received");
+    expect(replay.outcome === "processed" && replay.response).toContain("Status: CONFIRMED");
     // A new message with the same code after submission finds an empty cart.
     const second = await say(f, `CONFIRM 1 ${code}`);
     expect(responseOf(second)).toContain("cart is empty");
@@ -404,6 +408,8 @@ describe.skipIf(!enabled)("WhatsApp buyer order submission on disposable Postgre
     const first = await submitBuyerCartOrder(db, f.token, input);
     expect(first).toMatchObject({ status: "PENDING_APPROVAL", total: "500.00", replayed: false });
     expect(await submitBuyerCartOrder(db, f.token, input)).toMatchObject({ orderId: first.orderId, replayed: true });
+    await db.customerOrder.update({ where: { id: first.orderId }, data: { status: "CONFIRMED" } });
+    expect(await submitBuyerCartOrder(db, f.token, input)).toMatchObject({ orderId: first.orderId, status: "CONFIRMED", replayed: true });
     await expect(submitBuyerCartOrder(db, f.token, { ...input, confirmationCode: "AAAAAAAA" })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
     await expect(submitBuyerCartOrder(db, f.token, { ...input, tenantId: "other-tenant", requestKey: `web_${randomUUID().replaceAll("-", "")}` })).rejects.toBeTruthy();
     await db.buyerMembership.update({ where: { id: f.membership }, data: { capabilities: ["CART_READ"] } });
