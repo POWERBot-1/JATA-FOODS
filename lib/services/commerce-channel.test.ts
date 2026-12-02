@@ -68,7 +68,9 @@ describe("shared commerce channel policy", () => {
   it("does not treat a buyer contact or phone match as authority", async () => {
     process.env.SHARED_COMMERCE_CHANNELS_ENABLED = "true";
     const db = {
-      commerceWhatsAppIdentity: { findUnique: vi.fn().mockResolvedValue(null) },
+      $queryRaw: vi.fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ transactionId: "123" }]),
       buyerContact: { findMany: vi.fn().mockResolvedValue([{ id: "contact", buyerId: "buyer" }]) },
     } as unknown as PrismaClient;
     await expect(resolveWhatsAppCommerceActor(db, { senderE164: "+254700000001", capability: "CART_READ" }))
@@ -78,7 +80,9 @@ describe("shared commerce channel policy", () => {
   it("rejects revoked WhatsApp links", async () => {
     process.env.SHARED_COMMERCE_CHANNELS_ENABLED = "true";
     const db = {
-      commerceWhatsAppIdentity: { findUnique: vi.fn().mockResolvedValue({ principalId: "p", revokedAt: new Date() }) },
+      $queryRaw: vi.fn()
+        .mockResolvedValueOnce([{ principalId: "p", revokedAt: new Date() }])
+        .mockResolvedValueOnce([{ transactionId: "123" }]),
     } as unknown as PrismaClient;
     await expect(resolveWhatsAppCommerceActor(db, { senderE164: "+254700000001", capability: "CART_READ" }))
       .rejects.toMatchObject({ code: "WHATSAPP_LINK_REVOKED" });
