@@ -603,6 +603,8 @@ model BuyerQuoteOfferSelection {
   offer           SupplierQuoteOffer               @relation(fields: [offerId], references: [id], onDelete: Restrict)
   @@index([tenantId, buyerId, status, selectedAt])
   @@index([principalId, selectedAt])
+  // Allows the decision record to enforce that its request/offer pair belongs to this selection.
+  @@unique([id, requestId, offerId])
   reviewDecision ProcurementReviewDecision?
 }
 
@@ -622,7 +624,7 @@ model ProcurementReviewDecision {
   mfaVerifiedAt      DateTime
   decidedAt          DateTime
   createdAt          DateTime                     @default(now())
-  selection          BuyerQuoteOfferSelection     @relation(fields: [selectionId], references: [id], onDelete: Restrict)
+  selection          BuyerQuoteOfferSelection     @relation(fields: [selectionId, requestId, offerId], references: [id, requestId, offerId], onDelete: Restrict)
   reviewer           StaffUser                    @relation(fields: [reviewerStaffUserId], references: [id], onDelete: Restrict)
   @@index([reviewerStaffUserId, decidedAt])
   @@index([requestId, offerId])
