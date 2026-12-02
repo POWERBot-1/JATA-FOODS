@@ -628,6 +628,7 @@ model ProcurementReviewDecision {
   reviewer           StaffUser                    @relation(fields: [reviewerStaffUserId], references: [id], onDelete: Restrict)
   @@index([reviewerStaffUserId, decidedAt])
   @@index([requestId, offerId])
+  @@unique([selectionId, requestId, offerId])
 }
 
 model SupplierQuoteOfferLine {
