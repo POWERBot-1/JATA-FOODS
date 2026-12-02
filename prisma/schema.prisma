@@ -17,6 +17,7 @@ enum StaffRole {
   AUDITOR
 }
 enum StaffCommerceCapability {
+  PROCUREMENT_REVIEW
   PROCUREMENT_DRAFT
   CAPACITY_MANAGE
   OFFER_WRITE
@@ -271,6 +272,7 @@ model StaffUser {
   deliveryPartnerApprovals DeliveryPartner[] @relation("DeliveryPartnerApprover")
   deliveryDriverReviews DeliveryDriver[] @relation("DeliveryDriverReviewer")
   deliveryDriverApprovals DeliveryDriver[] @relation("DeliveryDriverApprover")
+  procurementReviewDecisions ProcurementReviewDecision[]
 }
 
 model StaffSession {
@@ -601,6 +603,32 @@ model BuyerQuoteOfferSelection {
   offer           SupplierQuoteOffer               @relation(fields: [offerId], references: [id], onDelete: Restrict)
   @@index([tenantId, buyerId, status, selectedAt])
   @@index([principalId, selectedAt])
+  // Allows the decision record to enforce that its request/offer pair belongs to this selection.
+  @@unique([id, requestId, offerId])
+  reviewDecision ProcurementReviewDecision?
+}
+
+model ProcurementReviewDecision {
+  id                 String                       @id @default(cuid())
+  decisionNumber     String                       @unique
+  selectionId        String                       @unique
+  requestId          String
+  offerId            String
+  reviewerStaffUserId String
+  decision           ProcurementReviewDecisionType
+  reasonCode         String
+  explanation        String?
+  snapshotHash       String
+  policyVersion      String
+  reviewerSessionId  String
+  mfaVerifiedAt      DateTime
+  decidedAt          DateTime
+  createdAt          DateTime                     @default(now())
+  selection          BuyerQuoteOfferSelection     @relation(fields: [selectionId, requestId, offerId], references: [id, requestId, offerId], onDelete: Restrict)
+  reviewer           StaffUser                    @relation(fields: [reviewerStaffUserId], references: [id], onDelete: Restrict)
+  @@index([reviewerStaffUserId, decidedAt])
+  @@index([requestId, offerId])
+  @@unique([selectionId, requestId, offerId])
 }
 
 model SupplierQuoteOfferLine {
@@ -1369,6 +1397,13 @@ enum BuyerCartStatus {
 }
 enum BuyerQuoteOfferSelectionStatus {
   PENDING_REVIEW
+  APPROVED
+  REJECTED
+}
+
+enum ProcurementReviewDecisionType {
+  APPROVED
+  REJECTED
 }
 
 enum SupplierQuoteOfferStatus {
