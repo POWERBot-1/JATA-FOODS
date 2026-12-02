@@ -92,16 +92,16 @@ export async function changeProcurementReviewCapability(
       }
 
       const [target] = await tx.$queryRaw<Array<{
-        id: string; role: string; status: string; commerceVersion: number; capabilities: string[];
+        id: string; role: string; status: string; commerceVersion: number; mfaEnforced: boolean; capabilities: string[];
       }>>`
-        SELECT id, role::text AS role, status::text AS status, "commerceVersion",
+        SELECT id, role::text AS role, status::text AS status, "commerceVersion", "mfaEnforced",
           ARRAY(SELECT p::text FROM unnest("commerceCapabilities") p) AS capabilities
         FROM "StaffUser"
         WHERE id = ${input.targetStaffUserId}
         FOR UPDATE
       `;
       if (!target || target.id === input.actorStaffUserId || target.role !== "PROCUREMENT" ||
-          target.status !== "ACTIVE" || target.commerceVersion !== input.expectedVersion) {
+          target.status !== "ACTIVE" || !target.mfaEnforced || target.commerceVersion !== input.expectedVersion) {
         throw new ProcurementCapabilityGrantRejectedError();
       }
 
