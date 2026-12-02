@@ -92,21 +92,24 @@ describe.skipIf(!enabled)("shared website/WhatsApp commerce channel on disposabl
   it("uses the same buyer-scoped catalogue and cart on both channels", async () => {
     process.env.SHARED_COMMERCE_CHANNELS_ENABLED = "true";
     const website = await resolveWebsiteCommerceActor(db, { sessionToken: token, tenantId: ids.tenant, capability: "CATALOGUE_READ" });
-    const whatsapp = await db.$transaction((tx) => resolveWhatsAppCommerceActor(tx, { senderE164: sender, capability: "CATALOGUE_READ" }));
-    expect(whatsapp).toMatchObject({ channel: "WHATSAPP", principalId: ids.principal, tenantId: ids.tenant, buyerId: ids.buyer });
-    expect(whatsapp.websiteSessionToken).toBeNull();
-
-    const [webCatalogue, waCatalogue] = await Promise.all([
-      channelCatalogue(db, website, { search: "rice" }),
-      channelCatalogue(db, whatsapp, { search: "rice" }),
-    ]);
+    const webCatalogue = await channelCatalogue(db, website, { search: "rice" });
+    const waCatalogue = await db.$transaction(async (tx) => {
+      const whatsapp = await resolveWhatsAppCommerceActor(tx, { senderE164: sender, capability: "CATALOGUE_READ" });
+      expect(whatsapp).toMatchObject({ channel: "WHATSAPP", principalId: ids.principal, tenantId: ids.tenant, buyerId: ids.buyer });
+      expect(whatsapp.websiteSessionToken).toBeNull();
+      return channelCatalogue(tx, whatsapp, { search: "rice" });
+    });
     expect(waCatalogue).toEqual(webCatalogue);
     expect(waCatalogue.items[0]).toMatchObject({ sku: `CHAN-${run}`, price: { unitPrice: "250", currency: "KES" } });
 
     await db.buyerCart.create({ data: { tenantId: ids.tenant, buyerId: ids.buyer, principalId: ids.principal,
       membershipId: (await db.buyerMembership.findFirstOrThrow({ where: { tenantId: ids.tenant, principalId: ids.principal } })).id,
       status: "ACTIVE", lines: { create: { productId: ids.product, quantity: "2.000" } } } });
-    const [webCart, waCart] = await Promise.all([channelCart(db, website), channelCart(db, whatsapp)]);
+    const webCart = await channelCart(db, website);
+    const waCart = await db.$transaction(async (tx) => {
+      const whatsapp = await resolveWhatsAppCommerceActor(tx, { senderE164: sender, capability: "CART_READ" });
+      return channelCart(tx, whatsapp);
+    });
     expect(waCart).toEqual(webCart);
     expect(waCart.lines[0]).toMatchObject({ productId: ids.product, quantity: 2, unitPrice: 250, lineTotal: 500 });
     await db.buyerCart.deleteMany({ where: { tenantId: ids.tenant } });
@@ -114,12 +117,14 @@ describe.skipIf(!enabled)("shared website/WhatsApp commerce channel on disposabl
 
   it("serves order tracking from the same buyer scope and rejects unknown orders", async () => {
     process.env.SHARED_COMMERCE_CHANNELS_ENABLED = "true";
-    const actor = await db.$transaction((tx) => resolveWhatsAppCommerceActor(tx, { senderE164: sender, capability: "ORDER_READ" }));
-    const orders = await channelOrders(db, actor);
-    const list = Array.isArray(orders) ? orders : [orders];
-    expect(list).toHaveLength(1);
-    expect(list[0]).toMatchObject({ status: "AWAITING_PAYMENT", total: "250.00", currency: "KES" });
-    await expect(channelOrders(db, actor, "JAT-NOT-REAL")).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await db.$transaction(async (tx) => {
+      const actor = await resolveWhatsAppCommerceActor(tx, { senderE164: sender, capability: "ORDER_READ" });
+      const orders = await channelOrders(tx, actor);
+      const list = Array.isArray(orders) ? orders : [orders];
+      expect(list).toHaveLength(1);
+      expect(list[0]).toMatchObject({ status: "AWAITING_PAYMENT", total: "250.00", currency: "KES" });
+      await expect(channelOrders(tx, actor, "JAT-NOT-REAL")).rejects.toMatchObject({ code: "NOT_FOUND" });
+    });
     expect(await db.customerOrder.count({ where: { buyerId: ids.buyer } })).toBe(1);
     expect(await db.stockMovement.count({ where: { lot: { productId: ids.product } } })).toBe(0);
   });
@@ -147,7 +152,7 @@ describe.skipIf(!enabled)("shared website/WhatsApp commerce channel on disposabl
       approvedAt: new Date(), approvalRef: "integration-approved-2",
     } });
     try {
-      await expect(resolveWhatsAppCommerceActor(db, { senderE164: sender, capability: "CATALOGUE_READ" }))
+      await expect(db.$transaction((tx) => resolveWhatsAppCommerceActor(tx, { senderE164: sender, capability: "CATALOGUE_READ" })))
         .rejects.toMatchObject({ code: "BUYER_AUTHORITY_UNAVAILABLE" });
     } finally {
       await db.buyerMembership.deleteMany({ where: { tenantId: secondTenant } });
