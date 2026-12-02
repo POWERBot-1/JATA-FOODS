@@ -4,9 +4,13 @@ import { Prisma } from "@/generated/prisma/client";
 const mocks = vi.hoisted(() => ({
   lock: vi.fn(), fresh: vi.fn(), transaction: vi.fn(), raw: vi.fn(),
   selection: vi.fn(), decisionFind: vi.fn(), decisionCreate: vi.fn(), update: vi.fn(), audit: vi.fn(),
+  lockOffers: vi.fn(), capacity: vi.fn(),
 }));
 vi.mock("./staff-authorization-transaction", () => ({
   lockStaffAuthorization: mocks.lock, assertStaffAuthorizationFresh: mocks.fresh,
+}));
+vi.mock("./supplier-capacity", () => ({
+  lockOffers: mocks.lockOffers, assertOfferCapacityLedger: mocks.capacity,
 }));
 import { decideBuyerQuoteOffer, ProcurementReviewRejectedError } from "./procurement-review-decisions";
 
@@ -19,7 +23,10 @@ function candidate() {
     status: "PENDING_REVIEW", currency: "KES", subtotal: dec("100.00"), selectedAt: new Date("2026-12-02T07:00:00.000Z"),
     request: { id: "request-1", status: "SUBMITTED", currency: "KES", tenantId: "tenant-1", buyerId: "buyer-1",
       principalId: "buyer-principal-1", membershipId: "membership-1", cartId: "cart-1",
-      membership: { id: "membership-1", tenantId: "tenant-1", buyerId: "buyer-1", principalId: "buyer-principal-1" },
+      membership: { id: "membership-1", tenantId: "tenant-1", buyerId: "buyer-1", principalId: "buyer-principal-1",
+        status: "ACTIVE", suspendedAt: null, revokedAt: null, expiresAt: null, approvedAt: new Date("2026-12-01T00:00:00.000Z") },
+      buyer: { status: "ACTIVE" }, tenant: { status: "ACTIVE" },
+      principal: { kind: "CUSTOMER", status: "ACTIVE", suspendedAt: null, revokedAt: null },
       cart: { id: "cart-1", tenantId: "tenant-1", buyerId: "buyer-1", principalId: "buyer-principal-1", membershipId: "membership-1" }, lines: [
       { productId: "product-1", productName: "Tomatoes", productSku: "TOM-1", quantity: dec("10"), currency: "KES" },
     ] },
@@ -30,7 +37,7 @@ function candidate() {
       lines: [{ productId: "product-1", productName: "Tomatoes", productSku: "TOM-1",
         quantity: dec("10"), unitPrice: dec("10"), lineTotal: dec("100"), minimumOrderQty: dec("1"),
         availableQuantity: dec("20"), currency: "KES", leadTimeHours: 24,
-        supplierProduct: { supplierId: "supplier-1", productId: "product-1", available: true, availableQuantity: dec("20"), minimumOrderQty: dec("1"),
+        supplierProduct: { id: "supplier-product-1", supplierId: "supplier-1", productId: "product-1", available: true, availableQuantity: dec("20"), minimumOrderQty: dec("1"),
           currency: "KES", coldChainCapable: true, lastAvailabilityConfirmedAt: new Date("2026-12-02T07:00:00.000Z"),
           priceValidUntil: new Date("2026-12-04T08:00:00.000Z") },
         product: { requiresColdChain: false, status: "ACTIVE" },
@@ -52,6 +59,8 @@ describe("procurement review decisions", () => {
     mocks.decisionCreate.mockImplementation(async ({ data }) => ({ id: "decision-1", ...data }));
     mocks.update.mockResolvedValue({ count: 1 });
     mocks.audit.mockResolvedValue({});
+    mocks.lockOffers.mockResolvedValue(undefined);
+    mocks.capacity.mockResolvedValue({ remaining: dec("20"), issues: [] });
     tx = {
       $queryRaw: mocks.raw,
       buyerQuoteOfferSelection: { findUnique: mocks.selection, updateMany: mocks.update },
