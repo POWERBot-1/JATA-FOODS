@@ -71,9 +71,28 @@ export async function listBuyerQuoteOffers(
         },
       },
     });
+    const selection = await tx.buyerQuoteOfferSelection.findUnique({
+      where: { requestId: request.id },
+      select: {
+        selectionNumber: true,
+        status: true,
+        currency: true,
+        subtotal: true,
+        selectedAt: true,
+        offer: { select: { offerNumber: true } },
+      },
+    });
     await assertBuyerAuthorizationFresh(tx, authorization);
     return {
       requestNumber: request.requestNumber,
+      selection: selection ? {
+        selectionNumber: selection.selectionNumber,
+        status: selection.status,
+        currency: "KES" as const,
+        subtotal: selection.subtotal.toFixed(2),
+        selectedAt: selection.selectedAt.toISOString(),
+        offerNumber: selection.offer.offerNumber,
+      } : null,
       requestStatus: request.status,
       currency: "KES" as const,
       offers: offers.map(offer => ({

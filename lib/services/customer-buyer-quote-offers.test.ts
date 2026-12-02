@@ -21,6 +21,7 @@ function database() {
       id: "request-id", requestNumber: "JQR-1234567890ABCDEF", status: "SUBMITTED", currency: "KES",
       lines: [{ productId: "product-1", quantity: { equals: () => true } }],
     }) },
+    buyerQuoteOfferSelection: { findUnique: vi.fn().mockResolvedValue(null) },
     supplierQuoteOffer: { findMany: vi.fn().mockResolvedValue([{
       offerNumber: "JSO-0123456789ABCDEF", currency: "KES", subtotal: { toFixed: () => "2400.00" },
       submittedAt: now, validUntil: new Date("2026-12-10T00:00:00Z"),
@@ -65,6 +66,32 @@ describe("buyer supplier quote comparison", () => {
     await expect(listBuyerQuoteOffers(db as never, "opaque-session-token", "tenant-1", "JQR-1234567890ABCDEF"))
       .rejects.toMatchObject({ name: "BuyerQuoteRequestNotFoundError" });
     expect(tx.supplierQuoteOffer.findMany).not.toHaveBeenCalled();
+  });
+
+  it("returns the buyer-scoped selection receipt without exposing internal identifiers", async () => {
+    const { db, tx } = database();
+    tx.buyerQuoteOfferSelection.findUnique.mockResolvedValueOnce({
+      selectionNumber: "JQS-0123456789ABCDEF",
+      status: "PENDING_REVIEW",
+      currency: "KES",
+      subtotal: { toFixed: () => "2400.00" },
+      selectedAt: now,
+      offer: { offerNumber: "JSO-0123456789ABCDEF" },
+    });
+    const result = await listBuyerQuoteOffers(db as never, "opaque-session-token", "tenant-1", "JQR-1234567890ABCDEF");
+    expect(result.selection).toEqual({
+      selectionNumber: "JQS-0123456789ABCDEF",
+      status: "PENDING_REVIEW",
+      currency: "KES",
+      subtotal: "2400.00",
+      selectedAt: now.toISOString(),
+      offerNumber: "JSO-0123456789ABCDEF",
+    });
+    expect(tx.buyerQuoteOfferSelection.findUnique).toHaveBeenCalledWith(expect.objectContaining({
+      where: { requestId: "request-id" },
+    }));
+    expect(JSON.stringify(result)).not.toContain("tenantId");
+    expect(JSON.stringify(result)).not.toContain("principalId");
   });
 
   it("filters out expired, withdrawn, non-KES and unapproved supplier offers", async () => {
