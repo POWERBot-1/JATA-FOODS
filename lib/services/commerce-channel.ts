@@ -226,8 +226,9 @@ export async function channelQuoteRequests(db: Db, actor: CommerceActor) {
     return listBuyerQuoteRequests(db as PrismaClient, actor.websiteSessionToken!, actor.tenantId);
   }
   const { listBuyerQuoteRequestsForLockedScope } = await import("./customer-buyer-quote-requests");
-  return listBuyerQuoteRequestsForPrincipal(db as PrismaClient, {
-    tenantId: actor.tenantId, principalId: actor.principalId,
+  return listBuyerQuoteRequestsForLockedScope(tx!, {
+    tenantId: actor.tenantId, buyerId: actor.buyerId,
+    principalId: actor.principalId, membershipId: actor.membershipId,
   });
 }
 
