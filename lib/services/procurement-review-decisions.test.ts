@@ -101,6 +101,20 @@ describe("procurement review decisions", () => {
     expect(mocks.audit).toHaveBeenCalledOnce();
   });
 
+  it("fails closed when duplicate buyer request lines would be collapsed during coverage checks", async () => {
+    const duplicated = candidate();
+    duplicated.request.lines.push({ ...duplicated.request.lines[0] });
+    mocks.selection.mockResolvedValue(duplicated);
+    const db = { $transaction: mocks.transaction } as never;
+
+    await expect(decideBuyerQuoteOffer(db, {
+      authorization, selectionId: "selection-1", decision: "APPROVED", reasonCode: "OTHER",
+    })).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(mocks.decisionCreate).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.audit).not.toHaveBeenCalled();
+  });
+
   it("rolls back through the transaction when the audit write fails", async () => {
     mocks.audit.mockRejectedValue(new Error("audit unavailable"));
     const db = { $transaction: mocks.transaction } as never;
