@@ -1,6 +1,6 @@
 # Procurement review authority and decision workflow
 
-**Status:** Exact-head CI run #1208 passed at `93e3fd0`. Linkage-hardening commits `6221442` and `8f7fe85` added selection/request identity and supplier-product checks. CI runs #1210 and #1211 reached the marketplace smoke-test stage after their tests passed; run completion is pending. Further hardening commits `826caa2` and `41af4a8` add linked buyer-membership/cart identity checks and regression coverage. Commits `b1c27ec` and `23d388d` add a composite database foreign key so a decision's `selectionId`, `requestId`, and `offerId` must match the same selection row; test commit `728b2ed` asserts the persisted linkage values. CI exposed a missing unique key on the defining side of the one-to-one Prisma relation; commits `715f874` and `5e068ad` add the required composite unique index in schema and migration. The corrected exact-head CI is pending. Independent security review has been requested against the current head; findings are pending.  
+**Status:** Corrected source revision `5e068ad` passed exact-head CI run #1217 (tests, Prisma validation/generation, disposable PostgreSQL schema push, typecheck, lint, production build, and marketplace smoke test). Later commits `7f69a0a` and `2ce38b4` are documentation-only. PR #51 remains OPEN / DRAFT / NOT MERGED and is stacked on `phase-26/buyer-selection-status`; dependency PRs #34–#50 remain open. Independent security review has been requested but no independent review submission/findings have been received. The decision record is unique and append-only through the implemented application workflow; **database-level UPDATE/DELETE immutability is not enforced by a trigger or privilege boundary in this phase** and must not be described as cryptographically or database immutable.  
 **Scope:** Review of a buyer-selected supplier quote before any purchase-order creation or inventory/capacity commitment.  
 **Release posture:** Sandbox and synthetic data only. No supplier communication, commercial commitment, purchase order, stock/capacity reservation, payment, dispatch, production migration, or deployment.
 
@@ -59,7 +59,7 @@ Persist an append-only decision record containing:
 - immutable monetary and quantity snapshot references or hashes;
 - policy/version identifier and audit correlation ID.
 
-Perform eligibility revalidation, separation-of-duties enforcement, state transition, decision insertion, and audit insertion in one database transaction. Use a row lock or equivalent serializable concurrency control on the review candidate. A repeated identical decision may return the existing result idempotently; a conflicting second decision must return a conflict and must never overwrite the first decision. The audit record must not be mutable through the review API.
+Perform eligibility revalidation, separation-of-duties enforcement, state transition, decision insertion, and audit insertion in one database transaction. Use a row lock or equivalent serializable concurrency control on the review candidate. A repeated identical decision may return the existing result idempotently; a conflicting second decision must return a conflict and must never overwrite the first decision. The audit record must not be mutable through the review API. This implementation has no decision-update/delete route; database-level immutability remains a separate hardening item and is not guaranteed by this phase.
 
 ## 6. State machine
 
@@ -123,3 +123,11 @@ Purchase-order creation or approval, supplier contract acceptance, supplier noti
 
 
 - Duplicate product IDs in buyer request lines fail closed during approval. The upstream buyer-cart model already enforces `@@unique([cartId, productId])`, and quote-request creation snapshots those unique cart lines; the approval guard remains defense-in-depth. A database uniqueness constraint on request lines is deferred until historical rows have been audited and a reviewed cleanup/rollout plan exists; no persistent data has been inspected or modified by this PR.
+
+
+## 12. Exact-head verification and remaining gates
+
+- CI run #1217 completed successfully: dependency audit gate, Prisma schema validation and client generation, disposable PostgreSQL schema push, typecheck, lint, full tests, production build, and marketplace smoke test all PASS.
+- The disposable schema push is not a persistent migration. No production or staging database migration was applied.
+- Independent adversarial review remains NOT RECEIVED. Internal source inspection is not a substitute for an independent reviewer.
+- Database-level decision-record immutability (UPDATE/DELETE prevention), operational queue usability, and a separate purchase-order lifecycle remain future work. No PO, reservation, supplier communication, payment, dispatch, or deployment is authorized by this phase.
