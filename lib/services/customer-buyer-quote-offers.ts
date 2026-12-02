@@ -27,7 +27,8 @@ export async function listBuyerQuoteOffers(
         principalId: authorization.principal.id,
         membershipId: authorization.membership.id,
       },
-      select: { id: true, requestNumber: true, status: true, currency: true },
+      select: { id: true, requestNumber: true, status: true, currency: true,
+        lines: { select: { productId: true, quantity: true } } },
     });
     if (!request) throw new BuyerQuoteRequestNotFoundError();
     const now = await assertBuyerAuthorizationFresh(tx, authorization);
@@ -55,6 +56,8 @@ export async function listBuyerQuoteOffers(
         lines: {
           orderBy: [{ createdAt: "asc" }, { id: "asc" }],
           select: {
+            productId: true,
+            quantity: true,
             productName: true,
             productSku: true,
             baseUnit: true,
@@ -78,6 +81,10 @@ export async function listBuyerQuoteOffers(
         offerNumber: offer.offerNumber,
         supplierName: offer.supplier.tradingName?.trim() || offer.supplier.legalName,
         supplierLocation: [offer.supplier.locality, offer.supplier.county].filter(Boolean).join(", "),
+        selectable: request.lines.length === offer.lines.length && request.lines.every(requested => {
+          const offered = offer.lines.find(line => line.productId === requested.productId);
+          return Boolean(offered && offered.quantity.equals(requested.quantity));
+        }),
         currency: "KES" as const,
         subtotal: offer.subtotal.toFixed(2),
         submittedAt: offer.submittedAt.toISOString(),
