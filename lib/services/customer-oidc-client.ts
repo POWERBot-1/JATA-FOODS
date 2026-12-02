@@ -41,7 +41,8 @@ export async function discoverCustomerOidcClient(): Promise<DiscoveredCustomerOi
         metadata.token_endpoint !== settings.tokenEndpoint ||
         metadata.jwks_uri !== settings.jwksUri ||
         !metadata.response_types_supported?.includes("code") ||
-        !metadata.code_challenge_methods_supported?.includes("S256")) {
+        !metadata.code_challenge_methods_supported?.includes("S256") ||
+        !metadata.id_token_signing_alg_values_supported?.includes("RS256")) {
       throw new CustomerOidcProviderUnavailableError();
     }
     return { settings, client };
