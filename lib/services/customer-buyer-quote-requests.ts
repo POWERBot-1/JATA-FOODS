@@ -335,7 +335,7 @@ export async function listBuyerQuoteRequestsForLockedScope(
   const { lockBuyerPrincipalAuthorization, assertBuyerPrincipalAuthorizationFresh } = await import("./buyer-authorization-transaction");
   const authorization = await lockBuyerPrincipalAuthorization(tx, input.principalId, input.tenantId, "ORDER_READ");
   if (authorization.tenant.buyerId !== input.buyerId || authorization.membership.id !== input.membershipId) {
-    throw new BuyerAuthorizationRejectedError("Buyer scope changed");
+    throw new BuyerAuthorizationRejectedError();
   }
   const requests = await tx.buyerQuoteRequest.findMany({
     where: {
