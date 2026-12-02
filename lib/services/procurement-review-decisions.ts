@@ -81,6 +81,7 @@ export async function decideBuyerQuoteOffer(
       (input.explanation !== undefined && (typeof input.explanation !== "string" || input.explanation.length > 500))) {
     throw new ProcurementReviewRejectedError("INVALID");
   }
+  const normalizedExplanation = input.explanation?.trim() || null;
 
   try {
     return await db.$transaction(async (tx) => {
@@ -101,8 +102,7 @@ export async function decideBuyerQuoteOffer(
 
       const existing = await tx.procurementReviewDecision.findUnique({ where: { selectionId: selection.id } });
       if (existing) {
-        const normalizedExplanation = input.explanation?.trim() || null;
-      if (existing.decision === input.decision && existing.reasonCode === input.reasonCode &&
+        if (existing.decision === input.decision && existing.reasonCode === input.reasonCode &&
             (existing.explanation ?? null) === normalizedExplanation) {
           return { decisionId: existing.id, decisionNumber: existing.decisionNumber, decision: existing.decision,
             selectionId: selection.id, decidedAt: existing.decidedAt, snapshotHash: existing.snapshotHash, idempotent: true };
