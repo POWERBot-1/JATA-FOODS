@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   BuyerQuoteWithdrawalInputError,
   canWithdrawBuyerQuoteRequest,
+  validateBuyerQuoteRequestNumber,
 } from "@/lib/services/customer-buyer-quote-withdrawal";
 
 describe("buyer quote request withdrawal", () => {
@@ -13,9 +14,10 @@ describe("buyer quote request withdrawal", () => {
     }
   });
 
-  it("rejects malformed request numbers", () => {
-    expect(() => {
-      throw new BuyerQuoteWithdrawalInputError("A valid quote request number is required");
-    }).toThrow(BuyerQuoteWithdrawalInputError);
+  it("accepts only canonical quote request numbers", () => {
+    expect(validateBuyerQuoteRequestNumber("JQR-1234567890ABCDEF")).toBe("JQR-1234567890ABCDEF");
+    for (const value of [undefined, null, "", "jqr-1234567890abcdef", "JQR-short", 123]) {
+      expect(() => validateBuyerQuoteRequestNumber(value)).toThrow(BuyerQuoteWithdrawalInputError);
+    }
   });
 });
