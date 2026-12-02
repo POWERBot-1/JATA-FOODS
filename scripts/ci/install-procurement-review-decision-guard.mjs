@@ -9,7 +9,7 @@ if (process.env.GITHUB_ACTIONS !== "true" || process.env.DATABASE_URL !== expect
 const client = new pg.Client({ connectionString: expected.replace("?schema=public", "") });
 try {
   await client.connect();
-  await client.query(await readFile("prisma/review-only/procurement-review-decision-append-only.sql", "utf8"));
+  await client.query(await readFile("prisma/migrations/20261202040000_procurement_review_decision_append_only/migration.sql", "utf8"));
   console.log("Installed procurement review decision append-only guard on disposable CI database");
 } finally {
   await client.end();
