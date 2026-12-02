@@ -203,7 +203,7 @@ export async function channelCatalogue(
 
 export async function channelCart(db: Db, actor: CommerceActor) {
   requireChannelCapability(actor, "CART_READ");
-  const tx = actor.channel === "WHATSAPP" ? requireWhatsAppTransaction(db) : null;
+  const tx = actor.channel === "WHATSAPP" ? await requireWhatsAppTransaction(db) : null;
   if (actor.channel === "WEBSITE") {
     const { getBuyerCart } = await import("./customer-buyer-cart");
     return getBuyerCart(db as PrismaClient, actor.websiteSessionToken!, actor.tenantId);
@@ -219,7 +219,7 @@ export async function channelCart(db: Db, actor: CommerceActor) {
 
 export async function channelOrders(db: Db, actor: CommerceActor, orderNumber?: string) {
   requireChannelCapability(actor, "ORDER_READ");
-  const tx = actor.channel === "WHATSAPP" ? requireWhatsAppTransaction(db) : null;
+  const tx = actor.channel === "WHATSAPP" ? await requireWhatsAppTransaction(db) : null;
   if (actor.channel === "WEBSITE") {
     const { getBuyerOrders } = await import("./customer-buyer-orders");
     return getBuyerOrders(db as PrismaClient, actor.websiteSessionToken!, actor.tenantId, orderNumber);
@@ -230,7 +230,7 @@ export async function channelOrders(db: Db, actor: CommerceActor, orderNumber?: 
 
 export async function channelQuoteRequests(db: Db, actor: CommerceActor) {
   requireChannelCapability(actor, "ORDER_READ");
-  const tx = actor.channel === "WHATSAPP" ? requireWhatsAppTransaction(db) : null;
+  const tx = actor.channel === "WHATSAPP" ? await requireWhatsAppTransaction(db) : null;
   if (actor.channel === "WEBSITE") {
     const { listBuyerQuoteRequests } = await import("./customer-buyer-quote-requests");
     return listBuyerQuoteRequests(db as PrismaClient, actor.websiteSessionToken!, actor.tenantId);
