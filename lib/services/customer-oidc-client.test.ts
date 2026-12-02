@@ -32,6 +32,7 @@ const redirectUri = "https://jata.example/api/customer/oidc/callback";
 const env = {
   CUSTOMER_OIDC_ENABLED: "true",
   CUSTOMER_OIDC_ISSUER: issuer,
+  CUSTOMER_IDENTITY_TRUSTED_ISSUERS: issuer,
   CUSTOMER_OIDC_CLIENT_ID: "public-client-id",
   CUSTOMER_OIDC_AUTHORIZATION_ENDPOINT: authorizationEndpoint,
   CUSTOMER_OIDC_TOKEN_ENDPOINT: tokenEndpoint,
