@@ -122,4 +122,4 @@ If any canonical component cannot be located or its guarantees cannot be demonst
 Purchase-order creation or approval, supplier contract acceptance, supplier notifications, capacity or stock reservation, inventory ownership changes, customer order conversion, payments/refunds/payouts, delivery booking, production migrations, provider activation, and production deployment.
 
 
-- Duplicate product IDs in buyer request lines fail closed during approval. A database uniqueness constraint is deferred until historical rows have been audited and a reviewed cleanup/rollout plan exists; no persistent data has been inspected or modified by this PR.
+- Duplicate product IDs in buyer request lines fail closed during approval. The upstream buyer-cart model already enforces `@@unique([cartId, productId])`, and quote-request creation snapshots those unique cart lines; the approval guard remains defense-in-depth. A database uniqueness constraint on request lines is deferred until historical rows have been audited and a reviewed cleanup/rollout plan exists; no persistent data has been inspected or modified by this PR.
