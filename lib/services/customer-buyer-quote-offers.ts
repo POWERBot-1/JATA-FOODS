@@ -61,7 +61,6 @@ export async function listBuyerQuoteOffers(
             productName: true,
             productSku: true,
             baseUnit: true,
-            quantity: true,
             unitPrice: true,
             lineTotal: true,
             minimumOrderQty: true,
