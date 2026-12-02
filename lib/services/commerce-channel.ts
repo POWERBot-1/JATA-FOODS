@@ -148,7 +148,9 @@ export async function resolveWhatsAppCommerceActor(
       revokedAt: null,
       suspendedAt: null,
       OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-      capabilities: { has: input.capability },
+      // Resolve ambiguity across every eligible membership before checking the
+      // requested capability. Otherwise a sender with two active tenants could
+      // silently select the only tenant that grants this particular capability.
       tenant: { status: "ACTIVE", buyer: { status: "ACTIVE" } },
     },
     select: { tenantId: true },
