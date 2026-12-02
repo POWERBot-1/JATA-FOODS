@@ -1,6 +1,6 @@
 # Procurement review authority and decision workflow
 
-**Status:** Phase 27A and Phase 27B implementation passed exact-head CI at commit `0a6b8e45` (workflow run #1203, including tests, build, and marketplace smoke test). Independent security review has been requested; findings are pending.  
+**Status:** Phase 27A and Phase 27B implementation passed exact-head CI at commit `93e3fd0` (workflow run #1208, including tests, build, and marketplace smoke test). Subsequent linkage-hardening commits `6221442` and `8f7fe85` add tenant/buyer/principal/membership consistency checks, supplier-product ownership/product checks, and regression coverage; CI for this newer head is pending. Independent security review has been requested against the latest head; findings are pending.  
 **Scope:** Review of a buyer-selected supplier quote before any purchase-order creation or inventory/capacity commitment.  
 **Release posture:** Sandbox and synthetic data only. No supplier communication, commercial commitment, purchase order, stock/capacity reservation, payment, dispatch, production migration, or deployment.
 
@@ -112,7 +112,7 @@ If any canonical component cannot be located or its guarantees cannot be demonst
 - `ProcurementReviewDecision` stores a unique decision per selection, reviewer/session/MFA metadata, reason, explanation, policy version, decision time, and SHA-256 snapshot hash.
 - Queue and decision API use the verified staff cookie, trusted-origin checks, strict request fields, bounded body size, and canonical `PROCUREMENT_REVIEW` authorization.
 - Decision transaction locks the selection and writes the state transition, decision, and audit event atomically.
-- Approval revalidates supplier and offer eligibility, product/quantity coverage, arithmetic, current availability, price validity, and cold-chain requirements.
+- Approval revalidates supplier and offer eligibility, tenant/buyer/principal/membership linkage, supplier-product ownership and product identity, product/quantity coverage, arithmetic, current availability, price validity, and cold-chain requirements.
 - Rejection does not require positive eligibility; it remains possible for an expired or non-compliant offer so a reviewer can record a negative decision.
 - The current buyer-created selection has no staff creator identity; any future staff-authored draft is blocked from this workflow until immutable creator identity and reviewer separation checks are implemented.
 - The SQL migrations remain source-only; no persistent database was migrated.
