@@ -21,6 +21,7 @@ const input = {
 function database(overrides: { session?: Record<string, unknown> | null; owner?: Record<string, unknown> | null;
   credential?: Record<string, unknown> | null; target?: Record<string, unknown> } = {}) {
   const rows = {
+    clock: { now },
     session: overrides.session === null ? null : { id: "session-owner", staffUserId: "owner-1", mfaVerifiedAt, expiresAt: new Date(now.getTime() + 60_000), revokedAt: null, ...overrides.session },
     owner: overrides.owner === null ? null : { id: "owner-1", status: "ACTIVE", role: "OWNER", commerceVersion: 4, mfaEnforced: true, ...overrides.owner },
     credential: overrides.credential === null ? null : { verifiedAt: new Date(now.getTime() - 60_000), enabledAt: new Date(now.getTime() - 60_000), ...overrides.credential },
@@ -31,9 +32,10 @@ function database(overrides: { session?: Record<string, unknown> | null; owner?:
     $queryRaw: vi.fn(async () => {
       query += 1;
       if (query === 1) return rows.session ? [rows.session] : [];
-      if (query === 2) return rows.owner ? [rows.owner] : [];
-      if (query === 3) return rows.credential ? [rows.credential] : [];
-      if (query === 4) return rows.target ? [rows.target] : [];
+      if (query === 2) return [rows.clock];
+      if (query === 3) return rows.owner ? [rows.owner] : [];
+      if (query === 4) return rows.credential ? [rows.credential] : [];
+      if (query === 5) return rows.target ? [rows.target] : [];
       return [];
     }),
     staffUser: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
