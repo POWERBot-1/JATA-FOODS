@@ -95,7 +95,7 @@ export async function decideBuyerQuoteOffer(
       const selection = await tx.buyerQuoteOfferSelection.findUnique({
         where: { id: input.selectionId },
         include: {
-          request: { include: { lines: true } },
+          request: { include: { lines: true, membership: true, cart: true } },
           offer: { include: { supplier: true, lines: { include: { supplierProduct: true, product: true } } } },
         },
       });
@@ -116,7 +116,16 @@ export async function decideBuyerQuoteOffer(
       if (selection.status !== "PENDING_REVIEW" || selection.requestId !== selection.request.id ||
           selection.offerId !== selection.offer.id || selection.offer.requestId !== selection.requestId ||
           selection.tenantId !== selection.request.tenantId || selection.buyerId !== selection.request.buyerId ||
-          selection.principalId !== selection.request.principalId || selection.membershipId !== selection.request.membershipId) {
+          selection.principalId !== selection.request.principalId || selection.membershipId !== selection.request.membershipId ||
+          selection.request.membership.id !== selection.request.membershipId ||
+          selection.request.membership.tenantId !== selection.request.tenantId ||
+          selection.request.membership.buyerId !== selection.request.buyerId ||
+          selection.request.membership.principalId !== selection.request.principalId ||
+          selection.request.cart.id !== selection.request.cartId ||
+          selection.request.cart.tenantId !== selection.request.tenantId ||
+          selection.request.cart.buyerId !== selection.request.buyerId ||
+          selection.request.cart.principalId !== selection.request.principalId ||
+          selection.request.cart.membershipId !== selection.request.membershipId) {
         throw new ProcurementReviewRejectedError("UNAVAILABLE");
       }
 
