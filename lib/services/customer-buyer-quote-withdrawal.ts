@@ -8,6 +8,13 @@ export class BuyerQuoteWithdrawalInputError extends Error {
   constructor(message: string) { super(message); this.name = "BuyerQuoteWithdrawalInputError"; }
 }
 
+export function validateBuyerQuoteRequestNumber(value: unknown): string {
+  if (typeof value !== "string" || !/^JQR-[A-Z0-9]{16}$/.test(value)) {
+    throw new BuyerQuoteWithdrawalInputError("A valid quote request number is required");
+  }
+  return value;
+}
+
 export function canWithdrawBuyerQuoteRequest(status: string): boolean {
   return status === "SUBMITTED" || status === "UNDER_REVIEW";
 }
@@ -19,7 +26,7 @@ export async function withdrawBuyerQuoteRequest(
   requestNumber: string,
 ) {
   if (!tenantId || tenantId.length > 128) throw new BuyerQuoteWithdrawalInputError("A valid tenantId is required");
-  if (!/^JQR-[A-Z0-9]{16}$/.test(requestNumber)) throw new BuyerQuoteWithdrawalInputError("A valid quote request number is required");
+  validateBuyerQuoteRequestNumber(requestNumber);
 
   return db.$transaction(async (tx) => {
     const authorization = await lockBuyerAuthorization(tx, sessionToken, tenantId, undefined, "QUOTE_REQUEST");
