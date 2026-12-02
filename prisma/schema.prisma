@@ -17,6 +17,7 @@ enum StaffRole {
   AUDITOR
 }
 enum StaffCommerceCapability {
+  PROCUREMENT_REVIEW
   PROCUREMENT_DRAFT
   CAPACITY_MANAGE
   OFFER_WRITE
