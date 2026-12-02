@@ -438,6 +438,7 @@ model Product {
   prices          ProductPrice[]
   buyerCartLines BuyerCartLine[]
   buyerQuoteRequestLines BuyerQuoteRequestLine[]
+  supplierQuoteOfferLines SupplierQuoteOfferLine[]
 }
 
 
