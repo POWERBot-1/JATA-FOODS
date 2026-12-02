@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient } from "../db";
-import { channelCart, channelCatalogue, channelOrders, CommerceChannelError, requireWebsiteStepUp, resolveWebsiteCommerceActor, resolveWhatsAppCommerceActor } from "./commerce-channel";
+import { channelCart, channelCatalogue, channelOrders, channelQuoteRequests, CommerceChannelError, requireWebsiteStepUp, resolveWebsiteCommerceActor, resolveWhatsAppCommerceActor } from "./commerce-channel";
 import { parseWhatsAppCommerceCommand } from "./whatsapp-shared-commerce";
 import { getBuyerCart } from "./customer-buyer-cart";
 import { listBuyerMarketplaceProducts } from "./marketplace-catalogue";
@@ -239,6 +239,8 @@ describe.skipIf(!enabled)("shared website/WhatsApp commerce channel on disposabl
     await expect(channelCart(db, { ...actor, context: { ...actor.context, capabilities: ["CART_READ"] } }))
       .rejects.toMatchObject({ code: "INVALID_CHANNEL_CREDENTIAL" });
     await expect(channelOrders(db, { ...actor, context: { ...actor.context, capabilities: ["ORDER_READ"] } }))
+      .rejects.toMatchObject({ code: "INVALID_CHANNEL_CREDENTIAL" });
+    await expect(channelQuoteRequests(db, { ...actor, context: { ...actor.context, capabilities: ["ORDER_READ"] } }))
       .rejects.toMatchObject({ code: "INVALID_CHANNEL_CREDENTIAL" });
   });
 
