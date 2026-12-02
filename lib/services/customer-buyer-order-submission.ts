@@ -186,7 +186,7 @@ export async function submitBuyerCartOrderForLockedScope(
       ? await tx.customerOrder.findFirst({ where: { id: stored.orderId, buyerId: scope.buyerId }, select: { id: true, orderNumber: true, status: true, currency: true, total: true } })
       : null;
     if (!order) throw new BuyerOrderSubmissionError("IDEMPOTENCY_CONFLICT");
-    return { orderId: order.id, orderNumber: order.orderNumber, status: "PENDING_APPROVAL", currency: "KES", total: order.total.toFixed(2), replayed: true };
+    return { orderId: order.id, orderNumber: order.orderNumber, status: order.status, currency: order.currency as "KES", total: order.total.toFixed(2), replayed: true };
   }
 
   const cart = await lockActiveCart(tx, scope, true);
