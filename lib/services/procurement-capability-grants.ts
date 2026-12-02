@@ -52,7 +52,6 @@ export async function changeProcurementReviewCapability(
     throw new ProcurementCapabilityGrantRejectedError();
   }
 
-  const now = input.now ?? new Date();
   try {
     return await db.$transaction(async (tx) => {
       const [session] = await tx.$queryRaw<Array<{
@@ -63,7 +62,10 @@ export async function changeProcurementReviewCapability(
         WHERE "tokenHash" = ${hashSessionToken(input.sessionToken)}
         FOR SHARE
       `;
-      if (!session || session.id !== input.sessionId || session.staffUserId !== input.actorStaffUserId ||
+      const [clock] = await tx.$queryRaw<Array<{ now: Date }>>\`SELECT clock_timestamp() AS "now"\`;
+      const now = clock?.now;
+      if (!now || !(now instanceof Date) || !Number.isFinite(now.getTime()) ||
+          !session || session.id !== input.sessionId || session.staffUserId !== input.actorStaffUserId ||
           session.revokedAt || session.expiresAt <= now || !isRecentMfaVerification(session.mfaVerifiedAt, now)) {
         throw new ProcurementCapabilityGrantRejectedError();
       }
