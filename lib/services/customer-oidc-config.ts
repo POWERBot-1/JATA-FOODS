@@ -1,10 +1,9 @@
 /**
  * Customer OIDC configuration boundary.
  *
- * This module validates deployment-supplied endpoints and discovery metadata.
- * It does NOT validate JWT signatures, exchange authorization codes, create
- * principals, or issue sessions. The login route remains absent until a
- * vetted OIDC/JWT verifier dependency is pinned and security-tested.
+ * This module validates deployment-supplied endpoints and callback origin.
+ * OIDC discovery and ID-token validation are delegated to the pinned
+ * openid-client integration. Provider activation remains explicit and default-off.
  */
 export interface CustomerOidcConfig {
   issuer: string;
@@ -49,6 +48,9 @@ export function loadCustomerOidcConfig(
   if (env.CUSTOMER_OIDC_ENABLED !== "true") return null;
 
   const issuer = required(env.CUSTOMER_OIDC_ISSUER);
+  const trustedIssuers = new Set((env.CUSTOMER_IDENTITY_TRUSTED_ISSUERS ?? "")
+    .split(",").map(value => value.trim()).filter(Boolean));
+  if (!trustedIssuers.has(issuer)) throw new CustomerOidcConfigurationError();
   const clientId = required(env.CUSTOMER_OIDC_CLIENT_ID);
   const authorizationEndpoint = required(env.CUSTOMER_OIDC_AUTHORIZATION_ENDPOINT);
   const tokenEndpoint = required(env.CUSTOMER_OIDC_TOKEN_ENDPOINT);
@@ -77,7 +79,7 @@ export function loadCustomerOidcConfig(
   const expectedCallback = new URL("/api/customer/oidc/callback", baseUrl.origin);
   if (callbackUrl.origin !== expectedCallback.origin ||
       callbackUrl.pathname !== expectedCallback.pathname ||
-      callbackUrl.search || callbackUrl.hash || clientId.length > 256 || /\\s/.test(clientId)) {
+      callbackUrl.search || callbackUrl.hash || clientId.length > 256 || /\s/.test(clientId)) {
     throw new CustomerOidcConfigurationError();
   }
 

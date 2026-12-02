@@ -7,6 +7,7 @@ import {
 const validEnv = {
   CUSTOMER_OIDC_ENABLED: "true",
   CUSTOMER_OIDC_ISSUER: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_example",
+  CUSTOMER_IDENTITY_TRUSTED_ISSUERS: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_example",
   CUSTOMER_OIDC_CLIENT_ID: "example-public-client",
   CUSTOMER_OIDC_AUTHORIZATION_ENDPOINT: "https://jata-foods.auth.us-east-1.amazoncognito.com/oauth2/authorize",
   CUSTOMER_OIDC_TOKEN_ENDPOINT: "https://jata-foods.auth.us-east-1.amazoncognito.com/oauth2/token",
@@ -33,7 +34,9 @@ describe("customer OIDC configuration boundary", () => {
       scopes: ["openid"],
     });
     for (const change of [
+      { CUSTOMER_IDENTITY_TRUSTED_ISSUERS: "https://attacker.example" },
       { CUSTOMER_OIDC_CLIENT_ID: "" },
+      { CUSTOMER_OIDC_CLIENT_ID: "public client" },
       { CUSTOMER_OIDC_ISSUER: "http://identity.example.test/tenant" },
       { CUSTOMER_OIDC_TOKEN_ENDPOINT: "http://identity.example.test/token" },
       { CUSTOMER_OIDC_JWKS_URI: "https://user:password@example.test/keys" },
