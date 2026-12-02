@@ -436,6 +436,7 @@ model Product {
   supplierReceipts SupplierStockReceipt[]
   prices          ProductPrice[]
   buyerCartLines BuyerCartLine[]
+  buyerQuoteRequestLines BuyerQuoteRequestLine[]
 }
 
 
