@@ -293,6 +293,7 @@ export async function listBuyerMarketplaceProducts(
     const now = authorization.checkedAt;
     const validPrice = {
       isActive: true,
+      currency: "KES",
       validFrom: { lte: now },
       AND: [{ OR: [{ validUntil: null }, { validUntil: { gt: now } }] }],
     };
