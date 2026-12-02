@@ -6,6 +6,7 @@ import { parseWhatsAppCommerceCommand } from "./whatsapp-shared-commerce";
 import { getBuyerCart } from "./customer-buyer-cart";
 import { listBuyerMarketplaceProducts } from "./marketplace-catalogue";
 import { processWhatsAppInboundMessage } from "./process-whatsapp-inbound-message";
+import { unlinkCustomerWhatsApp } from "./customer-whatsapp-linking";
 
 const ciUrl = "postgresql://ci:ci@127.0.0.1:5432/jata_foods_ci?schema=public";
 const enabled = process.env.JATA_FOODS_INTEGRATION === "1" && process.env.DATABASE_URL === ciUrl;
@@ -224,6 +225,36 @@ describe.skipIf(!enabled)("shared website/WhatsApp commerce channel on disposabl
       await db.whatsAppConversation.deleteMany({ where: { senderE164: sender } });
       await db.buyerCart.deleteMany({ where: { tenantId: ids.tenant } });
     }
+  });
+
+
+  it("serializes a protected WhatsApp read before a concurrent identity unlink", async () => {
+    process.env.SHARED_COMMERCE_CHANNELS_ENABLED = "true";
+    let signalLocked!: () => void;
+    let releaseRead!: () => void;
+    const identityLocked = new Promise<void>((resolve) => { signalLocked = resolve; });
+    const release = new Promise<void>((resolve) => { releaseRead = resolve; });
+
+    const read = db.$transaction(async (tx) => {
+      const actor = await resolveWhatsAppCommerceActor(tx, { senderE164: sender, capability: "CATALOGUE_READ" });
+      signalLocked();
+      await release;
+      return channelCatalogue(tx, actor, { search: "rice" });
+    }, { isolationLevel: "Serializable" });
+
+    await identityLocked;
+    const unlink = unlinkCustomerWhatsApp(db, token);
+    // Give the unlink transaction time to reach its identity UPDATE. It must
+    // wait on the FOR SHARE lock held by the in-flight commerce transaction.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    releaseRead();
+
+    const catalogue = await read;
+    expect(catalogue.items[0]).toMatchObject({ sku: `CHAN-${run}` });
+    await expect(unlink).resolves.toBe(1);
+    await expect(db.$transaction((tx) =>
+      resolveWhatsAppCommerceActor(tx, { senderE164: sender, capability: "CATALOGUE_READ" }),
+    )).rejects.toMatchObject({ code: "WHATSAPP_LINK_REVOKED" });
   });
 
   it("keeps website authorization as the baseline for the same read", async () => {
