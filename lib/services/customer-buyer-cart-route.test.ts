@@ -60,15 +60,25 @@ describe("customer cart route", () => {
     expect(mocks.set).not.toHaveBeenCalled();
   });
 
-  it("requires an expected cart version for mutation", async () => {
+  it("rejects mutations without an expected cart version", async () => {
     const response = await POST(new NextRequest("https://foods.example/api/customer/cart", {
       method: "POST",
       headers: { origin: "https://foods.example", cookie: "jata_customer_session=opaque-token", "content-type": "application/json" },
       body: JSON.stringify({ tenantId: "tenant-1", productId: "product-1", quantity: 2 }),
     }));
+    expect(response.status).toBe(400);
+    expect(mocks.set).not.toHaveBeenCalled();
+  });
+
+  it("passes an explicitly versioned quantity replacement to the scoped service", async () => {
+    const response = await POST(new NextRequest("https://foods.example/api/customer/cart", {
+      method: "POST",
+      headers: { origin: "https://foods.example", cookie: "jata_customer_session=opaque-token", "content-type": "application/json" },
+      body: JSON.stringify({ tenantId: "tenant-1", productId: "product-1", quantity: 2, expectedVersion: 0 }),
+    }));
     expect(response.status).toBe(200);
     expect(mocks.set).toHaveBeenCalledWith({}, "opaque-token", {
-      tenantId: "tenant-1", productId: "product-1", quantity: 2, expectedVersion: undefined,
+      tenantId: "tenant-1", productId: "product-1", quantity: 2, expectedVersion: 0,
     });
   });
 
