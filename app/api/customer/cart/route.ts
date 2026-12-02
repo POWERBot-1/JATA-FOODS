@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { CUSTOMER_SESSION_COOKIE, hasTrustedCustomerOrigin } from "@/lib/services/customer-http-auth";
+import { CUSTOMER_SESSION_COOKIE, hasCustomerJsonContentType, hasTrustedCustomerOrigin, readCustomerJson } from "@/lib/services/customer-http-auth";
 import { BuyerAuthorizationRejectedError } from "@/lib/services/buyer-authorization-transaction";
 import {
   BuyerCartInputError,
@@ -50,10 +50,10 @@ export async function POST(request: NextRequest) {
   if (!hasTrustedCustomerOrigin(request)) return json({ error: "Untrusted request origin" }, 403);
   const token = sessionToken(request);
   if (!token) return json({ error: "Customer authentication required" }, 401);
-  let body: unknown;
-  try { body = await request.json(); } catch { return json({ error: "Invalid JSON body" }, 400); }
-  if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "Invalid cart input" }, 400);
-  const input = body as Record<string, unknown>;
+  if (!hasCustomerJsonContentType(request)) return json({ error: "Content-Type must be application/json" }, 415);
+  let input: Record<string, unknown> | null;
+  try { input = await readCustomerJson(request); } catch { return json({ error: "Invalid JSON body" }, 400); }
+  if (!input) return json({ error: "Invalid or oversized cart input" }, 400);
   if (typeof input.tenantId !== "string" || typeof input.productId !== "string") return json({ error: "tenantId and productId are required" }, 400);
   if (!Number.isSafeInteger(input.expectedVersion) || Number(input.expectedVersion) < 0) return json({ error: "A non-negative expectedVersion is required" }, 400);
   try {
@@ -72,10 +72,10 @@ export async function DELETE(request: NextRequest) {
   if (!hasTrustedCustomerOrigin(request)) return json({ error: "Untrusted request origin" }, 403);
   const token = sessionToken(request);
   if (!token) return json({ error: "Customer authentication required" }, 401);
-  let body: unknown;
-  try { body = await request.json(); } catch { return json({ error: "Invalid JSON body" }, 400); }
-  if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "Invalid cart input" }, 400);
-  const input = body as Record<string, unknown>;
+  if (!hasCustomerJsonContentType(request)) return json({ error: "Content-Type must be application/json" }, 415);
+  let input: Record<string, unknown> | null;
+  try { input = await readCustomerJson(request); } catch { return json({ error: "Invalid JSON body" }, 400); }
+  if (!input) return json({ error: "Invalid or oversized cart input" }, 400);
   if (typeof input.tenantId !== "string" || typeof input.lineId !== "string") return json({ error: "tenantId and lineId are required" }, 400);
   if (!Number.isSafeInteger(input.expectedVersion) || Number(input.expectedVersion) < 0) return json({ error: "A non-negative expectedVersion is required" }, 400);
   try {
