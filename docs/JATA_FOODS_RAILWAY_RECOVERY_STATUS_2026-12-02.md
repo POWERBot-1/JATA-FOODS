@@ -7,7 +7,7 @@
 
 **Production activation: NOT AUTHORIZED. Customer access via Railway: BLOCKED / NOT VERIFIED.** Railway access was unavailable through the connected-tools interface (`railway` returned `unsupported`). No Railway project, environment, service variables, deployment logs, preview, PostgreSQL instance, domains, or DNS state were independently inspected. No production database, secret, DNS, domain binding, Meta account, payment, customer message, deployment, or merge was changed or initiated.
 
-PR #52 remains **OPEN / DRAFT**, base `main`, head `bdd376885d078a2ab7fc55c9738e943217c8ebfe`. The successful GitHub check recorded below applies to that committed SHA, not the local uncommitted changes made during this review and not to any Railway build or deployment.
+PR #52 remains **OPEN / DRAFT** on `arena/fe40b759-jata-foods`, base `main`. The GitHub quality run recorded below passed on implementation commit `0bd863f34bff329441dfc5fd7a6616f6f1e2dba7`. It is CI evidence only, not Railway build/deployment evidence; check the PR for any later head updates.
 
 ## Evidence classes — do not conflate
 
@@ -16,7 +16,7 @@ PR #52 remains **OPEN / DRAFT**, base `main`, head `bdd376885d078a2ab7fc55c9738e
 | Local tests | **PASS, focused only** | `lib/services/prisma-config-safety.test.ts`: 3 tests pass for unset, blank, and explicit `DATABASE_URL`. This does not test the whole application or a Railway database. |
 | Local lint | **PASS with 2 existing warnings** | `npm run lint` completed; warnings are in `eslint.config.mjs` and `lib/services/supplier-quote-request-discovery.ts`. |
 | Local Prisma validation / build | **NOT COMPLETED: network blocked** | `npm run db:validate` and `env -u DATABASE_URL npm run build` both stopped while the pinned Prisma schema engine attempted to download from `binaries.prisma.sh` and the TLS connection failed. This is not evidence that the optional Prisma config still requires `DATABASE_URL`; the focused config tests pass. It also is not a successful local build. |
-| GitHub CI | **PASS on prior committed head** | `gh pr checks 52` reports quality run [47866191231](https://github.com/POWERBot-1/JATA-FOODS/actions/runs/47866191231) passing on PR head `bdd3768`. The earlier PR check runs in the session memory also passed. GitHub CI is not Railway evidence. |
+| GitHub CI | **PASS on implementation commit** | Quality run [47871169294](https://github.com/POWERBot-1/JATA-FOODS/actions/runs/47871169294) passed on `0bd863f`. It includes the warning-only dependency-audit step and JSON artifact upload, Prisma validation/generation, typecheck, lint, tests, build with `DATABASE_URL` unset, and marketplace smoke. The audit produced a warning annotation; the upload step passed. GitHub CI is not Railway evidence. |
 | Railway preview | **BLOCKED / NOT TESTED** | No authorized Railway inspection path was available; no preview deployment or customer journey was exercised. |
 | Production deployment | **NOT VERIFIED; no deployment performed** | Actual production service, source commit, runtime health, database connectivity, domains and cost remain unknown. |
 | Independently verified customer experience | **NOT TESTED** | No external buyer authentication, catalogue/cart/quote/order flow, WhatsApp delivery, or responsive customer journey was exercised against a deployed environment. |
@@ -43,14 +43,14 @@ PR #52 remains **OPEN / DRAFT**, base `main`, head `bdd376885d078a2ab7fc55c9738e
 ## Build and migration findings
 
 - The current Prisma configuration uses `process.env.DATABASE_URL?.trim()` rather than Prisma's throwing `env("DATABASE_URL")` helper. It supplies a datasource only when a nonblank URL exists. This lets client generation/build configuration omit the database URL; it does **not** make runtime database access ready. `lib/db.ts` uses an intentionally invalid fallback when the variable is absent.
-- CI now invokes `npm run build` with `DATABASE_URL` removed. CI already uses `prisma db push` only against disposable PostgreSQL; that path is not a production migration rehearsal. The exact-head workflow changes have not yet been run in GitHub CI.
+- On commit `0bd863f`, GitHub CI ran `npm run build` with `DATABASE_URL` removed and passed. CI still uses `prisma db push` only against disposable PostgreSQL; that path is not a production migration rehearsal.
 - Six checked-in SQL migrations exist: buyer cart, buyer quote request, supplier quote offer, buyer offer selection, procurement-review capability, and procurement-review decisions. The first four add tables that reference existing core tables; the capability migration alters an existing enum; the final migration extends an enum and adds a decision table. There is no initial baseline migration or `prisma/migrations/migration_lock.toml`. These files do not form a complete bootstrap and do not establish which migrations, if any, a Railway database has applied.
 - No migration SQL was generated, modified, or applied. The migration/recovery plan now requires reconciling these fragments into a coherent history and rehearsing it with `prisma migrate deploy` against disposable/staging databases before any persistent operation.
 - The dependency audit in CI is being made warning-only, retaining its JSON output and uploading `npm-audit.json`; this workflow change is still local and awaits exact-head CI validation.
 
-## Local changes in this review
+## Changes made in this review
 
-The current worktree contains uncommitted changes to:
+CI, test, and recovery-document changes were committed and pushed to the existing PR #52 branch as `0bd863f`; the successful run above validates those implementation changes. This report's evidence text was refreshed after that run.
 
 - `.github/workflows/ci.yml` — make dependency audit findings warning-only while retaining the JSON report as an artifact; run the build without `DATABASE_URL`.
 - `lib/services/prisma-config-safety.test.ts` — cover unset and whitespace-only database URLs as well as an explicit URL.
@@ -58,7 +58,7 @@ The current worktree contains uncommitted changes to:
 - `docs/WHATSAPP_RAILWAY_CONTROLLED_ACTIVATION.md` — correct migration status and PR reference.
 - This report.
 
-Validation so far: focused Prisma config tests **3/3 pass**; lint **passes with 2 warnings**; `git diff --check` **passes**; local Prisma validation/build are blocked by the unavailable Prisma engine download. These local changes have not been committed, pushed, or covered by the passing GitHub check.
+Validation: focused Prisma config tests **3/3 pass**; lint **passes with 2 warnings**; YAML parsing and both valid/invalid audit-report warning-only simulations **pass**; `git diff --check` **passes**. Local Prisma validation/build are blocked by the unavailable Prisma engine download. The implementation/workflow changes are covered by the passing GitHub run above; this report wording was refreshed afterward. The CI result does not verify Railway.
 
 ## Safe next steps
 
