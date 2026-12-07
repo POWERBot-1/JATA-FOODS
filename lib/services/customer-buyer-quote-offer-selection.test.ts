@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Prisma } from "@/generated/prisma/client";
 
-const mocks = vi.hoisted(() => ({ lock: vi.fn(), fresh: vi.fn() }));
+const mocks = vi.hoisted(() => ({ lock: vi.fn(), fresh: vi.fn(), stepUp: vi.fn() }));
 vi.mock("@/lib/services/buyer-authorization-transaction", () => ({
   lockBuyerAuthorization: mocks.lock,
   assertBuyerAuthorizationFresh: mocks.fresh,
+  requireBuyerStepUp: mocks.stepUp,
 }));
 import {
   BuyerQuoteOfferSelectionRejectedError,
@@ -51,6 +52,7 @@ describe("buyer quote offer selection", () => {
     vi.clearAllMocks();
     mocks.lock.mockResolvedValue(authorization);
     mocks.fresh.mockResolvedValue(now);
+    mocks.stepUp.mockResolvedValue(now);
   });
 
   it("records a complete offer selection for procurement review without creating an order", async () => {
@@ -70,6 +72,7 @@ describe("buyer quote offer selection", () => {
       }),
     }));
     expect(tx).not.toHaveProperty("purchaseOrder");
+    expect(mocks.stepUp).toHaveBeenCalledTimes(2);
   });
 
   it("rejects partial offers that do not cover every requested product", async () => {
