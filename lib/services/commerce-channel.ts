@@ -40,7 +40,6 @@ export type CommerceActor = {
   context: BuyerAuthorizationContext;
   websiteSessionToken: string | null;
   whatsappSenderE164: string | null;
-  steppedUp: boolean;
 };
 
 type Db = PrismaClient | Prisma.TransactionClient;
@@ -83,7 +82,6 @@ export async function resolveLinkedPrincipalActor(
     context: locked.context,
     websiteSessionToken: null,
     whatsappSenderE164: null,
-    steppedUp: false,
   };
 }
 
@@ -108,7 +106,6 @@ export async function resolveWebsiteCommerceActor(
       context: locked.context,
       websiteSessionToken: input.sessionToken,
       whatsappSenderE164: null,
-      steppedUp: true,
     };
   });
 }
@@ -161,15 +158,14 @@ export async function resolveWhatsAppCommerceActor(
   return { ...actor, whatsappSenderE164: senderE164 };
 }
 
-/** Sensitive actions require the authenticated website secure-session bridge. */
-export function requireWebsiteStepUp(actor: CommerceActor): asserts actor is CommerceActor & {
-  channel: "WEBSITE";
-  websiteSessionToken: string;
-  steppedUp: true;
-} {
-  if (actor.channel !== "WEBSITE" || !actor.steppedUp || !actor.websiteSessionToken) {
-    throw new CommerceChannelError("STEP_UP_REQUIRED");
-  }
+/**
+ * A normal website session is not proof of a fresh step-up. No separately
+ * verifiable customer step-up flow exists yet, so sensitive shared-channel
+ * mutations remain unavailable until one is implemented.
+ */
+export function requireWebsiteStepUp(actor: CommerceActor): never {
+  void actor;
+  throw new CommerceChannelError("STEP_UP_REQUIRED");
 }
 
 /** Read-only WhatsApp access is allowed only for explicit read capabilities. */

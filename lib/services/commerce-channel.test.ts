@@ -29,7 +29,7 @@ const context = {
 const actor: CommerceActor = {
   channel: "WHATSAPP", principalId: "principal-1", tenantId: "tenant-1",
   membershipId: "membership-1", buyerId: "buyer-1", context,
-  websiteSessionToken: null, whatsappSenderE164: "+254700000001", steppedUp: false,
+  websiteSessionToken: null, whatsappSenderE164: "+254700000001",
 };
 
 describe("shared commerce channel policy", () => {
@@ -50,9 +50,10 @@ describe("shared commerce channel policy", () => {
       .toThrow(CommerceChannelError);
   });
 
-  it("requires the website secure-session bridge for step-up", () => {
+  it("does not treat a normal or caller-constructed website session as step-up proof", () => {
     expect(() => requireWebsiteStepUp(actor)).toThrow(CommerceChannelError);
-    expect(() => requireWebsiteStepUp({ ...actor, channel: "WEBSITE", websiteSessionToken: "opaque", steppedUp: true })).not.toThrow();
+    expect(() => requireWebsiteStepUp({ ...actor, channel: "WEBSITE", websiteSessionToken: "opaque" }))
+      .toThrow(CommerceChannelError);
   });
 
   it("fails closed before querying when the shared channel flag is absent", async () => {

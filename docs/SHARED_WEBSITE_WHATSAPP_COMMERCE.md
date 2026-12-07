@@ -27,6 +27,8 @@ The website and official WhatsApp channel must use the same catalogue, cart, quo
 
 Consent is checked inside the same transaction as the read. Address-level opt-out always wins. Any `REVOKED` WhatsApp consent for the address, or missing `GRANTED` consent for the resolved buyer, fails closed. No outbound WhatsApp message is sent by these services.
 
+A valid website session is baseline authentication, not proof of a fresh step-up. `requireWebsiteStepUp` therefore fails closed until a separately verifiable customer reauthentication/step-up flow exists. Do not construct an actor from request data or treat `websiteSessionToken` alone as step-up evidence. The shared channel exposes no write operations; existing website write routes remain separately capability- and origin-guarded.
+
 ## Commands
 
 Deterministic, bounded commands only:

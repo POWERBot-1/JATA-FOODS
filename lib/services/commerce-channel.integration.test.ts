@@ -279,7 +279,9 @@ describe.skipIf(!enabled)("shared website/WhatsApp commerce channel on disposabl
   it("keeps website authorization as the baseline for the same read", async () => {
     process.env.SHARED_COMMERCE_CHANNELS_ENABLED = "true";
     const direct = await listBuyerMarketplaceProducts(db, { tenantId: ids.tenant, sessionToken: token, search: "rice" });
-    const viaChannel = await channelCatalogue(db, await resolveWebsiteCommerceActor(db, { sessionToken: token, tenantId: ids.tenant, capability: "CATALOGUE_READ" }), { search: "rice" });
+    const websiteActor = await resolveWebsiteCommerceActor(db, { sessionToken: token, tenantId: ids.tenant, capability: "CATALOGUE_READ" });
+    expect(() => requireWebsiteStepUp(websiteActor)).toThrow(CommerceChannelError);
+    const viaChannel = await channelCatalogue(db, websiteActor, { search: "rice" });
     expect(viaChannel).toEqual(direct);
     const cart = await getBuyerCart(db, token, ids.tenant);
     expect(cart).toEqual({ cartId: null, version: 0, lines: [] });
