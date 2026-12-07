@@ -53,10 +53,11 @@ export async function discoverCustomerOidcClient(): Promise<DiscoveredCustomerOi
 
 export async function createCustomerOidcAuthorizationUrl(
   discovered: DiscoveredCustomerOidcClient,
-  input: { state: string; nonce: string; codeVerifier: string },
+  input: { state: string; nonce: string; codeVerifier: string; mode?: "LOGIN" | "STEP_UP" },
 ): Promise<URL> {
   try {
     const codeChallenge = await oidc.calculatePKCECodeChallenge(input.codeVerifier);
+    const stepUp = input.mode === "STEP_UP";
     return oidc.buildAuthorizationUrl(discovered.client, {
       redirect_uri: discovered.settings.redirectUri,
       response_type: "code",
@@ -65,7 +66,8 @@ export async function createCustomerOidcAuthorizationUrl(
       nonce: input.nonce,
       code_challenge: codeChallenge,
       code_challenge_method: "S256",
-      max_age: "600",
+      max_age: stepUp ? "0" : "600",
+      ...(stepUp ? { prompt: "login" } : {}),
     });
   } catch {
     throw new CustomerOidcProviderUnavailableError();
@@ -81,15 +83,16 @@ export async function createCustomerOidcAuthorizationUrl(
 export async function verifyCustomerOidcAuthorizationResponse(
   discovered: DiscoveredCustomerOidcClient,
   currentUrl: URL,
-  input: { state: string; nonce: string; codeVerifier: string },
+  input: { state: string; nonce: string; codeVerifier: string; mode?: "LOGIN" | "STEP_UP" },
   now = new Date(),
 ): Promise<{ issuer: string; subject: string; authenticatedAt: Date }> {
   try {
+    const maxAge = input.mode === "STEP_UP" ? 300 : 600;
     const tokens = await oidc.authorizationCodeGrant(discovered.client, currentUrl, {
       expectedState: input.state,
       expectedNonce: input.nonce,
       pkceCodeVerifier: input.codeVerifier,
-      maxAge: 600,
+      maxAge,
       idTokenExpected: true,
     });
     const claims = tokens.claims();
@@ -100,7 +103,7 @@ export async function verifyCustomerOidcAuthorizationResponse(
         (claims.token_use !== undefined && claims.token_use !== "id") ||
         claims.iat > Math.floor(now.getTime() / 1000) + 60 ||
         claims.auth_time > Math.floor(now.getTime() / 1000) + 60 ||
-        now.getTime() - claims.auth_time * 1000 > 10 * 60 * 1000) {
+        now.getTime() - claims.auth_time * 1000 > maxAge * 1000) {
       throw new CustomerOidcProviderUnavailableError();
     }
     return {

@@ -1,5 +1,5 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
-import { lockBuyerAuthorization, BuyerAuthorizationRejectedError } from "./buyer-authorization-transaction";
+import { assertBuyerAuthorizationFresh, lockBuyerAuthorization, BuyerAuthorizationRejectedError, requireBuyerStepUp } from "./buyer-authorization-transaction";
 
 export class BuyerCartVersionConflictError extends Error {
   constructor() { super("Buyer cart changed; refresh before retrying"); this.name = "BuyerCartVersionConflictError"; }
@@ -128,6 +128,7 @@ export async function setBuyerCartLine(
   if (!input.productId || input.productId.length > 128) throw new BuyerCartInputError("A valid product is required");
   return db.$transaction(async (tx) => {
     const locked = await lockBuyerAuthorization(tx, sessionToken, input.tenantId, undefined, "CART_CHANGE");
+    await requireBuyerStepUp(tx, locked);
     const cart = await lockOrCreateCart(tx, {
       tenantId: locked.tenant.id, buyerId: locked.tenant.buyerId,
       principalId: locked.principal.id, membershipId: locked.membership.id,
@@ -153,6 +154,8 @@ export async function setBuyerCartLine(
       data: { version: { increment: 1 } },
     });
     if (updated.count !== 1) throw new BuyerCartVersionConflictError();
+    await assertBuyerAuthorizationFresh(tx, locked);
+    await requireBuyerStepUp(tx, locked);
     return { cartId: cart.id, version: cart.version + 1 };
   });
 }
@@ -165,6 +168,7 @@ export async function removeBuyerCartLine(
   if (!input.lineId || input.lineId.length > 128) throw new BuyerCartInputError("A valid cart line is required");
   return db.$transaction(async (tx) => {
     const locked = await lockBuyerAuthorization(tx, sessionToken, input.tenantId, undefined, "CART_CHANGE");
+    await requireBuyerStepUp(tx, locked);
     const cart = await tx.buyerCart.findFirst({
       where: { tenantId: locked.tenant.id, buyerId: locked.tenant.buyerId, principalId: locked.principal.id,
         membershipId: locked.membership.id, status: "ACTIVE" },
@@ -181,6 +185,8 @@ export async function removeBuyerCartLine(
       data: { version: { increment: 1 } },
     });
     if (updated.count !== 1) throw new BuyerCartVersionConflictError();
+    await assertBuyerAuthorizationFresh(tx, locked);
+    await requireBuyerStepUp(tx, locked);
     return { cartId: cart.id, version: rows[0].version + 1 };
   });
 }

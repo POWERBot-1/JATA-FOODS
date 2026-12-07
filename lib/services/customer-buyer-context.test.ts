@@ -10,6 +10,7 @@ function membership(overrides: Record<string, unknown> = {}) {
     suspendedAt: null,
     revokedAt: null,
     tenant: {
+      id: "tenant-1",
       status: "ACTIVE",
       buyer: {
         legalName: "Example Buyer Limited",
@@ -38,6 +39,7 @@ describe("customer buyer context", () => {
       orderBy: { createdAt: "asc" },
     }));
     expect(result).toEqual([{
+      tenantId: "tenant-1",
       buyerName: "Example Buyer Limited",
       tradingName: "Example Buyer",
       buyerStatus: "ACTIVE",

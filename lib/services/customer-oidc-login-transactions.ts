@@ -8,6 +8,8 @@ const AAD = Buffer.from("jata-customer-oidc-login:v1", "utf8");
 export interface CustomerOidcTransactionSecrets {
   nonce: string;
   codeVerifier: string;
+  purpose?: "LOGIN" | "STEP_UP";
+  sessionId?: string;
 }
 
 export interface CreatedCustomerOidcTransaction {
@@ -70,7 +72,10 @@ function decryptSecrets(value: string): CustomerOidcTransactionSecrets {
       throw new CustomerOidcTransactionRejectedError();
     }
     const secrets = parsed as CustomerOidcTransactionSecrets;
-    if (!TOKEN_PATTERN.test(secrets.nonce) || !TOKEN_PATTERN.test(secrets.codeVerifier)) {
+    if (!TOKEN_PATTERN.test(secrets.nonce) || !TOKEN_PATTERN.test(secrets.codeVerifier) ||
+        (secrets.purpose !== undefined && secrets.purpose !== "LOGIN" && secrets.purpose !== "STEP_UP") ||
+        (secrets.purpose === "STEP_UP" && (typeof secrets.sessionId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(secrets.sessionId))) ||
+        (secrets.purpose !== "STEP_UP" && secrets.sessionId !== undefined)) {
       throw new CustomerOidcTransactionRejectedError();
     }
     return secrets;
@@ -94,6 +99,9 @@ export async function createCustomerOidcLoginTransaction(
 ): Promise<CreatedCustomerOidcTransaction> {
   if (!TOKEN_PATTERN.test(input.state) || !TOKEN_PATTERN.test(input.browserBinding) ||
       !TOKEN_PATTERN.test(input.secrets.nonce) || !TOKEN_PATTERN.test(input.secrets.codeVerifier) ||
+      (input.secrets.purpose !== undefined && input.secrets.purpose !== "LOGIN" && input.secrets.purpose !== "STEP_UP") ||
+      (input.secrets.purpose === "STEP_UP" && (typeof input.secrets.sessionId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(input.secrets.sessionId))) ||
+      (input.secrets.purpose !== "STEP_UP" && input.secrets.sessionId !== undefined) ||
       !Number.isFinite(now.getTime())) {
     throw new CustomerOidcTransactionRejectedError();
   }

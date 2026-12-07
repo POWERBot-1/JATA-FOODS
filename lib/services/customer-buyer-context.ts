@@ -1,6 +1,7 @@
 import { PrismaClient } from "@/generated/prisma/client";
 
 export interface CustomerBuyerContext {
+  tenantId: string;
   buyerName: string;
   tradingName: string | null;
   buyerStatus: string;
@@ -34,6 +35,7 @@ export async function listCustomerBuyerContexts(
       revokedAt: true,
       tenant: {
         select: {
+          id: true,
           status: true,
           buyer: {
             select: {
@@ -57,6 +59,7 @@ export async function listCustomerBuyerContexts(
       membership.tenant.buyer.status === "ACTIVE";
 
     return {
+      tenantId: membership.tenant.id,
       buyerName: membership.tenant.buyer.legalName,
       tradingName: membership.tenant.buyer.tradingName,
       buyerStatus: membership.tenant.buyer.status,

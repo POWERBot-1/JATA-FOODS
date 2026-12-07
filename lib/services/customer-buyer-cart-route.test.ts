@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { CustomerStepUpRequiredError } from "./customer-step-up";
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -70,6 +71,17 @@ describe("customer cart route", () => {
     }));
     expect(response.status).toBe(400);
     expect(mocks.set).not.toHaveBeenCalled();
+  });
+
+  it("returns a dedicated response when a cart mutation needs secure reauthentication", async () => {
+    mocks.set.mockRejectedValueOnce(new CustomerStepUpRequiredError());
+    const response = await POST(new NextRequest("https://foods.example/api/customer/cart", {
+      method: "POST",
+      headers: { origin: "https://foods.example", cookie: "jata_customer_session=opaque-token", "content-type": "application/json" },
+      body: JSON.stringify({ tenantId: "tenant-1", productId: "product-1", quantity: 2, expectedVersion: 0 }),
+    }));
+    expect(response.status).toBe(428);
+    expect(await response.json()).toEqual({ error: "Recent customer reauthentication is required", code: "STEP_UP_REQUIRED" });
   });
 
   it("passes an explicitly versioned quantity replacement to the scoped service", async () => {

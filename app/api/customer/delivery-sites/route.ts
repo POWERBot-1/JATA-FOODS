@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { BuyerAuthorizationRejectedError } from "@/lib/services/buyer-authorization-transaction";
+import { CustomerStepUpRequiredError } from "@/lib/services/customer-step-up";
 import {
   BuyerDeliverySiteInputError,
   createBuyerDeliverySite,
@@ -18,6 +19,7 @@ function token(request: NextRequest) {
   return request.cookies.get(CUSTOMER_SESSION_COOKIE)?.value ?? "";
 }
 function errorResponse(error: unknown) {
+  if (error instanceof CustomerStepUpRequiredError) return json({ error: error.message, code: "STEP_UP_REQUIRED" }, 428);
   if (error instanceof BuyerDeliverySiteInputError) return json({ error: error.message }, 400);
   if (error instanceof BuyerAuthorizationRejectedError) return json({ error: "Buyer delivery-site access is not authorized" }, 403);
   return json({ error: "Buyer delivery sites are temporarily unavailable" }, 503);

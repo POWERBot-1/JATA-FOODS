@@ -3,6 +3,7 @@ import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import {
   assertBuyerAuthorizationFresh,
   lockBuyerAuthorization,
+  requireBuyerStepUp,
 } from "./buyer-authorization-transaction";
 import {
   BuyerQuoteRequestInputError,
@@ -117,6 +118,7 @@ export async function selectBuyerQuoteOffer(
         throw new BuyerQuoteOfferSelectionRejectedError("Supplier offer totals do not reconcile");
       }
 
+      await requireBuyerStepUp(tx, authorization);
       const selectionNumber = `JQS-${randomBytes(8).toString("hex").toUpperCase()}`;
       const selection = await tx.buyerQuoteOfferSelection.create({
         data: {
@@ -128,6 +130,7 @@ export async function selectBuyerQuoteOffer(
         select: { selectionNumber: true, status: true, currency: true, subtotal: true },
       });
       await assertBuyerAuthorizationFresh(tx, authorization);
+      await requireBuyerStepUp(tx, authorization);
       return { selectionNumber: selection.selectionNumber, status: "PENDING_REVIEW" as const,
         currency: "KES" as const, subtotal: selection.subtotal.toFixed(2), replayed: false };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });

@@ -9,6 +9,7 @@ const now = new Date("2026-12-01T12:00:00.000Z");
 const state = "s".repeat(43);
 const browserBinding = "b".repeat(43);
 const secrets = { nonce: "n".repeat(43), codeVerifier: "v".repeat(64) };
+const stepUpSecrets = { ...secrets, purpose: "STEP_UP" as const, sessionId: "session_1" };
 const encryptionKey = Buffer.alloc(32, 7).toString("base64url");
 
 function mockDb() {
@@ -46,6 +47,31 @@ describe("customer OIDC one-time login transactions", () => {
     expect(data.encryptedSecrets).toMatch(/^v1\./);
     expect(data.encryptedSecrets).not.toContain(secrets.nonce);
     expect(data.encryptedSecrets).not.toContain(secrets.codeVerifier);
+  });
+
+  it("round-trips step-up purpose and binds the transaction to the existing session", async () => {
+    vi.stubEnv("CUSTOMER_OIDC_TRANSACTION_ENCRYPTION_KEY", encryptionKey);
+    const { db, tx } = mockDb();
+    await createCustomerOidcLoginTransaction(db as never, {
+      state, browserBinding, secrets: stepUpSecrets,
+    }, now);
+    const encrypted = db.customerOidcLoginTransaction.create.mock.calls[0][0].data.encryptedSecrets;
+    expect(encrypted).not.toContain("STEP_UP");
+    expect(encrypted).not.toContain("session_1");
+    tx.customerOidcLoginTransaction.findUnique.mockResolvedValue({ encryptedSecrets: encrypted });
+    await expect(consumeCustomerOidcLoginTransaction(db as never, { state, browserBinding }, now))
+      .resolves.toEqual(stepUpSecrets);
+  });
+
+  it("rejects a step-up transaction without a bound session and a login with a session binding", async () => {
+    vi.stubEnv("CUSTOMER_OIDC_TRANSACTION_ENCRYPTION_KEY", encryptionKey);
+    const { db } = mockDb();
+    await expect(createCustomerOidcLoginTransaction(db as never, {
+      state, browserBinding, secrets: { ...secrets, purpose: "STEP_UP", sessionId: undefined },
+    }, now)).rejects.toBeInstanceOf(CustomerOidcTransactionRejectedError);
+    await expect(createCustomerOidcLoginTransaction(db as never, {
+      state, browserBinding, secrets: { ...secrets, sessionId: "session_1" },
+    }, now)).rejects.toBeInstanceOf(CustomerOidcTransactionRejectedError);
   });
 
   it("atomically consumes a browser-bound unexpired transaction and decrypts its secrets", async () => {

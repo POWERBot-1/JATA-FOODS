@@ -1,6 +1,7 @@
 import { Prisma } from "@/generated/prisma/client";
 import { hashCommerceSessionToken, isCommerceSessionToken } from "./commerce-session-crypto";
 import { BUYER_CAPABILITIES, type BuyerAuthorization, type BuyerAuthorizationContext, type BuyerCapability } from "./buyer-authorization";
+import { CustomerStepUpRequiredError, isCustomerStepUpFresh } from "./customer-step-up";
 
 /** No caller-provided role, principal, tenant or cached capability grants authority. */
 export class BuyerAuthorizationRejectedError extends Error {
@@ -156,6 +157,13 @@ export async function assertBuyerAuthorizationFresh(tx: Prisma.TransactionClient
       ("membership" in locked && locked.membership.expiresAt && locked.membership.expiresAt <= now)) {
     throw new BuyerAuthorizationRejectedError();
   }
+  return now;
+}
+
+/** Require an actually reauthenticated session while its row lock is held. */
+export async function requireBuyerStepUp(tx: Prisma.TransactionClient, locked: LockedBuyer): Promise<Date> {
+  const now = await databaseNow(tx);
+  if (!isCustomerStepUpFresh(locked.session.authenticatedAt, now)) throw new CustomerStepUpRequiredError();
   return now;
 }
 

@@ -134,6 +134,32 @@ describe("customer OIDC client", () => {
     expect(url.origin).toBe(new URL(authorizationEndpoint).origin);
   });
 
+  it("requests fresh provider authentication for step-up and enforces the shorter auth_time bound", async () => {
+    const discovered = await discoverCustomerOidcClient();
+    await createCustomerOidcAuthorizationUrl(discovered, { state, nonce, codeVerifier, mode: "STEP_UP" });
+    expect(mocks.buildAuthorizationUrl).toHaveBeenCalledWith(client, expect.objectContaining({
+      state, nonce, max_age: "0", prompt: "login",
+    }));
+    const result = await verifyCustomerOidcAuthorizationResponse(
+      discovered,
+      new URL(`${redirectUri}?code=authorization-code&state=${state}`),
+      { state, nonce, codeVerifier, mode: "STEP_UP" },
+      now,
+    );
+    expect(mocks.authorizationCodeGrant).toHaveBeenCalledWith(client, expect.any(URL), expect.objectContaining({ maxAge: 300 }));
+    expect(result.authenticatedAt).toEqual(new Date((Math.floor(now.getTime() / 1000) - 120) * 1000));
+    const nowSeconds = Math.floor(now.getTime() / 1000);
+    mocks.authorizationCodeGrant.mockResolvedValueOnce({ claims: () => ({
+      iss: issuer, sub: "immutable-subject-123", auth_time: nowSeconds - 301, iat: nowSeconds - 60,
+    }) });
+    await expect(verifyCustomerOidcAuthorizationResponse(
+      discovered,
+      new URL(`${redirectUri}?code=stale-code&state=${state}`),
+      { state, nonce, codeVerifier, mode: "STEP_UP" },
+      now,
+    )).rejects.toThrow();
+  });
+
   it("requires the library to validate state, nonce, PKCE, ID token and recent auth_time", async () => {
     const discovered = await discoverCustomerOidcClient();
     const result = await verifyCustomerOidcAuthorizationResponse(

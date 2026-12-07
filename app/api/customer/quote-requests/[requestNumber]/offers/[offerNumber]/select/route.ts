@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { BuyerAuthorizationRejectedError } from "@/lib/services/buyer-authorization-transaction";
+import { CustomerStepUpRequiredError } from "@/lib/services/customer-step-up";
 import {
   BuyerQuoteRequestInputError,
   BuyerQuoteRequestNotFoundError,
@@ -38,6 +39,7 @@ export async function POST(
     const result = await selectBuyerQuoteOffer(db, sessionToken, { tenantId, requestNumber, offerNumber });
     return json({ selected: true, ...result }, result.replayed ? 200 : 202);
   } catch (error) {
+    if (error instanceof CustomerStepUpRequiredError) return json({ selected: false, error: "step_up_required", code: "STEP_UP_REQUIRED" }, 428);
     if (error instanceof BuyerQuoteRequestInputError) return json({ selected: false, error: "invalid_request" }, 400);
     if (error instanceof BuyerQuoteRequestNotFoundError) return json({ selected: false, error: "quote_request_not_found" }, 404);
     if (error instanceof BuyerAuthorizationRejectedError) return json({ selected: false, error: "not_authorized" }, 403);

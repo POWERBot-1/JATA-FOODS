@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { CUSTOMER_SESSION_COOKIE, hasCustomerJsonContentType, hasTrustedCustomerOrigin, readCustomerJson } from "@/lib/services/customer-http-auth";
 import { BuyerAuthorizationRejectedError } from "@/lib/services/buyer-authorization-transaction";
+import { CustomerStepUpRequiredError } from "@/lib/services/customer-step-up";
 import {
   BuyerCartInputError,
   BuyerCartProductUnavailableError,
@@ -21,6 +22,7 @@ function json(body: unknown, status = 200) {
   });
 }
 function errorResponse(error: unknown) {
+  if (error instanceof CustomerStepUpRequiredError) return json({ error: error.message, code: "STEP_UP_REQUIRED" }, 428);
   if (error instanceof BuyerCartInputError) return json({ error: error.message }, 400);
   if (error instanceof BuyerCartVersionConflictError) return json({ error: error.message, code: "CART_VERSION_CONFLICT" }, 409);
   if (error instanceof BuyerCartProductUnavailableError) return json({ error: error.message, code: "PRODUCT_UNAVAILABLE" }, 422);

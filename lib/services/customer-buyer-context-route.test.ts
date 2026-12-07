@@ -42,6 +42,7 @@ describe("customer buyer context route", () => {
       assurance: "OIDC_VERIFIED",
     });
     mocks.list.mockResolvedValue([{
+      tenantId: "tenant-1",
       buyerName: "Example Buyer Limited",
       tradingName: "Example Buyer",
       buyerStatus: "ACTIVE",
@@ -60,6 +61,7 @@ describe("customer buyer context route", () => {
     expect(await response.json()).toEqual({
       authenticated: true,
       buyers: [{
+        tenantId: "tenant-1",
         buyerName: "Example Buyer Limited",
         tradingName: "Example Buyer",
         buyerStatus: "ACTIVE",

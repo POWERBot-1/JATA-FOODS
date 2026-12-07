@@ -42,6 +42,7 @@ describe("customer session HTTP lifecycle", () => {
     mocks.resolve.mockResolvedValue({
       id: "internal-session-id",
       principalId: "internal-principal-id",
+      authenticatedAt: new Date(),
       expiresAt: new Date("2026-12-02T10:00:00.000Z"),
       assurance: "OIDC_VERIFIED",
     });
@@ -55,8 +56,24 @@ describe("customer session HTTP lifecycle", () => {
       authenticated: true,
       expiresAt: "2026-12-02T10:00:00.000Z",
       assurance: "OIDC_VERIFIED",
+      stepUpSatisfied: true,
     });
     expect(JSON.stringify(body)).not.toContain("principalId");
+  });
+
+  it("reports step-up as unsatisfied when the provider authentication is stale", async () => {
+    mocks.resolve.mockResolvedValue({
+      id: "internal-session-id",
+      principalId: "internal-principal-id",
+      authenticatedAt: new Date(Date.now() - 5 * 60 * 1000 - 1),
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      assurance: "OIDC_VERIFIED",
+    });
+    const response = await GET(new NextRequest("https://foods.example/api/customer/session", {
+      headers: { cookie: "jata_customer_session=opaque-token" },
+    }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ authenticated: true, stepUpSatisfied: false });
   });
 
   it("fails closed when session storage is unavailable", async () => {

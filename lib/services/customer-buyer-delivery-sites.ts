@@ -1,5 +1,5 @@
 import { PrismaClient } from "@/generated/prisma/client";
-import { assertBuyerAuthorizationFresh, lockBuyerAuthorization } from "./buyer-authorization-transaction";
+import { assertBuyerAuthorizationFresh, lockBuyerAuthorization, requireBuyerStepUp } from "./buyer-authorization-transaction";
 
 export class BuyerDeliverySiteInputError extends Error {
   constructor(message: string) { super(message); this.name = "BuyerDeliverySiteInputError"; }
@@ -74,11 +74,13 @@ export async function createBuyerDeliverySite(
   const data = validateBuyerDeliverySiteInput(input);
   return db.$transaction(async (tx) => {
     const authorization = await lockBuyerAuthorization(tx, sessionToken, tenantId, undefined, "SITE_MANAGE");
+    await requireBuyerStepUp(tx, authorization);
     const site = await tx.deliverySite.create({
       data: { ...data, buyerId: authorization.tenant.buyerId },
       select: siteSelect,
     });
     await assertBuyerAuthorizationFresh(tx, authorization);
+    await requireBuyerStepUp(tx, authorization);
     return {
       ...site,
       latitude: site.latitude?.toString() ?? null,

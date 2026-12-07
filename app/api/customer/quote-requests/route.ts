@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { BuyerAuthorizationRejectedError } from "@/lib/services/buyer-authorization-transaction";
+import { CustomerStepUpRequiredError } from "@/lib/services/customer-step-up";
 import {
   BuyerQuoteRequestCartUnavailableError,
   BuyerQuoteRequestIdempotencyConflictError,
@@ -19,6 +20,7 @@ function json(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
 }
 function errorResponse(error: unknown) {
+  if (error instanceof CustomerStepUpRequiredError) return json({ error: error.message, code: "STEP_UP_REQUIRED" }, 428);
   if (error instanceof BuyerQuoteRequestInputError) return json({ error: error.message }, 400);
   if (error instanceof BuyerQuoteRequestVersionConflictError) return json({ error: error.message, code: "CART_VERSION_CONFLICT" }, 409);
   if (error instanceof BuyerQuoteRequestIdempotencyConflictError) return json({ error: error.message, code: "IDEMPOTENCY_CONFLICT" }, 409);

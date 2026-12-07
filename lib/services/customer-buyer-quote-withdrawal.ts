@@ -1,5 +1,5 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
-import { assertBuyerAuthorizationFresh, lockBuyerAuthorization } from "./buyer-authorization-transaction";
+import { assertBuyerAuthorizationFresh, lockBuyerAuthorization, requireBuyerStepUp } from "./buyer-authorization-transaction";
 
 export class BuyerQuoteWithdrawalUnavailableError extends Error {
   constructor() { super("This quote request can no longer be withdrawn"); this.name = "BuyerQuoteWithdrawalUnavailableError"; }
@@ -45,6 +45,7 @@ export async function withdrawBuyerQuoteRequest(
       return { requestNumber: request.requestNumber, status: "WITHDRAWN", replayed: true };
     }
     if (!canWithdrawBuyerQuoteRequest(request.status)) throw new BuyerQuoteWithdrawalUnavailableError();
+    await requireBuyerStepUp(tx, authorization);
 
     await tx.buyerQuoteRequest.update({
       where: { id: request.id },
@@ -52,6 +53,7 @@ export async function withdrawBuyerQuoteRequest(
       select: { id: true },
     });
     await assertBuyerAuthorizationFresh(tx, authorization);
+    await requireBuyerStepUp(tx, authorization);
     return { requestNumber: request.requestNumber, status: "WITHDRAWN", replayed: false };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 }

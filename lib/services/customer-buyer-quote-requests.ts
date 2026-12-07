@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
-import { BuyerAuthorizationRejectedError, assertBuyerAuthorizationFresh, lockBuyerAuthorization } from "./buyer-authorization-transaction";
+import { BuyerAuthorizationRejectedError, assertBuyerAuthorizationFresh, lockBuyerAuthorization, requireBuyerStepUp } from "./buyer-authorization-transaction";
 
 export class BuyerQuoteRequestNotFoundError extends Error {
   constructor() { super("Quote request not found"); this.name = "BuyerQuoteRequestNotFoundError"; }
@@ -157,6 +157,7 @@ export async function createBuyerQuoteRequest(
       });
     }
     if (subtotal.gt("9999999999.99")) throw new BuyerQuoteRequestInputError("Cart value exceeds the supported quote request limit");
+    await requireBuyerStepUp(tx, authorization);
 
     const request = await tx.buyerQuoteRequest.create({
       data: {
@@ -175,6 +176,8 @@ export async function createBuyerQuoteRequest(
       },
       select: { requestNumber: true, status: true, currency: true, observedSubtotal: true },
     });
+    await assertBuyerAuthorizationFresh(tx, authorization);
+    await requireBuyerStepUp(tx, authorization);
     return {
       requestNumber: request.requestNumber,
       status: request.status,
