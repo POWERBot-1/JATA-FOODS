@@ -4,6 +4,7 @@ import {
   hashCommerceSessionToken,
   isCommerceSessionToken,
 } from "./commerce-session-crypto";
+import { CUSTOMER_STEP_UP_MAX_AGE_MS, CustomerStepUpRequiredError, isCustomerStepUpFresh } from "./customer-step-up";
 
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 
@@ -12,7 +13,9 @@ export interface VerifiedCommerceIdentity {
   issuer: string;
   subject: string;
   verifiedAt: Date;
-  assurance: "PASSWORDLESS_VERIFIED" | "MFA_VERIFIED" | "PHISHING_RESISTANT";
+  assurance: "PASSWORDLESS_VERIFIED" | "MFA_VERIFIED" | "PHISHING_RESISTANT" | "OIDC_VERIFIED";
+  /** Actual provider authentication time; verifiedAt remains the server verification time. */
+  authenticatedAt?: Date;
 }
 
 export interface IssuedCommerceSession {
@@ -35,7 +38,10 @@ export async function issueCommerceSession(
   now = new Date(),
 ): Promise<IssuedCommerceSession> {
   if (!identity.issuer.trim() || !identity.subject.trim() ||
-      !Number.isFinite(identity.verifiedAt.getTime()) || identity.verifiedAt > now) {
+      !Number.isFinite(identity.verifiedAt.getTime()) || identity.verifiedAt > now ||
+      (identity.authenticatedAt !== undefined &&
+        (!Number.isFinite(identity.authenticatedAt.getTime()) || identity.authenticatedAt > now ||
+          now.getTime() - identity.authenticatedAt.getTime() > 10 * 60 * 1000))) {
     throw new Error("A valid verified identity assertion is required");
   }
 
@@ -63,7 +69,7 @@ export async function issueCommerceSession(
         principalId: mapping.principalId,
         tokenHash: hashCommerceSessionToken(token),
         assurance: identity.assurance,
-        authenticatedAt: identity.verifiedAt,
+        authenticatedAt: identity.authenticatedAt ?? identity.verifiedAt,
         expiresAt,
       },
       select: { principalId: true },
@@ -73,11 +79,100 @@ export async function issueCommerceSession(
   return { token, expiresAt, principalId: session.principalId };
 }
 
+export interface VerifiedCommerceStepUp {
+  /** Exact issuer and subject from a cryptographically verified OIDC response. */
+  issuer: string;
+  subject: string;
+  authenticatedAt: Date;
+}
+
+/**
+ * Refresh the authentication time on the already-presented customer session
+ * only after a one-shot OIDC max_age=0/prompt=login transaction has verified the
+ * same immutable issuer/subject. The callback supplies no principal or tenant
+ * authority; both are re-read and locked here.
+ */
+export async function completeCommerceSessionStepUp(
+  db: PrismaClient,
+  input: { sessionId: string; sessionToken: string; identity: VerifiedCommerceStepUp },
+  now = new Date(),
+): Promise<{ expiresAt: Date; authenticatedAt: Date }> {
+  if (!input.sessionId || input.sessionId.length > 128 || !isCommerceSessionToken(input.sessionToken) ||
+      !input.identity.issuer.trim() || input.identity.issuer.length > 2048 ||
+      !input.identity.subject.trim() || input.identity.subject.length > 2048 ||
+      !Number.isFinite(input.identity.authenticatedAt.getTime()) || !Number.isFinite(now.getTime())) {
+    throw new CustomerStepUpRequiredError();
+  }
+  const tokenHash = hashCommerceSessionToken(input.sessionToken);
+  try {
+    return await db.$transaction(async (tx) => {
+      const [session] = await tx.$queryRaw<Array<{
+        id: string; principalId: string; authenticatedAt: Date; expiresAt: Date;
+        revokedAt: Date | null; rotatedAt: Date | null;
+      }>>`
+        SELECT id, "principalId", "authenticatedAt", "expiresAt", "revokedAt", "rotatedAt"
+        FROM "CommerceSession"
+        WHERE id = ${input.sessionId} AND "tokenHash" = ${tokenHash}
+        FOR UPDATE`;
+      if (!session) throw new CustomerStepUpRequiredError();
+
+      const [principal] = await tx.$queryRaw<Array<{
+        id: string; kind: string; status: string; revokedAt: Date | null; suspendedAt: Date | null;
+      }>>`
+        SELECT id, kind::text AS kind, status::text AS status, "revokedAt", "suspendedAt"
+        FROM "CommercePrincipal" WHERE id = ${session.principalId} FOR SHARE`;
+      const [identity] = await tx.$queryRaw<Array<{ principalId: string; verifiedAt: Date }>>`
+        SELECT "principalId", "verifiedAt" FROM "CommerceExternalIdentity"
+        WHERE issuer = ${input.identity.issuer} AND subject = ${input.identity.subject}
+        FOR SHARE`;
+      const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
+      const checkedAt = clock?.now;
+      if (!checkedAt || !Number.isFinite(checkedAt.getTime()) ||
+          !principal || principal.id !== session.principalId || principal.kind !== "CUSTOMER" ||
+          principal.status !== "ACTIVE" || principal.revokedAt || principal.suspendedAt ||
+          !identity || identity.principalId !== principal.id || identity.verifiedAt > checkedAt ||
+          session.revokedAt || session.rotatedAt || session.authenticatedAt > checkedAt || session.expiresAt <= checkedAt ||
+          input.identity.authenticatedAt < session.authenticatedAt ||
+          input.identity.authenticatedAt.getTime() > checkedAt.getTime() + 60_000 ||
+          !isCustomerStepUpFresh(input.identity.authenticatedAt, checkedAt)) {
+        throw new CustomerStepUpRequiredError();
+      }
+
+      const updated = await tx.commerceSession.updateMany({
+        where: {
+          id: session.id,
+          tokenHash,
+          principalId: principal.id,
+          revokedAt: null,
+          rotatedAt: null,
+          expiresAt: { gt: checkedAt },
+          authenticatedAt: session.authenticatedAt,
+        },
+        data: { authenticatedAt: input.identity.authenticatedAt },
+      });
+      if (updated.count !== 1) throw new CustomerStepUpRequiredError();
+      await tx.auditEvent.create({ data: {
+        action: "CUSTOMER_STEP_UP_COMPLETED",
+        entityType: "CommercePrincipal",
+        entityId: principal.id,
+        metadata: { method: "OIDC", maxAgeSeconds: Math.floor(CUSTOMER_STEP_UP_MAX_AGE_MS / 1000) },
+        createdAt: checkedAt,
+      } });
+      return { expiresAt: session.expiresAt, authenticatedAt: input.identity.authenticatedAt };
+    }, { maxWait: 5000, timeout: 20_000 });
+  } catch (error) {
+    if (error instanceof CustomerStepUpRequiredError) throw error;
+    // Database/provider state is not surfaced to the browser as a success.
+    throw new CustomerStepUpRequiredError();
+  }
+}
+
 export interface ResolvedCommerceSession {
   id: string;
   principalId: string;
+  authenticatedAt: Date;
   expiresAt: Date;
-  assurance: "PASSWORDLESS_VERIFIED" | "MFA_VERIFIED" | "PHISHING_RESISTANT";
+  assurance: "PASSWORDLESS_VERIFIED" | "MFA_VERIFIED" | "PHISHING_RESISTANT" | "OIDC_VERIFIED";
 }
 
 /** Resolve a bearer token server-side; callers must read it from a secure HttpOnly cookie. */
@@ -109,6 +204,7 @@ export async function resolveCommerceSession(
   return {
     id: session.id,
     principalId: session.principalId,
+    authenticatedAt: session.authenticatedAt,
     expiresAt: session.expiresAt,
     assurance: session.assurance,
   };

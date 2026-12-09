@@ -2,14 +2,14 @@
 
 **Status:** Draft engineering control; not an approval to connect or change a persistent database.  
 **Repository:** `POWERBot-1/JATA-FOODS`  
-**Snapshot:** 2026-11-29
+**Snapshot:** 2026-12-02
 
 ## 1. Verified starting point
 
 - The integrated Prisma schema is `prisma/schema.prisma`.
-- Prisma configuration reads `DATABASE_URL`.
-- The integrated tree has no checked-in `prisma/migrations/` history.
-- CI currently runs Prisma validation/generation and `prisma db push` against an ephemeral PostgreSQL test database. This validates schema compatibility and application tests; it is not a deployable production migration history.
+- `prisma.config.ts` adds a datasource URL only when `DATABASE_URL` is present; the checked-in config does not call Prisma's throwing `env("DATABASE_URL")` helper. `npm run build` runs Prisma client generation and Next.js build. Runtime database-backed features still require a valid `DATABASE_URL`.
+- The repository contains six checked-in `prisma/migrations/*/migration.sql` files, but no `migration_lock.toml`. Their presence does not prove any persistent database applied them or establish a production baseline.
+- CI currently runs Prisma validation/generation and `prisma db push` against an ephemeral PostgreSQL test database. This validates schema compatibility and application tests; it does not rehearse `prisma migrate deploy` or establish production migration state.
 - No production database has been inspected or migrated as part of consolidation. The presence, contents and current schema of any persistent JATA FOODS database are therefore **unknown**.
 
 **Non-negotiable:** Never point CI's `prisma db push`, `prisma migrate dev`, reset, seed, or destructive test setup at staging or production. Do not infer that a database is empty.
@@ -18,11 +18,11 @@
 
 Adopt versioned Prisma migrations as the only persistent-environment schema change mechanism.
 
-1. Treat the current integrated schema as the proposed initial application schema, not as proof of an existing database schema.
+1. Treat the current integrated schema as the proposed application schema, not as proof of an existing database schema. First reconcile the six checked-in partial migrations into a coherent, reviewed history. Do not treat them as a bootstrap or mechanically add a full-schema initial migration beside them; that can duplicate their objects and does not establish their historical baseline.
 2. Determine whether each target database is genuinely empty or already contains data/schema before choosing a baseline procedure.
-3. For a genuinely empty disposable database, generate an initial migration from the reviewed schema using the Prisma CLI version pinned in the lockfile. Review the SQL manually for table/enum/index/constraint creation, referential actions, defaults and PostgreSQL-specific behavior.
+3. For a genuinely empty disposable database, create a coherent complete migration chain from the reviewed schema using the Prisma CLI version pinned in the lockfile, with a PostgreSQL `migration_lock.toml`. Review SQL manually for table/enum/index/constraint creation, referential actions, defaults and PostgreSQL-specific behavior. Apply the exact chain to a second fresh disposable database using `prisma migrate deploy` before accepting it.
 4. For any pre-existing database, first take a verified backup and produce a schema diff against the proposed baseline. Reconcile every difference and preserve data. A baseline/adoption operation must be separately reviewed; never run an initial create-all migration against an existing schema.
-5. Commit migration SQL and migration metadata. CI must apply migrations to a fresh disposable PostgreSQL database and run the full test suite. Add an upgrade test from the prior accepted migration once a persistent staging baseline exists.
+5. Commit the coherent migration SQL and metadata. CI must apply migrations to a fresh disposable PostgreSQL database with `prisma migrate deploy` and run the full test suite; `prisma db push` is schema validation only, not migration CI. Add an upgrade test from the prior accepted migration once a persistent staging baseline exists.
 6. Persistent environments use only the reviewed deploy-migrations command, never schema push or development migration commands.
 
 No migration SQL is generated or applied by this document.
@@ -82,7 +82,8 @@ During execution, capture pre/post migration checks, migration history, applicat
 
 ## 7. Current blockers and separate schema review
 
-- **BLOCKED:** No versioned migration history is present in the integrated tree.
+- **BLOCKED:** Six migration SQL files are checked in, but they are not a complete deployable history. The first four add buyer cart/quote/offer tables that reference pre-existing core tables; `20261202020000_procurement_review_capability` alters the pre-existing `StaffCommerceCapability` enum; the final procurement-decision migration extends another enum and adds a table. There is no initial baseline migration or `prisma/migrations/migration_lock.toml`. They cannot safely initialize an empty database, and their application status against any existing database is unknown.
+- **NOT TESTED:** CI uses `prisma db push` on a disposable PostgreSQL database; that does not execute or validate these SQL migrations with `prisma migrate deploy`.
 - **NOT TESTED:** No staging database identity, baseline diff, migration rehearsal, backup restore or recovery objective is evidenced.
 - **NOT TESTED:** No production database has been inspected; do not assume it exists or is empty.
 - **Separate design review required:** The current schema has a `Payment` state record but no explicit append-only provider-event/reconciliation ledger model in this schema snapshot. Inventory movements exist, but reservation/allocation invariants and FEFO behavior require service-level review. These are domain acceptance gaps, not solved by creating migrations.

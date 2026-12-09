@@ -1,0 +1,193 @@
+import { createHash, randomUUID } from "node:crypto";
+import { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { assertStaffAuthorizationFresh, lockStaffAuthorization, StaffAuthorization } from "./staff-authorization-transaction";
+
+export type ProcurementReviewDecision = "APPROVED" | "REJECTED";
+export const PROCUREMENT_REVIEW_POLICY_VERSION = "2026-12-02.1";
+const AVAILABILITY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const REASON_CODES = new Set([
+  "PRICE_AND_TERMS_ACCEPTABLE", "SUPPLIER_COMPLIANCE_VERIFIED", "INCOMPLETE_OFFER",
+  "SUPPLIER_COMPLIANCE_FAILURE", "PRICE_OR_QUANTITY_MISMATCH", "AVAILABILITY_UNVERIFIED", "OTHER",
+]);
+
+export interface ProcurementReviewInput {
+  authorization: StaffAuthorization;
+  selectionId: string;
+  decision: ProcurementReviewDecision;
+  reasonCode: string;
+  explanation?: string;
+}
+
+export class ProcurementReviewRejectedError extends Error {
+  constructor(readonly code: "UNAVAILABLE" | "CONFLICT" | "INVALID") {
+    super("Procurement review could not be completed");
+    this.name = "ProcurementReviewRejectedError";
+  }
+}
+
+function money(value: Prisma.Decimal): Prisma.Decimal {
+  return new Prisma.Decimal(value.toString());
+}
+
+function hashSnapshot(value: unknown): string {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+function normalizeSnapshot(selection: {
+  id: string; requestId: string; offerId: string; tenantId: string; buyerId: string;
+  currency: string; subtotal: Prisma.Decimal; selectedAt: Date;
+  request: { status: string; currency: string; lines: Array<{ productId: string; productName: string; productSku: string; quantity: Prisma.Decimal; currency: string }> };
+  offer: { status: string; currency: string; subtotal: Prisma.Decimal; validUntil: Date; supplierId: string;
+    supplier: { status: string; foodSafetyVerified: boolean; foodSafetyEvidenceRef: string | null; foodSafetyVerifiedAt: Date | null; foodSafetyValidUntil: Date | null };
+    lines: Array<{ productId: string; productName: string; productSku: string; quantity: Prisma.Decimal; unitPrice: Prisma.Decimal; lineTotal: Prisma.Decimal; minimumOrderQty: Prisma.Decimal; availableQuantity: Prisma.Decimal; currency: string; leadTimeHours: number | null;
+      supplierProduct: { available: boolean; availableQuantity: Prisma.Decimal; minimumOrderQty: Prisma.Decimal; currency: string; coldChainCapable: boolean; lastAvailabilityConfirmedAt: Date | null; priceValidUntil: Date | null };
+      product: { requiresColdChain: boolean; status: string };
+    }>;
+  };
+}) {
+  return {
+    selection: { id: selection.id, requestId: selection.requestId, offerId: selection.offerId,
+      tenantId: selection.tenantId, buyerId: selection.buyerId, currency: selection.currency,
+      subtotal: selection.subtotal.toString(), selectedAt: selection.selectedAt.toISOString() },
+    request: { status: selection.request.status, currency: selection.request.currency,
+      lines: selection.request.lines.map((line) => ({ productId: line.productId, productName: line.productName,
+        productSku: line.productSku, quantity: line.quantity.toString(), currency: line.currency }))
+        .sort((a,b) => a.productId.localeCompare(b.productId)) },
+    offer: { status: selection.offer.status, currency: selection.offer.currency,
+      subtotal: selection.offer.subtotal.toString(), validUntil: selection.offer.validUntil.toISOString(),
+      supplierId: selection.offer.supplierId, supplier: selection.offer.supplier,
+      lines: selection.offer.lines.map((line) => ({ productId: line.productId, productName: line.productName,
+        productSku: line.productSku, quantity: line.quantity.toString(), unitPrice: line.unitPrice.toString(),
+        lineTotal: line.lineTotal.toString(), minimumOrderQty: line.minimumOrderQty.toString(),
+        availableQuantity: line.availableQuantity.toString(), currency: line.currency, leadTimeHours: line.leadTimeHours,
+        supplierProduct: { available: line.supplierProduct.available,
+          availableQuantity: line.supplierProduct.availableQuantity.toString(),
+          minimumOrderQty: line.supplierProduct.minimumOrderQty.toString(),
+          currency: line.supplierProduct.currency, coldChainCapable: line.supplierProduct.coldChainCapable,
+          lastAvailabilityConfirmedAt: line.supplierProduct.lastAvailabilityConfirmedAt?.toISOString() ?? null,
+          priceValidUntil: line.supplierProduct.priceValidUntil?.toISOString() ?? null },
+        requiresColdChain: line.product.requiresColdChain }))
+        .sort((a,b) => a.productId.localeCompare(b.productId)) },
+  };
+}
+
+export async function decideBuyerQuoteOffer(
+  db: PrismaClient,
+  input: ProcurementReviewInput,
+): Promise<{ decisionId: string; decisionNumber: string; decision: ProcurementReviewDecision;
+  selectionId: string; decidedAt: Date; snapshotHash: string; idempotent: boolean }> {
+  if (!input || !input.selectionId || !["APPROVED", "REJECTED"].includes(input.decision) ||
+      !REASON_CODES.has(input.reasonCode) ||
+      (input.explanation !== undefined && (typeof input.explanation !== "string" || input.explanation.length > 500))) {
+    throw new ProcurementReviewRejectedError("INVALID");
+  }
+
+  try {
+    return await db.$transaction(async (tx) => {
+      const actor = await lockStaffAuthorization(tx, input.authorization, "PROCUREMENT_REVIEW");
+      const [locked] = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "BuyerQuoteOfferSelection" WHERE id = ${input.selectionId} FOR UPDATE
+      `;
+      if (!locked) throw new ProcurementReviewRejectedError("UNAVAILABLE");
+
+      const selection = await tx.buyerQuoteOfferSelection.findUnique({
+        where: { id: input.selectionId },
+        include: {
+          request: { include: { lines: true } },
+          offer: { include: { supplier: true, lines: { include: { supplierProduct: true, product: true } } } },
+        },
+      });
+      if (!selection) throw new ProcurementReviewRejectedError("UNAVAILABLE");
+
+      const existing = await tx.procurementReviewDecision.findUnique({ where: { selectionId: selection.id } });
+      if (existing) {
+        if (existing.decision === input.decision && existing.reasonCode === input.reasonCode &&
+            (existing.explanation ?? "") === (input.explanation ?? "")) {
+          return { decisionId: existing.id, decisionNumber: existing.decisionNumber, decision: existing.decision,
+            selectionId: selection.id, decidedAt: existing.decidedAt, snapshotHash: existing.snapshotHash, idempotent: true };
+        }
+        throw new ProcurementReviewRejectedError("CONFLICT");
+      }
+      if (selection.status !== "PENDING_REVIEW" || selection.requestId !== selection.request.id ||
+          selection.offerId !== selection.offer.id || selection.offer.requestId !== selection.requestId ||
+          selection.offer.supplier.status !== "APPROVED" || !selection.offer.supplier.foodSafetyVerified ||
+          !selection.offer.supplier.foodSafetyEvidenceRef || !selection.offer.supplier.foodSafetyVerifiedAt || !selection.offer.supplier.foodSafetyValidUntil) {
+        throw new ProcurementReviewRejectedError("UNAVAILABLE");
+      }
+
+      const decidedAt = await assertStaffAuthorizationFresh(tx, actor);
+      const offer = selection.offer;
+      const supplier = offer.supplier;
+      if (offer.status !== "SUBMITTED" || offer.validUntil <= decidedAt ||
+          !supplier.foodSafetyVerifiedAt || !supplier.foodSafetyValidUntil ||
+          supplier.foodSafetyVerifiedAt > decidedAt || supplier.foodSafetyValidUntil <= decidedAt ||
+          offer.currency !== "KES" || selection.currency !== "KES" || selection.request.currency !== "KES" ||
+          selection.request.status === "WITHDRAWN" || selection.request.status === "CLOSED") {
+        throw new ProcurementReviewRejectedError("UNAVAILABLE");
+      }
+
+      const requested = new Map(selection.request.lines.map((line) => [line.productId, line]));
+      const offered = new Map(offer.lines.map((line) => [line.productId, line]));
+      if (requested.size === 0 || requested.size !== offered.size) throw new ProcurementReviewRejectedError("UNAVAILABLE");
+      let computedSubtotal = new Prisma.Decimal(0);
+      for (const [productId, requestLine] of requested) {
+        const line = offered.get(productId);
+        if (!line || requestLine.currency !== "KES" || line.currency !== "KES" || line.supplierProduct.currency !== "KES" ||
+            line.productName !== requestLine.productName || line.productSku !== requestLine.productSku || line.product.status !== "ACTIVE" ||
+            !money(line.quantity).equals(money(requestLine.quantity)) ||
+            !money(line.quantity).gte(money(line.minimumOrderQty)) ||
+            !money(line.quantity).gte(money(line.supplierProduct.minimumOrderQty)) ||
+            !money(line.quantity).lte(money(line.availableQuantity)) ||
+            !line.supplierProduct.available ||
+            !money(line.quantity).lte(money(line.supplierProduct.availableQuantity)) ||
+            !line.supplierProduct.lastAvailabilityConfirmedAt ||
+            line.supplierProduct.lastAvailabilityConfirmedAt > decidedAt ||
+            decidedAt.getTime() - line.supplierProduct.lastAvailabilityConfirmedAt.getTime() > AVAILABILITY_MAX_AGE_MS ||
+            !line.supplierProduct.priceValidUntil || line.supplierProduct.priceValidUntil <= decidedAt ||
+            (line.product.requiresColdChain && !line.supplierProduct.coldChainCapable) ||
+            !money(line.lineTotal).equals(money(line.quantity).mul(money(line.unitPrice)))) {
+          throw new ProcurementReviewRejectedError("UNAVAILABLE");
+        }
+        computedSubtotal = computedSubtotal.add(money(line.lineTotal));
+      }
+      if (!computedSubtotal.equals(money(offer.subtotal)) ||
+          !money(offer.subtotal).equals(money(selection.subtotal))) {
+        throw new ProcurementReviewRejectedError("UNAVAILABLE");
+      }
+
+      // Buyer selections are authored by a buyer CommercePrincipal, not an internal
+      // staff draft. No staff creator field exists; buyer identity is never review authority.
+      const snapshotHash = hashSnapshot(normalizeSnapshot(selection));
+      const decisionNumber = `PRD-${randomUUID().replace(/-/g, "").slice(0, 16).toUpperCase()}`;
+      const record = await tx.procurementReviewDecision.create({
+        data: { decisionNumber, selectionId: selection.id, requestId: selection.requestId, offerId: selection.offerId,
+          reviewerStaffUserId: actor.staffUserId, decision: input.decision, reasonCode: input.reasonCode,
+          explanation: input.explanation?.trim() || null, snapshotHash, policyVersion: PROCUREMENT_REVIEW_POLICY_VERSION,
+          reviewerSessionId: actor.sessionId, mfaVerifiedAt: actor.mfaVerifiedAt, decidedAt },
+      });
+      const changed = await tx.buyerQuoteOfferSelection.updateMany({
+        where: { id: selection.id, status: "PENDING_REVIEW" },
+        data: { status: input.decision },
+      });
+      if (changed.count !== 1) throw new ProcurementReviewRejectedError("CONFLICT");
+      await tx.auditEvent.create({
+        data: { actorId: actor.staffUserId, action: input.decision === "APPROVED"
+          ? "PROCUREMENT_SELECTION_APPROVED" : "PROCUREMENT_SELECTION_REJECTED",
+          entityType: "BuyerQuoteOfferSelection", entityId: selection.id,
+          metadata: { decisionId: record.id, decisionNumber, offerId: selection.offerId, requestId: selection.requestId,
+            reasonCode: input.reasonCode, snapshotHash, policyVersion: PROCUREMENT_REVIEW_POLICY_VERSION,
+            reviewerSessionId: actor.sessionId, mfaVerifiedAt: actor.mfaVerifiedAt.toISOString(),
+            effects: "REVIEW_ONLY_NO_PURCHASE_ORDER_NO_RESERVATION_NO_SUPPLIER_NOTIFICATION_NO_PAYMENT_NO_DISPATCH" },
+          createdAt: decidedAt },
+      });
+      return { decisionId: record.id, decisionNumber, decision: record.decision, selectionId: selection.id,
+        decidedAt: record.decidedAt, snapshotHash, idempotent: false };
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error instanceof ProcurementReviewRejectedError) throw error;
+    if (error && typeof error === "object" && "code" in error && error.code === "P2034") {
+      throw new ProcurementReviewRejectedError("CONFLICT");
+    }
+    throw error;
+  }
+}
