@@ -1,6 +1,6 @@
 # Phase 25E — supplier product proposals and controlled publication
 
-**Status:** Source implementation is present on draft PR #52, but all proposal APIs are hard-disabled. Exact-head CI and independent review remain pending. No production migration or deployment has occurred.
+**Status:** Source implementation is present on draft PR #52, but all proposal APIs are hard-disabled. Exact-head CI passed on `0f5d0a3b6dd5210ab6ce7d6c2a58f01159ba645c`; independent review remains pending. No production migration or deployment has occurred.
 
 ## Current operational gates
 
@@ -26,6 +26,6 @@
 ## Validation and deployment record
 
 - No schema migration, production database change, Railway/Vercel deployment, WhatsApp activation, payment, payout, supplier commitment or dispatch was performed.
-- The exact PR head previously had no GitHub status checks; only checks on a different SHA were successful.
-- Exact-head local `npm ci` completed with lockfile unchanged, but the pinned Prisma schema engine could not be fetched from the official distribution host in this sandbox. Official Prisma schema validation/generation and database-backed tests remain blocked pending an authorized runner.
-- Real PostgreSQL integration tests are added for proposal authorization/revocation and supplier-membership revocation ordering. They must pass on the CI disposable PostgreSQL database before acceptance; skipped local runs do not count as evidence.
+- GitHub Actions CI run [48335685516](https://github.com/POWERBot-1/JATA-FOODS/actions/runs/48335685516) passed on exact head `0f5d0a3b6dd5210ab6ce7d6c2a58f01159ba645c`. The run passed Prisma validation and generation, TypeScript, lint, the full unit/integration suite (including guarded PostgreSQL proposal-review and membership-revocation races), configured concurrency stress loops, production build, and marketplace smoke.
+- CI's `prisma db push` and PostgreSQL tests targeted the disposable CI database only. The local sandbox could not fetch Prisma's pinned schema engine and had no PostgreSQL runtime; this did not block exact-head verification.
+- The proposal/reviewer relation remains source schema plus review-only SQL; no active migration, production database change, deployment, or acceptance for production operations was made.
