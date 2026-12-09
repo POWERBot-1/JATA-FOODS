@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-const mocks = vi.hoisted(() => ({ resolve: vi.fn(), submit: vi.fn(), trusted: vi.fn() }));
+const mocks = vi.hoisted(() => ({ resolve: vi.fn(), submit: vi.fn(), trusted: vi.fn(), supported: vi.fn() }));
 vi.mock("@/lib/db", () => ({ db: {} }));
 vi.mock("@/lib/services/supplier-commerce-sessions", () => ({
   resolveSupplierCommerceSession: mocks.resolve,
@@ -13,6 +13,9 @@ vi.mock("@/lib/services/supplier-quote-offers", () => ({
   SupplierQuoteOfferRejectedError: class SupplierQuoteOfferRejectedError extends Error {},
 }));
 vi.mock("@/lib/services/staff-http-auth", () => ({ hasTrustedRequestOrigin: mocks.trusted }));
+vi.mock("@/lib/services/supplier-workspace-api-availability", () => ({
+  isSupplierCommerceAuthenticationSupported: mocks.supported,
+}));
 import { POST } from "@/app/api/supplier/workspace/quote-requests/[requestNumber]/offers/route";
 
 const params = { params: Promise.resolve({ requestNumber: "JQR-1234567890ABCDEF" }) };
@@ -27,8 +30,19 @@ describe("supplier quote offer route", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.trusted.mockReturnValue(true);
+    mocks.supported.mockReturnValue(true);
     mocks.resolve.mockResolvedValue({ id: "session-1", supplierId: "supplier-1", membership: { capabilities: ["OFFER_WRITE"] } });
     mocks.submit.mockResolvedValue({ offerNumber: "JSO-0123456789ABCDEF", lineCount: 2, currency: "KES", subtotal: "2400.00" });
+  });
+
+  it("fails closed before origin or session checks when supplier authentication is unsupported", async () => {
+    mocks.supported.mockReturnValue(false);
+    const response = await POST(request(), params);
+    expect(response.status).toBe(404);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(mocks.trusted).not.toHaveBeenCalled();
+    expect(mocks.resolve).not.toHaveBeenCalled();
+    expect(mocks.submit).not.toHaveBeenCalled();
   });
 
   it("rejects untrusted origins before resolving supplier identity", async () => {
