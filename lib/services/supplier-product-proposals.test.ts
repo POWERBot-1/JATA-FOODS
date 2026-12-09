@@ -1,4 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+
+const authorizationMocks = vi.hoisted(() => ({ lock: vi.fn(), assertFresh: vi.fn() }));
+vi.mock("./staff-authorization-transaction", () => ({
+  lockStaffAuthorization: authorizationMocks.lock,
+  assertStaffAuthorizationFresh: authorizationMocks.assertFresh,
+}));
+
 import { submitSupplierProductProposal, reviewSupplierProductProposal } from "./supplier-product-proposals";
 import type { ResolvedSupplierSession } from "./supplier-commerce-sessions";
 
@@ -7,6 +14,11 @@ const session = {
   membership: { membershipId: "membership_1", role: "CATALOGUE_MANAGER", capabilities: ["OFFER_READ", "OFFER_WRITE"] },
 } as unknown as ResolvedSupplierSession;
 const now = new Date("2026-12-01T12:00:00.000Z");
+const authorization = { sessionToken: "A".repeat(43), sessionId: "staff_session_1", staffUserId: "staff_1", staffVersion: 0 };
+const lockedOwner = {
+  sessionId: "staff_session_1", sessionExpiresAt: new Date("2027-01-01T00:00:00.000Z"),
+  staffUserId: "staff_1", staffVersion: 0, role: "OWNER", mfaVerifiedAt: now, checkedAt: now,
+};
 
 function submitSetup() {
   const tx = {
@@ -104,11 +116,15 @@ function reviewSetup() {
 }
 
 describe("staff product proposal publication", () => {
-  it("publishes an active product and KES catalogue price only on explicit approval", async () => {
+  it("publishes an active product and KES catalogue price only after transactional OWNER authorization", async () => {
     const { db, tx } = reviewSetup();
+    authorizationMocks.lock.mockResolvedValueOnce(lockedOwner);
+    authorizationMocks.assertFresh.mockResolvedValueOnce(now);
     const result = await reviewSupplierProductProposal(db as never, {
-      proposalId: "proposal_1", staffUserId: "staff_1", decision: "APPROVE", sku: "JATA-CHICKEN-001",
+      proposalId: "proposal_1", authorization, decision: "APPROVE", sku: "JATA-CHICKEN-001",
     });
+    expect(authorizationMocks.lock).toHaveBeenCalledWith(tx, authorization, "OWNER_ONLY");
+    expect(authorizationMocks.assertFresh).toHaveBeenCalledWith(tx, lockedOwner);
     expect(result).toEqual({ status: "APPROVED", productId: "product_1" });
     expect(tx.product.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ sku: "JATA-CHICKEN-001", status: "ACTIVE" }),
@@ -123,13 +139,43 @@ describe("staff product proposal publication", () => {
 
   it("rejects a proposal when supplier approval or food-safety evidence has lapsed", async () => {
     const { db, tx } = reviewSetup();
+    authorizationMocks.lock.mockResolvedValueOnce(lockedOwner);
+    authorizationMocks.assertFresh.mockResolvedValueOnce(now);
     tx.supplier.findUnique.mockResolvedValue({
       id: "supplier_1", status: "SUSPENDED", foodSafetyVerified: false, foodSafetyValidUntil: null,
     });
     await expect(reviewSupplierProductProposal(db as never, {
-      proposalId: "proposal_1", staffUserId: "staff_1", decision: "APPROVE", sku: "JATA-CHICKEN-001",
+      proposalId: "proposal_1", authorization, decision: "APPROVE", sku: "JATA-CHICKEN-001",
     })).rejects.toThrow();
     expect(tx.product.create).not.toHaveBeenCalled();
     expect(tx.productPrice.create).not.toHaveBeenCalled();
+    expect(tx.supplierProductProposal.update).not.toHaveBeenCalled();
+  });
+
+  it("rejects a non-OWNER actor before reading or changing proposal state", async () => {
+    const { db, tx } = reviewSetup();
+    authorizationMocks.lock.mockResolvedValueOnce({ ...lockedOwner, role: "PROCUREMENT" });
+    await expect(reviewSupplierProductProposal(db as never, {
+      proposalId: "proposal_1", authorization, decision: "REJECT", reviewNotes: "not authorized",
+    })).rejects.toThrow(/OWNER/);
+    expect(authorizationMocks.lock).toHaveBeenCalledWith(tx, authorization, "OWNER_ONLY");
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+    expect(tx.supplierProductProposal.update).not.toHaveBeenCalled();
+    expect(tx.product.create).not.toHaveBeenCalled();
+    expect(tx.productPrice.create).not.toHaveBeenCalled();
+    expect(tx.supplierAuditEvent.create).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when authoritative session, role or recent-MFA validation rejects", async () => {
+    const { db, tx } = reviewSetup();
+    authorizationMocks.lock.mockRejectedValueOnce(new Error("authoritative authorization rejected"));
+    await expect(reviewSupplierProductProposal(db as never, {
+      proposalId: "proposal_1", authorization, decision: "REJECT",
+    })).rejects.toThrow("authoritative authorization rejected");
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+    expect(tx.supplierProductProposal.update).not.toHaveBeenCalled();
+    expect(tx.product.create).not.toHaveBeenCalled();
+    expect(tx.productPrice.create).not.toHaveBeenCalled();
+    expect(tx.supplierAuditEvent.create).not.toHaveBeenCalled();
   });
 });

@@ -37,7 +37,9 @@ CREATE TABLE "SupplierProductProposal" (
   CONSTRAINT "SupplierProductProposal_submittedByPrincipalId_fkey"
     FOREIGN KEY ("submittedByPrincipalId") REFERENCES "CommercePrincipal"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT "SupplierProductProposal_categoryId_fkey"
-    FOREIGN KEY ("categoryId") REFERENCES "ProductCategory"("id") ON DELETE RESTRICT ON UPDATE CASCADE
+    FOREIGN KEY ("categoryId") REFERENCES "ProductCategory"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT "SupplierProductProposal_reviewedByStaffUserId_fkey"
+    FOREIGN KEY ("reviewedByStaffUserId") REFERENCES "StaffUser"("id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
 
 CREATE UNIQUE INDEX "SupplierProductProposal_publishedProductId_key"

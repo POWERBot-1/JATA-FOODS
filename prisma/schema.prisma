@@ -273,6 +273,7 @@ model StaffUser {
   deliveryDriverReviews DeliveryDriver[] @relation("DeliveryDriverReviewer")
   deliveryDriverApprovals DeliveryDriver[] @relation("DeliveryDriverApprover")
   procurementReviewDecisions ProcurementReviewDecision[]
+  supplierProductProposalReviews SupplierProductProposal[] @relation("SupplierProductProposalReviewer")
 }
 
 model StaffSession {
@@ -502,6 +503,7 @@ model SupplierProductProposal {
   supplier              Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
   submittedBy           CommercePrincipal @relation(fields: [submittedByPrincipalId], references: [id], onDelete: Restrict)
   category              ProductCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  reviewedBy            StaffUser? @relation("SupplierProductProposalReviewer", fields: [reviewedByStaffUserId], references: [id], onDelete: Restrict)
   @@index([supplierId, status, createdAt])
   @@index([status, createdAt])
 }

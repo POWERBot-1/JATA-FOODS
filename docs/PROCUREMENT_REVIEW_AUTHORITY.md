@@ -1,7 +1,7 @@
 # Procurement review authority and decision workflow
 
-**Status:** Phase 27A authority foundation and Phase 27B review-decision implementation are present on the draft PR; exact-head CI acceptance remains pending.  
-**Scope:** Review of a buyer-selected supplier quote before any purchase-order creation or inventory/capacity commitment.  
+**Status:** Phase 27A authority foundation and Phase 27B review-decision implementation are present on the draft PR; exact-head CI acceptance remains pending.
+**Scope:** Review of a buyer-selected supplier quote before any purchase-order creation or inventory/capacity commitment.
 **Release posture:** Sandbox and synthetic data only. No supplier communication, commercial commitment, purchase order, stock/capacity reservation, payment, dispatch, production migration, or deployment.
 
 ## 1. Security boundary

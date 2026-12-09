@@ -7,11 +7,24 @@ import { listSupplierQuoteRequests, SupplierQuoteRequestDiscoveryRejectedError }
 
 const now = new Date("2026-12-02T12:00:00.000Z");
 const session = {
-  id: "session-1", principalId: "principal-1", supplierId: "supplier-1",
+  id: "session-1", principalId: "principal-1", supplierId: "supplier-1", assurance: "MFA_VERIFIED",
   membership: { membershipId: "membership-1", capabilities: ["OFFER_READ"], role: "SUPPLIER_ADMIN" },
 };
 function database(overrides: Record<string, unknown> = {}) {
   const tx = {
+    $queryRaw: vi.fn()
+      .mockResolvedValueOnce([{ id: "session-1" }])
+      .mockResolvedValueOnce([{ id: "principal-1" }])
+      .mockResolvedValueOnce([{ id: "supplier-1" }])
+      .mockResolvedValueOnce([{ id: "membership-1" }])
+      .mockResolvedValueOnce([{ now }]),
+    commerceSession: { findUnique: vi.fn().mockResolvedValue({
+      id: "session-1", principalId: "principal-1", assurance: "MFA_VERIFIED", expiresAt: new Date("2027-01-01T00:00:00Z"),
+      revokedAt: null, rotatedAt: null, authenticatedAt: new Date("2026-11-30T00:00:00Z"),
+    }) },
+    commercePrincipal: { findUnique: vi.fn().mockResolvedValue({
+      id: "principal-1", kind: "SUPPLIER", status: "ACTIVE", revokedAt: null, suspendedAt: null,
+    }) },
     supplier: { findUnique: vi.fn().mockResolvedValue({
       id: "supplier-1", status: "APPROVED", foodSafetyVerified: true,
       foodSafetyValidUntil: new Date("2027-01-01T00:00:00Z"),
@@ -50,7 +63,7 @@ describe("supplier quote request discovery", () => {
 
   it("returns only eligible matching lines and does not expose buyer identity", async () => {
     const { db, tx } = database();
-    const result = await listSupplierQuoteRequests(db as never, session as never, now);
+    const result = await listSupplierQuoteRequests(db as never, session as never);
     expect(result.requests).toHaveLength(1);
     expect(result.requests[0]).toMatchObject({
       requestNumber: "JQR-1234567890ABCDEF", currency: "KES", matchingLineCount: 1,
@@ -59,6 +72,8 @@ describe("supplier quote request discovery", () => {
     expect(JSON.stringify(result)).not.toContain("buyerId");
     expect(JSON.stringify(result)).not.toContain("principalId");
     expect(JSON.stringify(result)).not.toContain("deliveryAddress");
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(5);
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "RepeatableRead" });
     expect(tx.buyerQuoteRequest.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({
         status: { in: ["SUBMITTED", "UNDER_REVIEW"] },
@@ -74,15 +89,29 @@ describe("supplier quote request discovery", () => {
       id: "membership-1", supplierId: "supplier-1", principalId: "principal-1",
       status: "SUSPENDED", capabilities: ["OFFER_READ"],
     });
-    await expect(listSupplierQuoteRequests(db as never, session as never, now))
+    await expect(listSupplierQuoteRequests(db as never, session as never))
       .rejects.toBeInstanceOf(SupplierQuoteRequestDiscoveryRejectedError);
+    expect(tx.buyerQuoteRequest.findMany).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when the resolved session assurance no longer matches current database state", async () => {
+    const { db, tx } = database();
+    tx.commerceSession.findUnique.mockResolvedValueOnce({
+      id: "session-1", principalId: "principal-1", assurance: "PASSWORDLESS_VERIFIED",
+      expiresAt: new Date("2027-01-01T00:00:00Z"), revokedAt: null, rotatedAt: null,
+      authenticatedAt: new Date("2026-11-30T00:00:00Z"),
+    });
+
+    await expect(listSupplierQuoteRequests(db as never, session as never))
+      .rejects.toBeInstanceOf(SupplierQuoteRequestDiscoveryRejectedError);
+    expect(tx.supplierProduct.findMany).not.toHaveBeenCalled();
     expect(tx.buyerQuoteRequest.findMany).not.toHaveBeenCalled();
   });
 
   it("does not advertise requests when the supplier has no active catalogue products", async () => {
     const { db, tx } = database();
     tx.supplierProduct.findMany.mockResolvedValueOnce([]);
-    const result = await listSupplierQuoteRequests(db as never, session as never, now);
+    const result = await listSupplierQuoteRequests(db as never, session as never);
     expect(result.requests).toEqual([]);
     expect(tx.buyerQuoteRequest.findMany).not.toHaveBeenCalled();
   });
@@ -90,7 +119,7 @@ describe("supplier quote request discovery", () => {
   it("omits catalogue lines with a broken capacity ledger", async () => {
     const { db } = database();
     mocks.capacity.mockRejectedValueOnce(new Error("capacity mismatch"));
-    const result = await listSupplierQuoteRequests(db as never, session as never, now);
+    const result = await listSupplierQuoteRequests(db as never, session as never);
     expect(result.requests).toEqual([]);
   });
 });

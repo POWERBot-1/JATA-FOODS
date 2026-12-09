@@ -5,6 +5,7 @@ import {
   listSupplierQuoteRequests,
   SupplierQuoteRequestDiscoveryRejectedError,
 } from "@/lib/services/supplier-quote-request-discovery";
+import { isSupplierCommerceAuthenticationSupported } from "@/lib/services/supplier-workspace-api-availability";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,6 +19,7 @@ function json(body: unknown, status = 200) {
 }
 
 export async function GET(request: NextRequest) {
+  if (!isSupplierCommerceAuthenticationSupported()) return json({ error: "not_found" }, 404);
   const session = await resolveSupplierCommerceSession(
     db,
     request.cookies.get(SUPPLIER_SESSION_COOKIE)?.value,

@@ -7,6 +7,7 @@ import {
   SupplierQuoteOfferRejectedError,
 } from "@/lib/services/supplier-quote-offers";
 import { hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
+import { isSupplierCommerceAuthenticationSupported } from "@/lib/services/supplier-workspace-api-availability";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -46,6 +47,7 @@ export async function POST(
   request: NextRequest,
   context: { params: Promise<{ requestNumber: string }> },
 ) {
+  if (!isSupplierCommerceAuthenticationSupported()) return json({ submitted: false }, 404);
   if (!hasTrustedRequestOrigin(request)) return json({ submitted: false }, 403);
   if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) {
     return json({ submitted: false }, 415);

@@ -13,6 +13,7 @@ export interface StaffAuthorization {
 }
 export type StaffCommercePermission = "PROCUREMENT_REVIEW" | "PROCUREMENT_DRAFT" | "CAPACITY_MANAGE" | "OFFER_WRITE" |
   "RECEIPT_REVIEW" | "STOCK_OWNERSHIP" | "STOCK_QUALITY" | "STOCK_ADJUST" | "SUPPLIER_MEMBER_MANAGE" | "BUYER_MEMBER_MANAGE";
+export type StaffAuthorizationPolicy = StaffCommercePermission | "OWNER_ONLY";
 export interface LockedStaff {
   sessionId: string;
   sessionExpiresAt: Date;
@@ -30,14 +31,17 @@ export async function databaseClock(tx: Prisma.TransactionClient): Promise<Date>
 }
 
 /**
- * Authority comes only from the opaque staff bearer and the current explicit
- * database grant. Locks serialize revocation, grant changes, and MFA disablement.
- * Staff role labels do not imply any commerce capability.
+ * Resolve authority from the opaque staff bearer and current database rows.
+ * Commerce permissions require explicit grants; OWNER_ONLY is a separate,
+ * dedicated role policy. Locks serialize revocation, role/grant changes, and
+ * MFA disablement. Staff role labels do not imply commerce capabilities.
  */
 export async function lockStaffAuthorization(tx: Prisma.TransactionClient, authorization: StaffAuthorization,
-  permission: StaffCommercePermission): Promise<LockedStaff> {
+  permission: StaffAuthorizationPolicy): Promise<LockedStaff> {
+  const commercePermissions: readonly StaffCommercePermission[] = ["PROCUREMENT_REVIEW", "PROCUREMENT_DRAFT", "CAPACITY_MANAGE",
+    "OFFER_WRITE", "RECEIPT_REVIEW", "STOCK_OWNERSHIP", "STOCK_QUALITY", "STOCK_ADJUST", "SUPPLIER_MEMBER_MANAGE", "BUYER_MEMBER_MANAGE"];
   if (!authorization || !/^[A-Za-z0-9_-]{43}$/.test(authorization.sessionToken ?? "") ||
-      !["PROCUREMENT_REVIEW", "PROCUREMENT_DRAFT", "CAPACITY_MANAGE", "OFFER_WRITE", "RECEIPT_REVIEW", "STOCK_OWNERSHIP", "STOCK_QUALITY", "STOCK_ADJUST", "SUPPLIER_MEMBER_MANAGE", "BUYER_MEMBER_MANAGE"].includes(permission)) {
+      (permission !== "OWNER_ONLY" && !commercePermissions.includes(permission))) {
     throw new StaffAuthorizationRejectedError();
   }
   const [session] = await tx.$queryRaw<Array<{ id: string; staffUserId: string; mfaVerifiedAt: Date; expiresAt: Date;
@@ -58,9 +62,11 @@ export async function lockStaffAuthorization(tx: Prisma.TransactionClient, autho
     : [];
   const ownerReviewAuthority = permission === "PROCUREMENT_REVIEW" &&
     owner?.ownerUserId === staff?.id && staff?.role === "OWNER";
+  const ownerOnlyAuthority = permission === "OWNER_ONLY" && staff?.role === "OWNER";
+  const hasCommerceCapability = permission !== "OWNER_ONLY" && staff?.capabilities.includes(permission) === true;
   const now = await databaseClock(tx);
   if (!staff || staff.status !== "ACTIVE" || !staff.mfaEnforced ||
-      (!staff.capabilities.includes(permission) && !ownerReviewAuthority) ||
+      (!hasCommerceCapability && !ownerReviewAuthority && !ownerOnlyAuthority) ||
       !credential?.verifiedAt || !credential.enabledAt || session.revokedAt || session.expiresAt <= now ||
       !isRecentMfaVerification(session.mfaVerifiedAt, now) || session.mfaVerifiedAt < credential.verifiedAt ||
       session.mfaVerifiedAt < credential.enabledAt || authorization.sessionId !== session.id ||

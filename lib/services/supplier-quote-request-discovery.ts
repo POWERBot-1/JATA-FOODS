@@ -20,7 +20,6 @@ export class SupplierQuoteRequestDiscoveryRejectedError extends Error {
 export async function listSupplierQuoteRequests(
   db: PrismaClient,
   session: ResolvedSupplierSession,
-  now = new Date(),
 ): Promise<{ requests: Array<{
   requestNumber: string;
   submittedAt: string;
@@ -46,16 +45,36 @@ export async function listSupplierQuoteRequests(
   }
 
   return db.$transaction(async tx => {
-    const [supplier, membership] = await Promise.all([
+    // Lock every authority row before reading its current state. FOR SHARE blocks
+    // revocation/demotion updates while discovery runs; under PostgreSQL
+    // REPEATABLE READ, an update that wins the race makes this transaction abort
+    // with a serialization failure rather than exposing a stale membership.
+    const sessionRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "CommerceSession" WHERE id = ${session.id} FOR SHARE`;
+    const principalRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "CommercePrincipal" WHERE id = ${session.principalId} FOR SHARE`;
+    const supplierRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Supplier" WHERE id = ${session.supplierId} FOR SHARE`;
+    const membershipRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "SupplierMembership" WHERE id = ${session.membership.membershipId} FOR SHARE`;
+    const [commerceSession, principal, supplier, membership, clock] = await Promise.all([
+      tx.commerceSession.findUnique({ where: { id: session.id },
+        select: { id: true, principalId: true, assurance: true, expiresAt: true, revokedAt: true, rotatedAt: true, authenticatedAt: true } }),
+      tx.commercePrincipal.findUnique({ where: { id: session.principalId },
+        select: { id: true, kind: true, status: true, revokedAt: true, suspendedAt: true } }),
       tx.supplier.findUnique({ where: { id: session.supplierId },
         select: { id: true, status: true, foodSafetyVerified: true, foodSafetyValidUntil: true } }),
       tx.supplierMembership.findUnique({ where: { id: session.membership.membershipId },
         select: { id: true, supplierId: true, principalId: true, status: true, expiresAt: true,
           revokedAt: true, approvedAt: true, approvalRef: true, capabilities: true } }),
+      tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`,
     ]);
-    if (!supplier || supplier.status !== "APPROVED" || !supplier.foodSafetyVerified ||
+    const now = clock?.[0]?.now;
+    if (sessionRows.length !== 1 || principalRows.length !== 1 || supplierRows.length !== 1 || membershipRows.length !== 1 ||
+        !(now instanceof Date) || !Number.isFinite(now.getTime()) ||
+        !commerceSession || commerceSession.principalId !== session.principalId ||
+        commerceSession.assurance !== session.assurance || commerceSession.revokedAt ||
+        commerceSession.rotatedAt || commerceSession.expiresAt <= now || commerceSession.authenticatedAt > now ||
+        !principal || principal.kind !== "SUPPLIER" || principal.status !== "ACTIVE" || principal.revokedAt || principal.suspendedAt ||
+        !supplier || supplier.status !== "APPROVED" || !supplier.foodSafetyVerified ||
         !supplier.foodSafetyValidUntil || supplier.foodSafetyValidUntil <= now ||
-        !membership || membership.supplierId !== supplier.id || membership.principalId !== session.principalId ||
+        !membership || membership.supplierId !== supplier.id || membership.principalId !== principal.id ||
         membership.status !== "ACTIVE" || membership.revokedAt || !membership.approvedAt ||
         membership.approvedAt > now || !membership.approvalRef?.trim() ||
         (membership.expiresAt && membership.expiresAt <= now) ||
@@ -122,7 +141,7 @@ export async function listSupplierQuoteRequests(
           lastAvailabilityConfirmedAt: offer.lastAvailabilityConfirmedAt,
           coldChainCapable: offer.coldChainCapable,
           requiresColdChain: line.product.requiresColdChain,
-          validUntil: new Date(now.getTime() + 24 * 60 * 60 * 1000),
+          validUntil: new Date(now.getTime() + AVAILABILITY_MAX_AGE_MS),
           now,
         });
         if (!eligible) continue;

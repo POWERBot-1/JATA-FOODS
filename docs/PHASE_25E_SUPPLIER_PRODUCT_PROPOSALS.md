@@ -1,32 +1,31 @@
 # Phase 25E — supplier product proposals and controlled publication
 
-Status: implementation slice committed to PR #33. CI and code review pending. No production migration or deployment performed.
+**Status:** Source implementation is present on draft PR #52, but all proposal APIs are hard-disabled. Exact-head CI and independent review remain pending. No production migration or deployment has occurred.
 
-## Delivered
-- Adds `SupplierProductProposal` and `SupplierProductProposalStatus` to the Prisma schema.
-- Adds a review-only PostgreSQL DDL artifact at `prisma/review-only/phase-25e-supplier-product-proposals.sql`. It is not an executable deployment step and has not been applied.
-- Adds authenticated supplier proposal submission at `POST /api/supplier/workspace/product-proposals`.
-- Adds supplier-scoped proposal status retrieval at `GET /api/supplier/workspace/product-proposals`.
-- Submission requires an existing verified supplier session, `OFFER_WRITE`, an approved supplier with current food-safety evidence, and a real existing product category.
-- Proposal records are attributed to server-resolved supplier and principal IDs. Request bodies cannot set supplier identity, principal identity, publication status or product ID.
-- Adds staff queue and review API at `GET/POST /api/staff/supplier-product-proposals`.
-- Staff review requires authenticated MFA-backed staff and `catalogue:write`. Current RBAC grants this permission to OWNER only.
-- Explicit approval transactionally creates a new ACTIVE global Product and an active KES ProductPrice from the reviewed proposal, marks the proposal approved and writes supplier audit attribution.
-- Rejection records reviewer identity, timestamp and review notes without creating a Product or ProductPrice.
-- Review rechecks current supplier approval and food-safety evidence and locks the proposal/supplier rows to serialize decisions.
-- Tests added for supplier-scoped submission, capability denial, explicit staff publication and supplier evidence lapse.
+## Current operational gates
+
+- `isSupplierProductProposalSchemaReady()` in `lib/services/supplier-workspace-api-availability.ts` returns `false`. The proposal model exists in `prisma/schema.prisma` and its SQL remains review-only at `prisma/review-only/phase-25e-supplier-product-proposals.sql`; it is absent from the active migration directories. The repository migration plan says the six existing SQL files are an incomplete history and must be reconciled before a new deployable migration is approved. Do not enable the API until an ordered, reviewed migration is approved and applied through the authorized migration process.
+- `isSupplierCommerceAuthenticationSupported()` returns `false`. There is no supplier login callback, supported identity assertion verifier, or HTTP-only supplier-session cookie issuance/rotation/logout lifecycle. `issueSupplierCommerceSession` is an internal primitive and has no production route caller. Do not enable supplier workspace APIs until a real supplier login flow is implemented and reviewed.
+- The supplier proposal, quote-discovery, quote-offer and supplier-offer routes return a non-disclosing 404 before resolving sessions or querying application data. Staff proposal queue/review routes also return 404 while the proposal schema gate is closed. No environment variable bypass is provided.
+
+## Source implementation (not operationally enabled)
+
+- Supplier submission accepts only a server-resolved supplier session with current `OFFER_WRITE`, approved supplier status, valid food-safety evidence, an active supplier principal and an existing category. Identity, supplier and membership rows are revalidated in the write transaction.
+- Proposal review remains **OWNER-only**. The decision transaction locks the proposal and supplier, resolves the actor from the opaque staff-session bearer using authoritative database rows, and requires the current `OWNER` role, active account, unrevoked/unexpired session, enforced and enabled verified MFA, and recent MFA. Session, staff and MFA rows are held with shared locks through the decision; the state, product/price creation and audit write commit atomically. Procurement's `supplier:review` permission and supplier capabilities are not review authority.
+- Approval creates a new active global `Product` and KES `ProductPrice`; it does not create a purchase order, reserve stock/capacity, message a supplier, charge or dispatch. Rejection does not publish a product.
+- The proposal model and review-only DDL link `reviewedByStaffUserId` to `StaffUser`; no active migration was created.
 
 ## Deliberate boundaries
-- Supplier proposals cannot create or modify global catalogue records directly.
-- Suppliers cannot choose a final SKU or publish prices; staff OWNER selects the SKU during approval.
-- Proposal unit price is a proposed public KES price. It is distinct from SupplierProduct.unitCost, which remains supplier-side cost data and is not published as the customer price.
-- No document upload or independent food-safety evidence-verification workflow is included.
-- No supplier login callback/provider or HTTP-only supplier session issuance/rotation/logout route is implemented. The supplier session issuer remains an internal primitive only, so these endpoints are not yet usable by real supplier accounts.
-- Adds an OWNER-gated staff review workspace at `/staff/catalogue/proposals`, linked from the supplier applications page. Supplier-side workspace UI remains blocked until a reviewed supplier login callback and cookie lifecycle exist.
-- No migration, Railway deployment, production database change, WhatsApp activation, payment, payout or dispatch activation.
 
-## Validation
-- Automated tests added; NOT RUN locally.
-- Prisma schema validation/generation, typecheck, lint and build: NOT RUN locally.
-- GitHub Actions exact-head run required; no pass is claimed until complete.
-- SQL artifact is review-only and not applied.
+- Suppliers cannot directly create or modify global catalogue records, choose a final SKU, or publish a price.
+- Proposal unit price is a proposed public KES price and is distinct from `SupplierProduct.unitCost`.
+- No document upload or independent food-safety evidence-verification workflow is included.
+- Supplier-side UI remains blocked until the supported login flow exists.
+- The anonymous supplier application endpoint is a lead-intake flow, not supplier identity authentication or membership approval.
+
+## Validation and deployment record
+
+- No schema migration, production database change, Railway/Vercel deployment, WhatsApp activation, payment, payout, supplier commitment or dispatch was performed.
+- The exact PR head previously had no GitHub status checks; only checks on a different SHA were successful.
+- Exact-head local `npm ci` completed with lockfile unchanged, but the pinned Prisma schema engine could not be fetched from the official distribution host in this sandbox. Official Prisma schema validation/generation and database-backed tests remain blocked pending an authorized runner.
+- Real PostgreSQL integration tests are added for proposal authorization/revocation and supplier-membership revocation ordering. They must pass on the CI disposable PostgreSQL database before acceptance; skipped local runs do not count as evidence.

@@ -26,19 +26,11 @@ describe("supplier quote request discovery route", () => {
     mocks.list.mockResolvedValue({ requests: [], limit: 50 });
   });
 
-  it("requires an eligible supplier session and OFFER_READ", async () => {
-    mocks.resolve.mockResolvedValueOnce(null);
-    expect((await GET(request())).status).toBe(401);
-    mocks.resolve.mockResolvedValueOnce({ id: "s1", membership: { capabilities: ["OFFER_WRITE"] } });
-    expect((await GET(request())).status).toBe(403);
-    expect(mocks.list).not.toHaveBeenCalled();
-  });
-
-  it("returns private no-store supplier-scoped results", async () => {
+  it("fails closed before resolving sessions until a supported supplier login flow exists", async () => {
     const response = await GET(request());
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ requests: [], limit: 50 });
+    expect(response.status).toBe(404);
     expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(mocks.resolve).not.toHaveBeenCalled();
+    expect(mocks.list).not.toHaveBeenCalled();
   });
 });

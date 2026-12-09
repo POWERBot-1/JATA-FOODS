@@ -1,5 +1,6 @@
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import type { ResolvedSupplierSession } from "./supplier-commerce-sessions";
+import { assertStaffAuthorizationFresh, lockStaffAuthorization, type StaffAuthorization } from "./staff-authorization-transaction";
 
 export class SupplierProductProposalRejectedError extends Error {
   constructor(message = "Supplier product proposal is not eligible") {
@@ -99,7 +100,7 @@ export async function submitSupplierProductProposal(
 
 export interface ReviewSupplierProductProposalInput {
   proposalId: string;
-  staffUserId: string;
+  authorization: StaffAuthorization;
   decision: "APPROVE" | "REJECT";
   reviewNotes?: string;
   sku?: string;
@@ -109,13 +110,15 @@ export async function reviewSupplierProductProposal(
   db: PrismaClient,
   input: ReviewSupplierProductProposalInput,
 ): Promise<{ status: "APPROVED" | "REJECTED"; productId?: string }> {
-  if (!input.proposalId || input.proposalId.length > 128 || !input.staffUserId ||
+  if (!input.proposalId || input.proposalId.length > 128 || !input.authorization?.sessionToken ||
       !["APPROVE", "REJECT"].includes(input.decision) ||
       (input.reviewNotes !== undefined && input.reviewNotes.length > 2000) ||
       (input.decision === "APPROVE" && (!input.sku || !/^[A-Z0-9][A-Z0-9_-]{1,39}$/.test(input.sku)))) {
     throw new SupplierProductProposalRejectedError("Review input is invalid");
   }
   return db.$transaction(async tx => {
+    const actor = await lockStaffAuthorization(tx, input.authorization, "OWNER_ONLY");
+    if (actor.role !== "OWNER") throw new SupplierProductProposalRejectedError("Current OWNER authority is required");
     const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "SupplierProductProposal" WHERE id = ${input.proposalId} FOR UPDATE`;
     if (rows.length !== 1) throw new SupplierProductProposalRejectedError("Proposal does not exist");
     const proposal = await tx.supplierProductProposal.findUnique({
@@ -129,7 +132,8 @@ export async function reviewSupplierProductProposal(
       },
     });
     const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`;
-    if (!proposal || proposal.status !== "PENDING_REVIEW" || proposal.publishedProductId || !clock?.now) {
+    if (!proposal || proposal.status !== "PENDING_REVIEW" || proposal.publishedProductId ||
+        !(clock?.now instanceof Date) || !Number.isFinite(clock.now.getTime())) {
       throw new SupplierProductProposalRejectedError("Proposal is no longer pending review");
     }
     const supplierRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Supplier" WHERE id = ${proposal.supplierId} FOR UPDATE`;
@@ -142,14 +146,15 @@ export async function reviewSupplierProductProposal(
     if (input.decision === "REJECT") {
       await tx.supplierProductProposal.update({ where: { id: proposal.id }, data: {
         status: "REJECTED", reviewNotes: input.reviewNotes?.trim() || null,
-        reviewedByStaffUserId: input.staffUserId, reviewedAt: clock.now,
+        reviewedByStaffUserId: actor.staffUserId, reviewedAt: clock.now,
       } });
       await tx.supplierAuditEvent.create({
         data: { supplierId: proposal.supplierId, principalId: proposal.submittedByPrincipalId,
           action: "SUPPLIER_PRODUCT_PROPOSAL_REJECTED", entityType: "SupplierProductProposal",
-          entityId: proposal.id, metadata: { reviewedByStaffUserId: input.staffUserId, reviewNotes: input.reviewNotes?.trim() || null },
+          entityId: proposal.id, metadata: { reviewedByStaffUserId: actor.staffUserId, reviewNotes: input.reviewNotes?.trim() || null },
           createdAt: clock.now },
       });
+      await assertStaffAuthorizationFresh(tx, actor);
       return { status: "REJECTED" as const };
     }
     const duplicate = await tx.product.findUnique({ where: { sku: input.sku! }, select: { id: true } });
@@ -171,14 +176,15 @@ export async function reviewSupplierProductProposal(
     });
     await tx.supplierProductProposal.update({ where: { id: proposal.id }, data: {
       status: "APPROVED", reviewNotes: input.reviewNotes?.trim() || null,
-      reviewedByStaffUserId: input.staffUserId, reviewedAt: clock.now, publishedProductId: product.id,
+      reviewedByStaffUserId: actor.staffUserId, reviewedAt: clock.now, publishedProductId: product.id,
     } });
     await tx.supplierAuditEvent.create({
       data: { supplierId: proposal.supplierId, principalId: proposal.submittedByPrincipalId,
         action: "SUPPLIER_PRODUCT_PROPOSAL_APPROVED", entityType: "SupplierProductProposal",
-        entityId: proposal.id, metadata: { reviewedByStaffUserId: input.staffUserId, productId: product.id, sku: input.sku },
+        entityId: proposal.id, metadata: { reviewedByStaffUserId: actor.staffUserId, productId: product.id, sku: input.sku },
         createdAt: clock.now },
     });
+    await assertStaffAuthorizationFresh(tx, actor);
     return { status: "APPROVED" as const, productId: product.id };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }

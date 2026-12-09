@@ -3,11 +3,13 @@ import { db } from "@/lib/db";
 import { resolveSupplierCommerceSession, SUPPLIER_SESSION_COOKIE } from "@/lib/services/supplier-commerce-sessions";
 import { upsertSupplierOwnedOffer, SupplierOwnedOfferRejectedError } from "@/lib/services/upsert-supplier-owned-offer";
 import { hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
+import { isSupplierCommerceAuthenticationSupported } from "@/lib/services/supplier-workspace-api-availability";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
+  if (!isSupplierCommerceAuthenticationSupported()) return NextResponse.json({ error: "not_found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
   const session = await resolveSupplierCommerceSession(
     db,
     request.cookies.get(SUPPLIER_SESSION_COOKIE)?.value,
@@ -88,6 +90,7 @@ async function readBodyLimited(request: NextRequest): Promise<string | null> {
 }
 
 export async function POST(request: NextRequest) {
+  if (!isSupplierCommerceAuthenticationSupported()) return NextResponse.json({ saved: false }, { status: 404, headers: { "Cache-Control": "no-store" } });
   if (!hasTrustedRequestOrigin(request)) return NextResponse.json({ saved: false }, {
     status: 403, headers: { "Cache-Control": "no-store" },
   });

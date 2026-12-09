@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { hasStaffPermission } from "@/lib/domain/authorization";
-import { getVerifiedStaffPrincipal, hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
+import { STAFF_SESSION_COOKIE, getVerifiedStaffPrincipal, hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
 import { reviewSupplierProductProposal, SupplierProductProposalRejectedError } from "@/lib/services/supplier-product-proposals";
+import { StaffAuthorizationRejectedError } from "@/lib/services/staff-authorization-transaction";
+import { isSupplierProductProposalSchemaReady } from "@/lib/services/supplier-workspace-api-availability";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -38,6 +40,7 @@ async function readBody(request: NextRequest): Promise<Record<string, unknown> |
 }
 
 export async function GET(request: NextRequest) {
+  if (!isSupplierProductProposalSchemaReady()) return json({ error: "not_found" }, 404);
   const verified = await getVerifiedStaffPrincipal(request);
   if (!verified) return json({ error: "unauthenticated" }, 401);
   if (!hasStaffPermission(verified.principal, "supplier:read") ||
@@ -67,7 +70,10 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  if (!isSupplierProductProposalSchemaReady()) return json({ reviewed: false }, 404);
   if (!hasTrustedRequestOrigin(request)) return json({ reviewed: false }, 403);
+  const staffToken = request.cookies.get(STAFF_SESSION_COOKIE)?.value;
+  if (!staffToken) return json({ reviewed: false }, 401);
   const verified = await getVerifiedStaffPrincipal(request);
   if (!verified) return json({ reviewed: false }, 401);
   if (!hasStaffPermission(verified.principal, "catalogue:write")) return json({ reviewed: false }, 403);
@@ -79,12 +85,15 @@ export async function POST(request: NextRequest) {
       (body.sku !== undefined && typeof body.sku !== "string")) return json({ reviewed: false }, 400);
   try {
     const result = await reviewSupplierProductProposal(db, {
-      proposalId: body.proposalId, staffUserId: verified.session.staffUserId,
+      proposalId: body.proposalId,
+      authorization: { sessionToken: staffToken, sessionId: verified.session.id,
+        staffUserId: verified.session.staffUserId, staffVersion: verified.session.commerceVersion },
       decision: body.decision, reviewNotes: body.reviewNotes as string | undefined,
       sku: body.sku as string | undefined,
     });
     return json({ reviewed: true, ...result });
   } catch (error) {
+    if (error instanceof StaffAuthorizationRejectedError) return json({ reviewed: false }, 403);
     if (error instanceof SupplierProductProposalRejectedError) return json({ reviewed: false }, 409);
     return json({ reviewed: false }, 503);
   }

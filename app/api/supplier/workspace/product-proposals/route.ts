@@ -1,4 +1,14 @@
+import { NextRequest, NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import { resolveSupplierCommerceSession, SUPPLIER_SESSION_COOKIE } from "@/lib/services/supplier-commerce-sessions";
+import { submitSupplierProductProposal, SupplierProductProposalRejectedError } from "@/lib/services/supplier-product-proposals";
+import { hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
+import { isSupplierCommerceAuthenticationSupported, isSupplierProductProposalSchemaReady } from "@/lib/services/supplier-workspace-api-availability";
+
 export async function GET(request: NextRequest) {
+  if (!isSupplierProductProposalSchemaReady() || !isSupplierCommerceAuthenticationSupported()) {
+    return json({ proposals: [] }, 404);
+  }
   const session = await resolveSupplierCommerceSession(db, request.cookies.get(SUPPLIER_SESSION_COOKIE)?.value);
   if (!session) return json({ proposals: [] }, 401);
   if (!session.membership.capabilities.includes("OFFER_READ")) return json({ proposals: [] }, 403);
@@ -19,11 +29,6 @@ export async function GET(request: NextRequest) {
   } catch { return json({ proposals: [] }, 503); }
 }
 
-import { NextRequest, NextResponse } from "next/server";
-import { db } from "@/lib/db";
-import { resolveSupplierCommerceSession, SUPPLIER_SESSION_COOKIE } from "@/lib/services/supplier-commerce-sessions";
-import { submitSupplierProductProposal, SupplierProductProposalRejectedError } from "@/lib/services/supplier-product-proposals";
-import { hasTrustedRequestOrigin } from "@/lib/services/staff-http-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -59,6 +64,9 @@ async function readBody(request: NextRequest): Promise<Record<string, unknown> |
 }
 
 export async function POST(request: NextRequest) {
+  if (!isSupplierProductProposalSchemaReady() || !isSupplierCommerceAuthenticationSupported()) {
+    return json({ submitted: false }, 404);
+  }
   if (!hasTrustedRequestOrigin(request)) return json({ submitted: false }, 403);
   if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) return json({ submitted: false }, 415);
   const session = await resolveSupplierCommerceSession(db, request.cookies.get(SUPPLIER_SESSION_COOKIE)?.value);
